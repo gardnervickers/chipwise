@@ -117,7 +117,7 @@ impl Row<'_> {
                 if span.low <= point[0]
                     && point[0] <= span.high
                     && inside(point, sweep.min, sweep.max)
-                    && sweep.probe_contact(point).is_some()
+                    && sweep.reaches_point(point)
                 {
                     self.cells[x] = Material::Removed {
                         source: i as u32,

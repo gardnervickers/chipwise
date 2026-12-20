@@ -24,7 +24,7 @@
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.002347,
-        "leftover_p95_mm": 0.071387,
+        "leftover_p95_mm": 0.071651,
         "leftover_volume_mm3": 0.182965,
         "leftover_location": {
           "op_id": null,
@@ -63,7 +63,7 @@
             "gouge_max_mm": 0.0,
             "gouge_volume_mm3": 0.0,
             "leftover_max_mm": 0.002347,
-            "leftover_p95_mm": 0.071387,
+            "leftover_p95_mm": 0.071651,
             "leftover_volume_mm3": 0.182965,
             "leftover_location": {
               "op_id": "swarf",
@@ -94,7 +94,7 @@
     "engagement_p95_deg": null,
     "axial_engagement_max_mm": null,
     "air_cut_fraction": null,
-    "removed_volume_mm3": 25.305624,
+    "removed_volume_mm3": 25.30452,
     "cycle_time_s": 7.902469,
     "rotary_rate_max": 8.487995,
     "joint_limit_margin": null,

@@ -9,7 +9,7 @@ use chipwise_camcheck::{
 };
 use chipwise_dexel::stock::StockShape;
 use chipwise_geom::Vec3;
-use chipwise_toolpath::{MoveKind, Span};
+use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use super::*;
 
@@ -990,6 +990,98 @@ async fn shaft_heights_are_radii_about_the_rotary() {
     );
 }
 
+/// Unwrap the tool tip's angle about X during a contiguous cut.
+/// The destination sample labels the segment. A link, retract or pose
+/// discontinuity breaks the run, even when the surrounding angles agree.
+pub(super) fn winds_about_x(path: &Toolpath) -> bool {
+    let mut previous = None;
+    let (mut angle, mut low, mut high) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for span in &path.spans {
+        let Span::Simultaneous { samples, .. } = span else {
+            previous = None;
+            continue;
+        };
+        for pair in samples.windows(2) {
+            let [from, to] = [&pair[0], &pair[1]];
+            if to.kind != MoveKind::Cut {
+                previous = None;
+                continue;
+            }
+            if previous != Some((from.tip, from.axis)) {
+                (angle, low, high) = (0., 0., 0.);
+            }
+            let (a, b) = (from.tip, to.tip);
+            angle += chipwise_trig::atan2(a.y * b.z - a.z * b.y, a.y * b.y + a.z * b.z);
+            low = low.min(angle);
+            high = high.max(angle);
+            if high - low >= std::f64::consts::TAU - 1e-6 {
+                return true;
+            }
+            previous = Some((to.tip, to.axis));
+        }
+    }
+    false
+}
+
+fn cut_ball_centres(path: &Toolpath, radius: f64) -> Vec<Vec3> {
+    let mut centres = Vec::new();
+    for span in &path.spans {
+        if let Span::Simultaneous { samples, .. } = span {
+            for pair in samples
+                .windows(2)
+                .filter(|pair| pair[1].kind == MoveKind::Cut)
+            {
+                centres.extend(pair.iter().map(|pose| pose.tip + radius * pose.axis.get()));
+            }
+        }
+    }
+    centres
+}
+
+/// Surface probes from the sample's dimensions: flat faces, four R8
+/// corners and both slot lips at Y ±8 mm. Exclude the bore mouths,
+/// which are inside the 11 mm radius about the line at X 25, Z 6.
+fn bearing_exterior_witnesses() -> Vec<Vec3> {
+    let mut points = Vec::new();
+    for x in [1., 5., 10., 15., 20., 25., 30., 35., 40., 45., 49.] {
+        let flat_samples = [-10., -5., 0., 5., 10.];
+        points.extend(flat_samples.map(|y| Vec3::new(x, y, -18.)));
+        for side in [-1., 1.] {
+            for y in [8., 9., 10.] {
+                points.push(Vec3::new(x, side * y, 18.));
+            }
+            points.extend(flat_samples.map(|z| Vec3::new(x, side * 18., z)));
+            for vertical in [-1., 1.] {
+                for degrees in [22.5_f64, 45., 67.5] {
+                    let (sin, cos) = chipwise_trig::sin_cos(degrees.to_radians());
+                    points.push(Vec3::new(
+                        x,
+                        side * (10. + 8. * cos),
+                        vertical * (10. + 8. * sin),
+                    ));
+                }
+            }
+        }
+    }
+    points.retain(|point| (point.x - 25.).powi(2) + (point.z - 6.).powi(2) > 11.0_f64.powi(2));
+    points
+}
+
+fn ball_reaches(centres: &[Vec3], point: Vec3) -> bool {
+    // A sampled pose brings the 3 mm ball within 0.10 mm of the probe.
+    // This allows for sampling and cusp height at these points.
+    centres
+        .iter()
+        .any(|centre| centre.distance_squared(point) <= 3.1_f64.powi(2))
+}
+
+fn missed_witness(centres: &[Vec3], witnesses: &[Vec3]) -> Option<Vec3> {
+    witnesses
+        .iter()
+        .copied()
+        .find(|point| !ball_reaches(centres, *point))
+}
+
 /// The bearing block sample, two bearing blocks across a slot with their
 /// bores on one axis, opens on 46 mm bar along X on the PM728 with its
 /// zero on the bar's axis and is cut from the round bar in one setup, as
@@ -1044,16 +1136,82 @@ async fn bearing_blocks_are_cut_from_round_bar() {
         (1, 1),
         "the bores are cut from both sides"
     );
-    // The finish around the outside goes all the way round, and says so.
     let outside = ops
         .iter()
         .find(|op| op["kind"] == ROTARY_FINISH)
         .expect("a rotary finish around the outside");
-    assert_eq!(
-        outside["params"]["rotaryExtent"]["value"], "full_turn",
-        "{outside}"
-    );
     assert_eq!(outside["status"], "generated", "{}", outside["reason"]);
+    let id = outside["id"].as_str().unwrap();
+    let authored = draft["engine"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(authored["targets"]["faces"].as_array().unwrap().len(), 9);
+    assert!(
+        authored["overrides"].get("rotary_extent").is_none()
+            && draft["ops"][id]["params"].get("rotaryExtent").is_none(),
+        "{authored}"
+    );
+
+    // The 16 mm slot interrupts the 36 mm exterior at the two top lips.
+    let half_opening = chipwise_trig::atan2(8.0, 18.0).to_degrees();
+    let target = &outside["readouts"]["machiningTarget"];
+    let degrees = |label: &str| {
+        target["groups"][0]["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["label"] == label && fact["unit"] == "°")
+            .unwrap()["value"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(
+        (degrees("Sector start") - half_opening).abs() < 1e-6,
+        "{target}"
+    );
+    assert!(
+        (degrees("Sweep") - (360.0 - 2.0 * half_opening)).abs() < 1e-6,
+        "{target}"
+    );
+
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .unwrap();
+    assert_eq!(path.tool.0, "bm6");
+    let ball_centres = cut_ball_centres(path, 3.);
+    let witnesses = bearing_exterior_witnesses();
+    assert_eq!(
+        missed_witness(&ball_centres, &witnesses),
+        None,
+        "exterior point beyond the finish ball's reach"
+    );
+
+    // The fed motion can pass through the slot angle as it rises and moves
+    // to the next row. Its ball may run off either lip. It should leave
+    // the floor and recessed walls alone, sampled here beyond the bores.
+    for x in [5., 45.] {
+        for [y, z] in [[-8., 10.], [0., 0.], [8., 10.]] {
+            let point = Vec3::new(x, y, z);
+            assert!(
+                !ball_reaches(&ball_centres, point),
+                "cut inside slot at {point:?}"
+            );
+        }
+    }
+
+    // Removing the cuts through a strip must leave real exterior uncovered.
+    let with_gap: Vec<_> = ball_centres
+        .into_iter()
+        .filter(|centre| (centre.x - 15.).abs() > 3.5)
+        .collect();
+    assert_eq!(missed_witness(&with_gap, &witnesses).unwrap().x, 15.);
     // The finishes of its flat floors wait on #59, and the floor rest
     // finds nothing left; everything else generates.
     for op in ops {
@@ -1096,6 +1254,12 @@ async fn bearing_blocks_are_cut_from_round_bar() {
     })
     .await
     .unwrap();
+    assert_eq!(verification["rev"], snapshot["rev"], "{verification}");
+    let setup = snapshot["setups"][0]["id"].as_str().unwrap();
+    assert!(
+        verification["evidence"][setup].is_string(),
+        "{verification}"
+    );
     let errors: Vec<_> = verification["problems"]
         .as_array()
         .unwrap()
@@ -1113,6 +1277,8 @@ async fn bearing_blocks_are_cut_from_round_bar() {
     )
     .await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    assert!(posted["files"][0]["url"].is_string(), "{posted}");
 }
 
 /// A rotary finish over the bar's flat, a sector whose edges run out onto

@@ -79,6 +79,22 @@ gate or mutation evidence if an outcome changed. Register each new case ID
 and its strategy key in [strategies.json](strategies.json). Track both tiers at
 `<strategy>/<case-id>.<tier>.json`.
 
+The tilted flute sweep correction moved numeric evidence for the helical
+groove and twisted wall at both pitches. On the same NixOS host, fast
+leftover maxima moved from 0.003490 to 0.006894 mm and from 0.002536 to
+0.004355 mm respectively. Their highest newly reported fast witnesses
+were about 0.000457 and 0.000224 mm outside the continuously moving
+cutters. The old slabs cut both points. On the full grid the groove's
+reported gouge volume fell from 0.028596 to 0.010213 mm³. An independent
+finite-cutter check reached all 20 retained gouge witnesses and excluded
+all 36 removed witnesses. The twisted wall's leftover maximum rose from
+0.003414 to 0.004079 mm.
+The cone's fast wall p95 rose by 0.000264 mm and removed volume fell by
+0.001104 mm³. Its full removed volume fell by 0.000252 mm³, within the
+existing comparison band. All original gate and mutation outcomes held.
+The changed baselines cover these cases and pitches with beyond-band
+deltas against a fresh run of the same base.
+
 The blade's [fast L4 motion baseline][blade-motion] records achievable and
 nominal time, their ratio, per-joint winding and decoder warnings for each
 profile and dialect. The camcheck `blade_posted_cycle_and_winding` test
@@ -108,9 +124,17 @@ linking. Both blade faces use the original 0.10 mm finishing tolerance. The
 pressure pass clears the root by 0.6 mm and the suction pass by 8 mm to
 certify cutting chords on the long flute. The replay starts from the full
 rectangular blank and includes excess material outside the cutter sweep.
+For each blade flank the baseline pins the predicted deviation and both
+posted deviations at 0.22 mm replay spacing. The 0.001 mm comparison band
+checks repeatability at this spacing. Changing the grid can shift the peak.
+The [geometric check](../../../crates/chipwise-gate/tests/plan/swarf_witness.rs)
+measures its depth against the target triangles and checks that the cutting
+flute actually reached that point on the attributed NC line. This checks a
+reported sample. The continuous maximum between samples remains unknown.
 
 ```sh
 nix develop -c cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture
+nix develop -c cargo test --locked --profile ci -p chipwise-gate --test plan swarf::swarf_blade_flanks_report_predicted_and_posted_deviation -- --exact --ignored
 nix develop -c env CHIPWISE_ENFORCE_PLAN_BUDGET=1 cargo test --locked --profile ci -p chipwise-gate --test plan swarf -- --nocapture --test-threads=1
 ```
 

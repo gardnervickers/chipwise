@@ -1151,7 +1151,7 @@ pub fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
 /// Why a sweep stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SweepCause {
-    /// The program needs more sweeps than [MAX_SWEEPS].
+    /// The program exceeded the sweep count or refinement budget.
     Budget,
     /// Anything else; the message says what.
     Failed,
@@ -1554,6 +1554,7 @@ struct SweepMeta {
     line: usize,
     rapid: bool,
     rotary: bool,
+    interpolation_error: f64,
 }
 
 fn append_span(
@@ -1579,9 +1580,20 @@ fn append_span(
     // A point crosses disjoint axial slabs in translation order. On an upward
     // move the holder can reach stock before the cutter reaches the same point.
     let upward = dot(translation, axis) > 0.0;
+    let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
     for i in 0..layers.len() {
         let layer = layers[if upward { layers.len() - 1 - i } else { i }];
-        let sweep = Sweep::new(from, to, axis, layer);
+        let collision = meta.rapid || layer.component != Component::Cutter;
+        let sweep = Sweep::between(
+            from,
+            to,
+            axis,
+            layer,
+            spacing,
+            collision,
+            meta.interpolation_error,
+        )
+        .map_err(|()| SweepError::budget(meta.motion))?;
         if (0..3).any(|i| sweep.min[i] > grid.max[i] || sweep.max[i] < grid.min[i]) {
             continue;
         }
@@ -1595,7 +1607,7 @@ fn append_span(
             f1,
             component: layer.component,
             rotary: meta.rotary,
-            collision: meta.rapid || layer.component != Component::Cutter,
+            collision,
         });
     }
     Ok(())
@@ -1983,7 +1995,9 @@ fn sweep_tiles(
         }
         // Most sweeps only reach a subset of the binned rays. Keep the
         // original archived intervals until a ray actually loses material.
-        let single = sparse_predecessor.is_some() && sources.len() == 1;
+        let single = sparse_predecessor.is_some()
+            && sources.len() == 1
+            && !sweeps[sources[0] as usize].sweep.is_tilting();
         let mut changed_rays = Vec::new();
         let mut shared = (!track_intervals)
             .then(|| HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)));
@@ -2009,6 +2023,7 @@ fn sweep_tiles(
             start = resume.split;
             tile_intervals = hit.restore(&sources[..start], &mut changed, &mut axial_rows);
         }
+        let mut tilted_runs = Vec::new();
         for (i, &source) in sources.iter().enumerate().skip(start) {
             if let (Some(run), Some(resume)) = (replay, resume)
                 && i == resume.split
@@ -2020,6 +2035,7 @@ fn sweep_tiles(
                 check_canceled(canceled)?;
             }
             let swept = &sweeps[source as usize].sweep;
+            let tilting = swept.is_tilting();
             let (_, _, spindle) = footprints[source as usize];
             let [columns, rows] = &ray_ranges[source as usize];
             let columns = a0.max(columns.start)..a1.min(columns.end);
@@ -2073,7 +2089,7 @@ fn sweep_tiles(
                         Some(previous) => &previous[a + b * grid.dims[u]],
                         None => &rays[index],
                     };
-                    let ray = changed.get_mut(index);
+                    let mut ray = changed.get_mut(index);
                     let material = ray
                         .as_deref()
                         .and_then(Option::as_ref)
@@ -2088,33 +2104,52 @@ fn sweep_tiles(
                             .and_then(|range| range.intersect(limits)),
                         None => {
                             point[u] = coordinates[0][a];
-                            intersection
-                                .get_or_insert_with(|| swept.along(axis))
-                                .at(point, limits)
+                            let intersection =
+                                intersection.get_or_insert_with(|| swept.along(axis));
+                            if tilting {
+                                check_canceled(canceled)?;
+                                intersection.ranges(point, limits, &mut tilted_runs, |range| {
+                                    ray.as_deref().and_then(Option::as_ref).map_or_else(
+                                        || original.has_material(range),
+                                        |ray| ray.has_material(range),
+                                    )
+                                });
+                                None
+                            } else {
+                                intersection.at(point, limits)
+                            }
                         }
                     };
-                    if let Some(removed) = removed
-                        && ray.as_deref().and_then(Option::as_ref).map_or_else(
+                    let removed = if tilting {
+                        tilted_runs.as_slice()
+                    } else {
+                        removed.as_slice()
+                    };
+                    for &removed in removed {
+                        if !ray.as_deref().and_then(Option::as_ref).map_or_else(
                             || original.has_material(removed),
                             |ray| ray.has_material(removed),
-                        )
-                    {
+                        ) {
+                            continue;
+                        }
                         let source = source + source_offset;
                         if single {
                             let ray =
                                 intern(original.after_single_removal(removed, source, compact));
                             changed_rays.push((a + b * grid.dims[u], ray));
-                            completed |= 1 << bit;
-                            continue;
+                            break;
                         }
-                        let updated = ray.expect("general sweep ray").get_or_insert_with(|| {
-                            // Keep the archived allocation charged while a
-                            // changed ray is being rebuilt.
-                            if track_intervals {
-                                tile_intervals += original.intervals.len();
-                            }
-                            RaySweep::from_ray(original)
-                        });
+                        let updated = ray
+                            .as_deref_mut()
+                            .expect("general sweep ray")
+                            .get_or_insert_with(|| {
+                                // Keep the archived allocation charged while a
+                                // changed ray is being rebuilt.
+                                if track_intervals {
+                                    tile_intervals += original.intervals.len();
+                                }
+                                RaySweep::from_ray(original)
+                            });
                         if track_intervals {
                             let before = updated.removed.len() + updated.live.len();
                             updated.remove(removed, source);
@@ -2126,7 +2161,7 @@ fn sweep_tiles(
                             updated.remove(removed, source);
                         }
                     }
-                    if removed.is_some() {
+                    if !removed.is_empty() {
                         completed |= 1 << bit;
                     }
                 }

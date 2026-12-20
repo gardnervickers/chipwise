@@ -5,7 +5,7 @@
 use chipwise_geom::Vec3;
 use chipwise_toolpath::{MoveKind, Span};
 
-use super::*;
+use super::{wrapped::winds_about_x, *};
 use chipwise_cam::spec::targets::{ROTARY_FINISH, WRAPPED_POCKET};
 
 const SHAFT: &[u8] = include_bytes!("../../../../../cam/samples/shaft.step");
@@ -180,7 +180,50 @@ async fn rotary_finish_keeps_to_its_sector_unless_a_full_turn_is_chosen() {
     patch(json!({"params":{"rotaryExtent":"full_turn"}})).await;
     let turn = cuts(&server, &job, &op);
     assert!(widest_untouched(&turn) < 0.2, "{}", widest_untouched(&turn));
-    assert_eq!(axial_range(&turn), axial_range(&sector));
+    let sector_band = axial_range(&sector);
+    let turn_band = axial_range(&turn);
+    for (turned, picked) in turn_band.into_iter().zip(sector_band) {
+        assert!(
+            (turned - picked).abs() < 1e-9,
+            "{turn_band:?} vs {sector_band:?}"
+        );
+    }
+
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == op)
+        .unwrap();
+    assert!(
+        winds_about_x(path),
+        "no continuous cutting turn on the shaft"
+    );
+
+    // Preserve the sampled angles but break every other cutting interval.
+    // Pooled orientations on these disconnected cuts still cover the ring.
+    let mut interrupted = path.clone();
+    let mut break_cut = false;
+    let mut remaining = Vec::new();
+    for span in &mut interrupted.spans {
+        if let Span::Simultaneous { samples, .. } = span {
+            for sample in samples
+                .iter_mut()
+                .skip(1)
+                .filter(|s| s.kind == MoveKind::Cut)
+            {
+                break_cut = !break_cut;
+                if break_cut {
+                    sample.kind = MoveKind::Link;
+                } else {
+                    remaining.push((sample.axis.get(), sample.tip));
+                }
+            }
+        }
+    }
+    assert!(widest_untouched(&remaining) < 0.2);
+    assert!(!winds_about_x(&interrupted));
 
     // Band offsets along the axis: +1 at the start narrows, -1 at the end narrows.
     patch(json!({"params":{"rotaryExtent":"picked","bandStart":1.0,"bandEnd":-1.0}})).await;

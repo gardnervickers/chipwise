@@ -87,6 +87,7 @@ fn compile_with(
             line: movement.line,
             rapid: movement.rapid,
             rotary: angle > 0.0,
+            interpolation_error: 0.0,
         };
         if angle <= 1e-14 {
             finish_turn(&mut sweeps, last)?;
@@ -597,8 +598,14 @@ mod tests {
                                 && point[v] >= record.sweep.min[v]
                                 && point[v] <= record.sweep.max[v]
                         })
-                        .filter_map(|record| record.sweep.ray(point, axis, limits))
-                        .map(|range| [range.low, range.high])
+                        .flat_map(|record| {
+                            let mut ranges = Vec::new();
+                            record
+                                .sweep
+                                .along(axis)
+                                .ranges(point, limits, &mut ranges, |_| true);
+                            ranges.into_iter().map(|range| [range.low, range.high])
+                        })
                         .collect();
                     runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
                     let mut merged: Vec<[f64; 2]> = Vec::new();

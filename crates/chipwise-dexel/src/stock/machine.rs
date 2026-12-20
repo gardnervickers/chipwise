@@ -1,6 +1,6 @@
-//! Moves supplied by a machine model. The kernel sweeps straight spans
-//! between part-frame poses and asks the caller for anything that depends on
-//! joints, kinematics or a controller's timing.
+//! Moves supplied by a machine model. The kernel sweeps tip chords and
+//! shortest-arc tool axes between part-frame poses. The caller owns joints,
+//! kinematics and controller timing.
 
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -33,7 +33,8 @@ pub struct MoveRecord {
 
 /// Time along each move of a machine program.
 pub trait MoveClock: Send + Sync {
-    /// Seconds at `fraction` of the path of move `index`.
+    /// Seconds at `fraction` of the path of move `index`, nondecreasing
+    /// with the fraction.
     fn time_at(&self, index: usize, fraction: f64) -> f64;
 }
 
@@ -54,7 +55,8 @@ pub trait MachineMoves {
     fn clock(&self) -> Arc<dyn MoveClock>;
 }
 
-/// One straight span of a move, between two fractions of its path.
+/// A span of a move, between two fractions of its path. The tip follows
+/// the chord and the axis follows the shortest spherical arc.
 #[derive(Clone, Copy, Debug)]
 pub struct SweepSpan {
     /// Index of the move in its program.
@@ -264,6 +266,11 @@ impl SweepCompiler<'_> {
         self.grid.pitch.into_iter().reduce(f64::min).unwrap()
     }
 
+    /// Maximum kinematic chord error for one continuously turning span.
+    pub fn interpolation_error_limit(&self) -> f64 {
+        crate::sweep::Sweep::tilt_resolution(self.spacing())
+    }
+
     /// The farthest any modeled point of the tool lies from its tip, or
     /// `None` when the tool table has no geometry at this index.
     pub fn reach(&self, tool: usize) -> Option<f64> {
@@ -330,6 +337,19 @@ impl SweepCompiler<'_> {
         layer: usize,
         span: SweepSpan,
     ) -> Result<(), SweepError> {
+        self.layer_span_with_error(tool, layer, span, 0.0)
+    }
+
+    /// Sweep a tip chord and shortest-arc axis path with a caller-proved
+    /// positional error bound for every point of the layer. End poses are
+    /// exact. The error expands possible contact and erodes proven removal.
+    pub fn layer_span_with_error(
+        &mut self,
+        tool: usize,
+        layer: usize,
+        span: SweepSpan,
+        interpolation_error: f64,
+    ) -> Result<(), SweepError> {
         let Some(layer) = self.tools.get(tool).and_then(|layers| layers.get(layer)) else {
             return Err(format!(
                 "No simulation geometry at tool index {tool} on line {}",
@@ -342,6 +362,7 @@ impl SweepCompiler<'_> {
             rapid: span.rapid,
             rotary: span.rotary,
             line: span.line,
+            interpolation_error,
         };
         append_span(
             &mut self.sweeps,
@@ -368,6 +389,7 @@ impl SweepCompiler<'_> {
             rapid: span.rapid,
             rotary: span.rotary,
             line: span.line,
+            interpolation_error: 0.0,
         };
         append_span(
             &mut self.sweeps,

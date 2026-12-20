@@ -87,6 +87,9 @@ impl Joints<'_> {
         let family = self.machine.sweep_family()?;
         hash.update(family.len().to_le_bytes());
         hash.update(family);
+        // The same map can be replayed as sampled poses or with a
+        // rigid-chain bound. Those produce different sweep envelopes.
+        hash.update([u8::from(self.machine.follows_rigid_chain())]);
         for value in self.machine.work_from_part() {
             hash.update(value.to_le_bytes());
         }
@@ -147,6 +150,7 @@ impl Joints<'_> {
     ) -> Result<(), SweepError> {
         let machine = self.machine;
         let spacing = sweeps.spacing();
+        let interpolation_limit = sweeps.interpolation_error_limit();
         let mut unused = InspectionBudget::default();
         let InspectionBudget {
             nodes_left,
@@ -201,17 +205,18 @@ impl Joints<'_> {
                     if INSPECTION {
                         let spans = movement
                             .inspection_spans_until(
-                                machine, spacing, extent.min(reach), *bound_surface_error, nodes_left, &mut move_nodes_left,
+                                machine, spacing, extent.min(reach), *bound_surface_error, interpolation_limit, nodes_left, &mut move_nodes_left,
                                 canceled, |midpoint, pad| sweeps.inspection_layer_misses(tool, layer, midpoint, pad),
                             )
                             .map_err(|error| format!("Stock inspection could not subdivide this motion within its budget: {error}"))?;
                         pieces.extend(spans.into_iter().map(|(from, to)| (layer, from, to)));
                     } else {
                         let samples = movement
-                            .samples_with_extent_until(
+                            .samples_for_replay(
                                 machine,
                                 spacing,
                                 extent.min(reach),
+                                interpolation_limit,
                                 canceled,
                             )
                             .map_err(|error| error.to_string())?;
@@ -234,7 +239,14 @@ impl Joints<'_> {
                             charge(sweeps)?;
                         }
                     }
-                    sweeps.layer_span(tool, layer, span(from.f, to.f, from.pose, to.pose))?;
+                    let error =
+                        movement.sampled_layer_error(machine, reaches[layer], [from.f, to.f]);
+                    sweeps.layer_span_with_error(
+                        tool,
+                        layer,
+                        span(from.f, to.f, from.pose, to.pose),
+                        error,
+                    )?;
                 }
             }
             if INSPECTION {

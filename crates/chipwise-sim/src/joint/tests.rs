@@ -633,3 +633,241 @@ fn a_turn_sweeps_each_layer_only_as_finely_as_its_reach() {
         layers.len()
     );
 }
+
+#[test]
+fn a_long_tilting_flute_keeps_clear_stock_and_attributes_real_contact() {
+    use chipwise_dexel::stock::Material;
+
+    let model = chipwise_kinematics::profiles::named("xyzbc-head-head").unwrap();
+    let machine = model.kinematics(&Default::default()).unwrap();
+    let tools =
+        [Tool::from_shape(1, CutterShape::Flat { diameter: 4.0 }, 72.0, 74.0, 4.0, &[]).unwrap()];
+    let angle = 0.001_f64.to_degrees();
+    let at = |x, b| [x, 0.0, 0.0, 0.0, b, 0.0];
+    let cut = |from, to, t0, t1, line, index| {
+        let mut movement = JointMove::new_tcp(MoveKind::Linear, from, to, t0, t1);
+        movement.tool = Some(0);
+        movement.op = Some(2);
+        movement.line = line;
+        movement.source = Some(MoveSource { span: 5, index });
+        movement
+    };
+    let sweep = |moves: &[JointMove], point: [f64; 3]| {
+        let shape = StockShape::Box {
+            min: point.map(|x| x - 0.11),
+            max: point.map(|x| x + 0.11),
+        };
+        let (stock, collisions) = sweep_joints(
+            machine.as_ref(),
+            moves,
+            shape,
+            &tools,
+            Settings {
+                spacing: Some(0.22),
+                ..Settings::default()
+            },
+            None,
+            &NEVER_CANCELED,
+            None,
+        )
+        .unwrap();
+        assert!(collisions.is_empty());
+        assert_eq!(stock.grid().dims, [1, 1, 1]);
+        stock
+    };
+
+    // At z=60 the x-axis section of this cylinder has a right-hand
+    // boundary at tip_x + 60*tan(B) + 2/cos(B). It increases from
+    // 2.060001 to 2.10 even while the tool tilts away from the witness.
+    let clear = [2.11, 0.0, 60.0];
+    let away = cut(at(0.0, angle), at(0.1, 0.0), 2.0, 4.0, 12, 0);
+    let following = cut(at(0.1, 0.0), at(0.12, 0.0), 4.0, 6.0, 13, 1);
+    let stock = sweep(&[away, following], clear);
+    let witness = stock.grid().point([0; 3]);
+    assert!(matches!(stock.material_at(witness, 4.0), Material::Stock));
+    let Material::Removed { source, point } = stock.material_at(witness, 6.0) else {
+        panic!("the adjacent constant-axis move must cut the witness");
+    };
+    let removal = stock.removal(source);
+    assert_eq!(
+        (removal.move_index(), removal.line(), removal.op()),
+        (1, 13, Some(2))
+    );
+    assert_eq!(removal.source(), Some(MoveSource { span: 5, index: 1 }));
+    assert!((removal.time_at(point) - 5.0).abs() < 1e-9);
+
+    // With travel and tilt in the same direction, the right boundary
+    // now reaches 2.160001. Its 0.0005 mm final penetration is real.
+    let hit = [2.1595, 0.0, 60.0];
+    for (start, end) in [(2.0, 4.0), (20.0, 30.0)] {
+        let toward = cut(at(0.0, 0.0), at(0.1, angle), start, end, 21, 2);
+        let stock = sweep(&[toward], hit);
+        let witness = stock.grid().point([0; 3]);
+        assert!(matches!(
+            stock.material_at(witness, start + 0.99 * (end - start)),
+            Material::Stock
+        ));
+        let Material::Removed { source, point } = stock.material_at(witness, end) else {
+            panic!("the rotating cutting endpoint must reach the witness");
+        };
+        let removal = stock.removal(source);
+        assert_eq!(
+            (removal.move_index(), removal.line(), removal.op()),
+            (0, 21, Some(2))
+        );
+        assert_eq!(removal.source(), Some(MoveSource { span: 5, index: 2 }));
+        assert!((start + 0.99 * (end - start)..=end).contains(&removal.time_at(point)));
+    }
+}
+
+#[test]
+fn rotary_interpolation_is_independent_of_sweep_cache_opt_in() {
+    use chipwise_kinematics::{Error, InverseSolutions, Joint, Joints as Axes, Pose, Transform};
+    use chipwise_tools::RotaryAxis;
+
+    struct Adapter<'a> {
+        inner: &'a dyn Kinematics,
+        rigid: bool,
+        cached: bool,
+    }
+    impl Kinematics for Adapter<'_> {
+        fn follows_rigid_chain(&self) -> bool {
+            self.rigid
+        }
+        fn sweep_family(&self) -> Option<&'static str> {
+            self.cached.then_some("test-adapter")
+        }
+        fn kind(&self) -> &'static str {
+            self.inner.kind()
+        }
+        fn joints(&self) -> &[Joint] {
+            self.inner.joints()
+        }
+        fn work_from_part(&self) -> Transform {
+            self.inner.work_from_part()
+        }
+        fn rotary(&self) -> &[RotaryAxis] {
+            self.inner.rotary()
+        }
+        fn forward(&self, joints: Axes) -> Pose {
+            self.inner.forward(joints)
+        }
+        fn forward_with_gauge(&self, joints: Axes, gauge: f64) -> Pose {
+            self.inner.forward_with_gauge(joints, gauge)
+        }
+        fn inverse(&self, pose: Pose, near: Axes) -> Result<InverseSolutions, Error> {
+            self.inner.inverse(pose, near)
+        }
+    }
+    let model = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+    let machine = model.kinematics(&Default::default()).unwrap();
+    let mut adapter = Adapter {
+        inner: machine.as_ref(),
+        rigid: true,
+        cached: false,
+    };
+    let motion = JointMove::new(
+        MoveKind::Linear,
+        [2., 10., 4., 30., 0., 0.],
+        [3., 10., 4., 65., 0., 0.],
+        0.,
+        1.,
+    );
+    let key = |machine: &dyn Kinematics| {
+        Joints {
+            machine,
+            moves: std::slice::from_ref(&motion),
+        }
+        .sweep_key()
+    };
+    let error = |machine: &dyn Kinematics| motion.sampled_layer_error(machine, 40., [0., 0.01]);
+    let fractions = |machine: &dyn Kinematics| {
+        motion
+            .samples_for_replay(machine, 1., 40., 0.0001, &NEVER_CANCELED)
+            .unwrap()
+            .into_iter()
+            .map(|sample| sample.f)
+            .collect::<Vec<_>>()
+    };
+    let expected = error(machine.as_ref());
+    let expected_fractions = fractions(machine.as_ref());
+    assert!(expected > 0.);
+    assert_eq!(key(&adapter), None);
+    assert_eq!(error(&adapter), expected);
+    assert_eq!(fractions(&adapter), expected_fractions);
+    adapter.cached = true;
+    assert_eq!(error(&adapter), expected);
+    assert_eq!(fractions(&adapter), expected_fractions);
+    let bounded = key(&adapter).unwrap();
+    // A shared family must not alias two different interpolation policies.
+    adapter.rigid = false;
+    assert_eq!(error(&adapter), 0.);
+    assert!(fractions(&adapter).len() < expected_fractions.len());
+    assert_ne!(key(&adapter).unwrap(), bounded);
+}
+
+#[test]
+fn replay_bounds_the_actual_compound_rotary_interpolant() {
+    use chipwise_geom::array::{cross, dot, norm, normalize, rotate};
+
+    let model = chipwise_kinematics::profiles::named("xyzbc-head-head").unwrap();
+    let machine = model.kinematics(&Default::default()).unwrap();
+    let from = [10.0, 0.0, 3.0, 0.0, 10.0, 15.0];
+    let to = [0.0, 10.0, 4.0, 0.0, 45.0, 50.0];
+    let motion = JointMove::new_tcp(
+        MoveKind::Arc {
+            center: [0.0, 0.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            sweep: std::f64::consts::FRAC_PI_2,
+        },
+        from,
+        to,
+        0.0,
+        4.0,
+    );
+    let reach = 75.0;
+    let limit = 0.22 / 256.0;
+    let samples = motion
+        .samples_for_replay(machine.as_ref(), 0.22, reach, limit, &NEVER_CANCELED)
+        .unwrap();
+    let mut worst = 0.0_f64;
+    for pair in samples.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let bound = motion.sampled_layer_error(machine.as_ref(), reach, [a.f, b.f]);
+        assert!(bound <= limit);
+        let rotation_axis = cross(a.pose.axis, b.pose.axis);
+        let angle = chipwise_trig::atan2(norm(rotation_axis), dot(a.pose.axis, b.pose.axis));
+        for f in [0.2, 0.5, 0.8] {
+            let actual = motion.pose(machine.as_ref(), a.f + f * (b.f - a.f));
+            let tip = std::array::from_fn(|axis| {
+                a.pose.tip[axis] + f * (b.pose.tip[axis] - a.pose.tip[axis])
+            });
+            let axis = rotate(a.pose.axis, normalize(rotation_axis).unwrap(), angle * f);
+            let error = norm(sub(actual.tip, tip)) + reach * norm(sub(actual.axis, axis));
+            worst = worst.max(error);
+            assert!(error <= bound, "{error} mm exceeds {bound} mm");
+        }
+    }
+    assert!(worst > 1e-7, "{worst} mm");
+
+    let mut inconsistent = JointMove::new_tcp(
+        MoveKind::Spline(chipwise_gcode::contract::Cubic {
+            controls_work: [
+                [10.0, 0.0, 3.0],
+                [10.0, 3.0, 3.3],
+                [3.0, 10.0, 3.7],
+                [0.0, 10.01, 4.0],
+            ],
+        }),
+        from,
+        to,
+        0.0,
+        4.0,
+    );
+    inconsistent.line = 42;
+    let error = inconsistent
+        .samples_for_replay(machine.as_ref(), 0.22, reach, limit, &NEVER_CANCELED)
+        .unwrap_err();
+    assert_eq!(error.line, 42);
+}

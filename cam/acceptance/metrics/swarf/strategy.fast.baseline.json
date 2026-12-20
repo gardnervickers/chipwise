@@ -34,11 +34,11 @@
     "coupon/turbine-blade/ball4": {
       "airfoil-pressure": {
         "predicted": {"overcut_mm": 0.079189, "undercut_mm": 0.779560},
-        "posted": {"overcut_mm": 0.079254, "undercut_mm": 15.171380}
+        "posted": {"overcut_mm": 0.076201, "undercut_mm": 15.171380}
       },
       "airfoil-suction": {
         "predicted": {"overcut_mm": 0.077177, "undercut_mm": 0.679467},
-        "posted": {"overcut_mm": 0.076649, "undercut_mm": 13.790616}
+        "posted": {"overcut_mm": 0.070351, "undercut_mm": 13.790616}
       }
     }
   }

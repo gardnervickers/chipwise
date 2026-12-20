@@ -108,10 +108,20 @@ impl<'a> EngagementIndex<'a> {
             if !inside(point, record.sweep.min, record.sweep.max) {
                 return false;
             }
+            let movement = &self.stock.moves[record.motion];
+            if record.sweep.is_tilting() {
+                if movement.time_at(record.f0) >= time {
+                    return false;
+                }
+                // The same-line grace is capped at the span end. For a
+                // span entirely before the playhead a witness suffices.
+                if movement.time_at(record.f1) < time {
+                    return record.sweep.reaches_point(point);
+                }
+            }
             let Some(fraction) = record.sweep.probe_contact(point) else {
                 return false;
             };
-            let movement = &self.stock.moves[record.motion];
             let mut progress = record.f0 + fraction * (record.f1 - record.f0);
             if movement.line == line {
                 // Keep the leading surface through numerical tangency,
@@ -407,6 +417,52 @@ mod tests {
         assert!(index.contains_before_contact(point, hit, 7));
         assert!(!index.contains_before_contact(point, hit + 0.001, 7));
         assert!(index.contains_before_contact([0., 9.3, 2.], 11., 7));
+    }
+
+    #[test]
+    fn tilting_probes_match_the_unpruned_clock_on_both_sides_of_a_span() {
+        let a = pose(1.5, 1.0, 0.3);
+        let (sin, cos) = chipwise_trig::sin_cos(0.03);
+        let b = Pose {
+            tip: [3.0, 1.8, 0.4],
+            axis: [sin, 0.0, cos],
+        };
+        let stock = simulate(
+            ReplayInput::Poses(&[pass(a, b, 2.0)], &BTreeMap::from([(1, cutter())])),
+            BOX,
+        );
+        let index = stock.engagement_index();
+        assert!(stock.sweeps.iter().any(|s| s.sweep.is_tilting()));
+        let mut cut = 0;
+        let mut retained = 0;
+        for y in 0..13 {
+            for x in 0..17 {
+                let point = [f64::from(x) * 0.3 + 0.1, f64::from(y) * 0.3 + 0.1, 2.7];
+                for time in [1.0, 2.0, 2.00001, 4.0, 7.0, 11.9, 12.0, 12.00001, 20.0] {
+                    for line in [6, 7] {
+                        let removed = stock.sweeps.iter().any(|record| {
+                            if !inside(point, record.sweep.min, record.sweep.max) {
+                                return false;
+                            }
+                            let Some(fraction) = record.sweep.probe_contact(point) else {
+                                return false;
+                            };
+                            let mut progress = record.f0 + fraction * (record.f1 - record.f0);
+                            let movement = &stock.moves[record.motion];
+                            if movement.line == line {
+                                progress = (progress + 1e-9).min(record.f1);
+                            }
+                            movement.time_at(progress) < time
+                        });
+                        assert_eq!(index.contains_before_contact(point, time, line), !removed);
+                        cut += usize::from(removed);
+                        retained += usize::from(!removed);
+                    }
+                }
+            }
+        }
+        assert!(cut > 0 && retained > 0);
+        check_rows(&stock, [65, 11, 9]);
     }
 
     #[test]

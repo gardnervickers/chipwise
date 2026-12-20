@@ -144,6 +144,18 @@ pub use chipwise_geom::array::Pose;
 /// Inverse solutions use the supplied physical joints as a continuity reference;
 /// controller-specific wrapped addresses belong to the decoder and post.
 pub trait Kinematics: Send + Sync {
+    /// Does the forward map follow the declared rigid chain between samples?
+    ///
+    /// Opt in when the work transform, XYZ translation, ordered head and
+    /// table rotations (including pivots and signs) and tool gauge fully
+    /// describe the pose for every intermediate joint value. Replay can
+    /// then bound departure from a sampled span and prune unreachable
+    /// volume. Other maps retain piecewise pose interpolation.
+    /// This geometric guarantee is independent of [Self::sweep_family].
+    fn follows_rigid_chain(&self) -> bool {
+        false
+    }
+
     /// Opt in to process-local sweep reuse only if this implementation's
     /// forward map is entirely determined by its frame and ordered rotaries.
     /// Custom implementations default to independent compilation.
@@ -393,6 +405,10 @@ impl Xyz {
 }
 
 impl Kinematics for Xyz {
+    fn follows_rigid_chain(&self) -> bool {
+        true
+    }
+
     fn sweep_family(&self) -> Option<&'static str> {
         Some(std::any::type_name::<Self>())
     }

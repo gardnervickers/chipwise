@@ -8,9 +8,9 @@
     "gouge_max_mm": 0.0,
     "gouge_volume_mm3": 0.0,
     "gouge_location": null,
-    "leftover_max_mm": 0.002536,
-    "leftover_p95_mm": 0.047594,
-    "leftover_volume_mm3": 0.03872,
+    "leftover_max_mm": 0.004355,
+    "leftover_p95_mm": 0.04898,
+    "leftover_volume_mm3": 0.077441,
     "faces": {
       "neighbours": {
         "gouge_max_mm": 0.0,
@@ -23,17 +23,17 @@
       "wall": {
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
-        "leftover_max_mm": 0.002536,
-        "leftover_p95_mm": 0.076897,
-        "leftover_volume_mm3": 0.03872,
+        "leftover_max_mm": 0.004355,
+        "leftover_p95_mm": 0.07944,
+        "leftover_volume_mm3": 0.077441,
         "leftover_location": {
           "op_id": null,
           "span": null,
           "item": null,
           "point_mm": [
-            -3.022222,
-            0.309211,
-            0.970588
+            2.666667,
+            -0.219737,
+            1.323529
           ]
         }
       }
@@ -44,17 +44,17 @@
         "deviation": {
           "gouge_max_mm": 0.0,
           "gouge_volume_mm3": 0.0,
-          "leftover_max_mm": 0.002536,
-          "leftover_p95_mm": 0.047594,
-          "leftover_volume_mm3": 0.03872,
+          "leftover_max_mm": 0.004355,
+          "leftover_p95_mm": 0.04898,
+          "leftover_volume_mm3": 0.077441,
           "leftover_location": {
             "op_id": "swarf",
             "span": null,
             "item": null,
             "point_mm": [
-              -3.022222,
-              0.309211,
-              0.970588
+              2.666667,
+              -0.219737,
+              1.323529
             ]
           }
         },
@@ -62,17 +62,17 @@
           "wall": {
             "gouge_max_mm": 0.0,
             "gouge_volume_mm3": 0.0,
-            "leftover_max_mm": 0.002536,
-            "leftover_p95_mm": 0.076897,
-            "leftover_volume_mm3": 0.03872,
+            "leftover_max_mm": 0.004355,
+            "leftover_p95_mm": 0.07944,
+            "leftover_volume_mm3": 0.077441,
             "leftover_location": {
               "op_id": "swarf",
               "span": null,
               "item": null,
               "point_mm": [
-                -3.022222,
-                0.309211,
-                0.970588
+                2.666667,
+                -0.219737,
+                1.323529
               ]
             }
           }
@@ -85,16 +85,16 @@
     "collisions": [],
     "regions": [],
     "region_summary": {
-      "count": 7,
+      "count": 14,
       "gouge_count": 0,
-      "max_mm": 0.002536,
-      "volume_mm3": 0.038717
+      "max_mm": 0.004355,
+      "volume_mm3": 0.077434
     },
     "engagement_max_deg": null,
     "engagement_p95_deg": null,
     "axial_engagement_max_mm": null,
     "air_cut_fraction": null,
-    "removed_volume_mm3": 17.901418,
+    "removed_volume_mm3": 17.85963,
     "cycle_time_s": 4.404558,
     "rotary_rate_max": 11.317741,
     "joint_limit_margin": null,
@@ -157,7 +157,7 @@
       "name": "leftover/swarf/wall",
       "metric": "leftover_max_mm",
       "bound": "at_most",
-      "value": 0.002536,
+      "value": 0.004355,
       "limit": 0.425,
       "pass": true,
       "location": null

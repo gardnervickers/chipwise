@@ -911,6 +911,24 @@ fn resolved_span(
         && angular_speed * width <= ANGLE_TOLERANCE
 }
 
+/// The actual axis and its shortest-arc interpolant have the same unit
+/// endpoints. A serial product of rotary joints with angular rates whose
+/// absolute sum is omega has axis second derivative bounded by omega².
+/// The great-circle axis has the same bound. Compare both to their common
+/// chord using the second-derivative remainder, then multiply the axis
+/// error (a unit-sphere chord distance) by the layer's real reach.
+fn layer_interpolation_error(
+    (_, curvature, angular_speed): (f64, f64, f64),
+    extent: f64,
+    [start, end]: [f64; 2],
+    endpoint_pad: [f64; 2],
+) -> f64 {
+    let width = end - start;
+    (curvature + 2.0 * extent * angular_speed * angular_speed) * width * width / 8.0
+        + if start == 0.0 { endpoint_pad[0] } else { 0.0 }
+        + if end == 1.0 { endpoint_pad[1] } else { 0.0 }
+}
+
 impl fmt::Display for MotionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -1096,6 +1114,7 @@ impl JointMove {
             0.0,
             chord_tolerance,
             MAX_SAMPLES,
+            None,
             &NEVER_CANCELED,
         )
     }
@@ -1136,10 +1155,47 @@ impl JointMove {
             extent,
             CHORD_TOLERANCE,
             max_samples.min(MAX_SAMPLES),
+            None,
             canceled,
         )
     }
 
+    pub(crate) fn samples_for_replay(
+        &self,
+        machine: &dyn Kinematics,
+        spacing: f64,
+        extent: f64,
+        interpolation_limit: f64,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Sample>, MotionError> {
+        self.sample_until(
+            machine,
+            spacing,
+            extent,
+            CHORD_TOLERANCE,
+            MAX_SAMPLES,
+            Some(interpolation_limit),
+            canceled,
+        )
+    }
+
+    /// Carry the rigid chain's interpolant error through the per-ray
+    /// removal and contact bounds. Other maps use sampled poses.
+    pub(crate) fn sampled_layer_error(
+        &self,
+        machine: &dyn Kinematics,
+        extent: f64,
+        [start, end]: [f64; 2],
+    ) -> f64 {
+        if !self.has_rotary_motion() || !machine.follows_rigid_chain() {
+            return 0.0;
+        }
+        let arc = self.arc();
+        let bounds = self.motion_bounds(machine, arc, self.table_rotation(machine), start, end);
+        layer_interpolation_error(bounds, extent, [start, end], self.endpoint_pad(arc))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn sample_until(
         &self,
         machine: &dyn Kinematics,
@@ -1147,6 +1203,7 @@ impl JointMove {
         extent: f64,
         chord_tolerance: f64,
         max_samples: usize,
+        interpolation_limit: Option<f64>,
         canceled: &AtomicBool,
     ) -> Result<Vec<Sample>, MotionError> {
         let error = MotionError { line: self.line };
@@ -1162,6 +1219,13 @@ impl JointMove {
         }
         let arc = self.arc();
         let rotation = self.table_rotation(machine);
+        let interpolation_limit = interpolation_limit
+            .filter(|_| self.has_rotary_motion() && machine.follows_rigid_chain());
+        let endpoint_pad = interpolation_limit.map_or([0.0; 2], |_| self.endpoint_pad(arc));
+        if interpolation_limit.is_some_and(|limit| endpoint_pad.into_iter().any(|pad| pad >= limit))
+        {
+            return Err(error);
+        }
         let mut output = Vec::new();
         let save = |output: &mut Vec<Sample>, f| {
             let pose = self.pose_at_with_arc(machine, f, arc);
@@ -1194,13 +1258,12 @@ impl JointMove {
             // The chord deviation is bounded by M h²/8 where M bounds the
             // second derivative of the position over a parameter interval h.
             // Limiting angular travel also prevents aliasing an entire turn.
-            if resolved_span(
-                (speed, curvature, angular_speed),
-                extent,
-                span,
-                spacing,
-                chord_tolerance,
-            ) {
+            let bounds = (speed, curvature, angular_speed);
+            let interpolation_ready = interpolation_limit.is_none_or(|limit| {
+                layer_interpolation_error(bounds, extent, [start, end], endpoint_pad) <= limit
+            });
+            if interpolation_ready && resolved_span(bounds, extent, span, spacing, chord_tolerance)
+            {
                 save(&mut output, end)?;
                 continue;
             }
@@ -1224,6 +1287,7 @@ impl JointMove {
         spacing: f64,
         extent: f64,
         bound_surface_error: bool,
+        interpolation_limit: f64,
         nodes_left: &mut usize,
         move_nodes_left: &mut usize,
         canceled: &AtomicBool,
@@ -1249,24 +1313,8 @@ impl JointMove {
         };
         let mut output = Vec::new();
         let mut intervals = vec![(0., 1.)];
-        let known_map = machine.sweep_family().is_some_and(|family| {
-            family == std::any::type_name::<chipwise_kinematics::Xyz>()
-                || family == std::any::type_name::<chipwise_kinematics::RotaryChain>()
-        });
-        // Interior curved poses come from the interpolant, while its closed
-        // endpoints are the authored joints. Allow even inconsistent endpoint
-        // data to retain the terminal spans the ordinary compiler would see.
-        let endpoint_pad = match (arc, self.kind) {
-            (Some(arc), _) => [
-                norm(sub(arc.point(0.), xyz(self.from))),
-                norm(sub(arc.point(1.), xyz(self.to))),
-            ],
-            (_, MoveKind::Spline(curve)) => [
-                norm(sub(curve.point(0.), xyz(self.from))),
-                norm(sub(curve.point(1.), xyz(self.to))),
-            ],
-            _ => [0.; 2],
-        };
+        let rigid = machine.follows_rigid_chain();
+        let endpoint_pad = self.endpoint_pad(arc);
         while let Some((start, end)) = intervals.pop() {
             *nodes_left = nodes_left.checked_sub(1).ok_or(error)?;
             *move_nodes_left = move_nodes_left.checked_sub(1).ok_or(error)?;
@@ -1280,7 +1328,7 @@ impl JointMove {
             }
             let width = end - start;
             let mid = start.midpoint(end);
-            if known_map {
+            if rigid {
                 // Every endpoint lies within half the tip travel from the
                 // midpoint. The normalized average of two axes in a cap
                 // smaller than a hemisphere stays in that cap too. For a
@@ -1312,8 +1360,13 @@ impl JointMove {
                     && tip_error <= CHORD_TOLERANCE
                     && tip_error + extent * angular_travel <= 0.5 * spacing
             };
-            if resolved_span(bounds, extent, width, spacing, CHORD_TOLERANCE)
-                || (known_map && bound_surface_error && chord_ready())
+            let interpolation_ready = !rigid
+                || !self.has_rotary_motion()
+                || layer_interpolation_error(bounds, extent, [start, end], endpoint_pad)
+                    <= interpolation_limit;
+            if interpolation_ready
+                && (resolved_span(bounds, extent, width, spacing, CHORD_TOLERANCE)
+                    || (rigid && bound_surface_error && chord_ready()))
             {
                 output.push((sample(start)?, sample(end)?));
                 continue;
@@ -1325,6 +1378,23 @@ impl JointMove {
             intervals.push((start, mid));
         }
         Ok(output)
+    }
+
+    /// Curved block interiors follow the geometric interpolant, while the
+    /// closed endpoints are the authored commands. Include any endpoint
+    /// disagreement in bounds that use the authored positions.
+    fn endpoint_pad(&self, arc: Option<ArcGeometry>) -> [f64; 2] {
+        match (arc, self.kind) {
+            (Some(arc), _) => [
+                norm(sub(arc.point(0.), xyz(self.from))),
+                norm(sub(arc.point(1.), xyz(self.to))),
+            ],
+            (_, MoveKind::Spline(curve)) => [
+                norm(sub(curve.point(0.), xyz(self.from))),
+                norm(sub(curve.point(1.), xyz(self.to))),
+            ],
+            _ => [0.; 2],
+        }
     }
 
     fn arc(&self) -> Option<ArcGeometry> {

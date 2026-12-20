@@ -137,6 +137,10 @@ impl RotaryChain {
 }
 
 impl Kinematics for RotaryChain {
+    fn follows_rigid_chain(&self) -> bool {
+        true
+    }
+
     fn sweep_family(&self) -> Option<&'static str> {
         Some(std::any::type_name::<Self>())
     }

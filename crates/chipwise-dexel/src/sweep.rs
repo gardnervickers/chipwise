@@ -11,6 +11,7 @@ use chipwise_geom::array::{Point, Pose, add, dot, scale, sub};
 use crate::tool::{Layer, Radius};
 
 mod circular;
+mod tilt;
 mod turn;
 
 pub(crate) use turn::{Outer, Turn};
@@ -75,15 +76,20 @@ impl Range {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Path {
+    Translation,
+    Turn(Turn),
+    Tilt(tilt::Tilt),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Sweep {
     start: Point,
     delta: Point,
     axis: Point,
     slab: Range,
     radius: Radius,
-    /// Set for a layer turned about a line instead of translated. The
-    /// translation fields then describe nothing.
-    turn: Option<Turn>,
+    path: Path,
     pub min: Point,
     pub max: Point,
 }
@@ -91,10 +97,10 @@ pub(crate) struct Sweep {
 impl Sweep {
     #[cfg(test)]
     pub(crate) fn is_turn(&self) -> bool {
-        self.turn.is_some()
+        matches!(self.path, Path::Turn(_))
     }
 
-    /// Exact ray-solver inputs for a translated slab or a turn.
+    /// Exact ray-solver inputs for a translation, ring turn or tilting layer.
     pub(crate) fn hash_replay_geometry(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
         self.replay_geometry(&mut |bytes| hash.update(bytes));
@@ -118,13 +124,20 @@ impl Sweep {
             axis,
             slab,
             radius,
-            turn,
+            path,
             min,
             max,
         } = self;
-        out(&[u8::from(turn.is_some())]);
-        if let Some(turn) = turn {
-            turn.geometry(out);
+        match path {
+            Path::Translation => out(&[0]),
+            Path::Turn(turn) => {
+                out(&[1]);
+                turn.geometry(out);
+            }
+            Path::Tilt(tilt) => {
+                out(&[2]);
+                tilt.geometry(out);
+            }
         }
         for number in start
             .iter()
@@ -203,9 +216,7 @@ impl Sweep {
     }
 
     pub(crate) fn shift(&self) -> Option<[Point; 3]> {
-        self.turn
-            .is_none()
-            .then_some([self.start, self.delta, self.axis])
+        matches!(self.path, Path::Translation).then_some([self.start, self.delta, self.axis])
     }
 
     pub(crate) fn translated([start, delta, axis]: [Point; 3], layer: Layer) -> Self {
@@ -218,7 +229,7 @@ impl Sweep {
             axis,
             slab: Range::new(layer.low, layer.high),
             radius: layer.radius,
-            turn: None,
+            path: Path::Translation,
             min: std::array::from_fn(|i| bottom[i].min(top[i]) + delta[i].min(0.0) - envelope(i)),
             max: std::array::from_fn(|i| bottom[i].max(top[i]) + delta[i].max(0.0) + envelope(i)),
         }
@@ -234,7 +245,7 @@ impl Sweep {
             axis: [0.0; 3],
             slab: Range::new(layer.low, layer.high),
             radius: layer.radius,
-            turn: Some(turn),
+            path: Path::Turn(turn),
             min,
             max,
         }
@@ -243,7 +254,9 @@ impl Sweep {
     /// A horizontal cylindrical sweep factors into a radial footprint and
     /// an independent axial interval at exactly Cartesian orientation.
     pub fn planar_axis(&self) -> Option<usize> {
-        if self.turn.is_some() || !matches!(self.radius, Radius::Linear { slope: 0.0, .. }) {
+        if !matches!(self.path, Path::Translation)
+            || !matches!(self.radius, Radius::Linear { slope: 0.0, .. })
+        {
             return None;
         }
         let axis = self.axis.iter().position(|&value| value.abs() == 1.0)?;
@@ -258,11 +271,11 @@ impl Sweep {
     /// This excludes empty corners of the AABB before point intersections.
     #[inline]
     pub(crate) fn row_bounds(&self, y: f64, z: f64) -> Option<Range> {
-        let (low, high, radius) = match (self.turn, self.radius) {
-            (None, Radius::Linear { at_low, slope: 0.0 }) => {
+        let (low, high, radius) = match (self.path, self.radius) {
+            (Path::Translation, Radius::Linear { at_low, slope: 0.0 }) => {
                 (self.slab.low, self.slab.high, at_low)
             }
-            (None, Radius::Sphere { radius, center }) => (center, center, radius),
+            (Path::Translation, Radius::Sphere { radius, center }) => (center, center, radius),
             _ => return Some(Range::new(self.min[0], self.max[0])),
         };
         let span = |i: usize| {
@@ -304,9 +317,9 @@ impl Sweep {
         RayIntersection {
             sweep: self,
             e,
-            terms: match self.turn {
-                Some(_) => None,
-                None => DirectionTerms::new(self, e),
+            terms: match self.path {
+                Path::Translation => DirectionTerms::new(self, e),
+                _ => None,
             },
         }
     }
@@ -392,7 +405,10 @@ impl Sweep {
     /// on a changing orientation. Evaluate the quadratic's candidate
     /// minima as local distances to avoid cancellation on long travels.
     pub(crate) fn covers_point(&self, point: Point, until: f64, pad: f64) -> bool {
-        debug_assert!(self.turn.is_none(), "a frozen prefix is a translation");
+        debug_assert!(
+            matches!(self.path, Path::Translation),
+            "a frozen prefix is a translation"
+        );
         let p = sub(point, self.start);
         let d = scale(self.delta, -1.0);
         let h = dot(p, self.axis);
@@ -442,15 +458,24 @@ impl Sweep {
     /// need not belong to the turned wedge. Intersect its constant ray first
     /// (the low half owns rays parallel to the turn axis).
     pub(crate) fn probe_contact(&self, point: Point) -> Option<f64> {
-        if let Some(turn) = self.turn {
+        if let Path::Turn(turn) = self.path {
             turn.ray(point, [0.0; 3], Range::new(0.0, 1.0))?;
         }
         self.first_contact(point)
     }
 
+    pub(crate) fn reaches_point(&self, point: Point) -> bool {
+        match self.path {
+            Path::Tilt(tilt) => tilt.reaches_point(self, point),
+            _ => self.probe_contact(point).is_some(),
+        }
+    }
+
     pub fn first_contact(&self, point: Point) -> Option<f64> {
-        if let Some(turn) = self.turn {
-            return turn.first_contact(point);
+        match self.path {
+            Path::Turn(turn) => return turn.first_contact(point),
+            Path::Tilt(tilt) => return tilt.first_contact(self, point),
+            Path::Translation => {}
         }
         if let Radius::Circular(arc) = self.radius {
             return circular::first_contact(
@@ -483,8 +508,27 @@ pub(crate) struct RayIntersection<'a> {
 }
 
 impl RayIntersection<'_> {
+    pub(crate) fn ranges(
+        &self,
+        point: Point,
+        limits: Range,
+        runs: &mut Vec<Range>,
+        has_stock: impl Fn(Range) -> bool,
+    ) {
+        runs.clear();
+        if let Path::Tilt(tilt) = self.sweep.path {
+            tilt.ranges(self.sweep, point, self.e, limits, runs, has_stock);
+        } else {
+            runs.extend(self.at(point, limits));
+        }
+    }
+
     pub(crate) fn at(&self, point: Point, limits: Range) -> Option<Range> {
-        if let Some(turn) = self.sweep.turn {
+        debug_assert!(
+            !self.sweep.is_tilting(),
+            "a tilting layer can have multiple runs"
+        );
+        if let Path::Turn(turn) = self.sweep.path {
             return turn.ray(point, self.e, limits);
         }
         match (&self.terms, self.sweep.radius) {

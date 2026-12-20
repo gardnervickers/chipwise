@@ -27,6 +27,9 @@ use chipwise_toolpath::{Clearance, MoveKind, Span, ToolId};
 
 use super::{cut_spans, operation, stock_entry};
 
+#[path = "swarf_witness.rs"]
+mod witness;
+
 const MACHINES: [&str; 3] = ["xyzac-table-table", "xyzbc-head-table", "xyzbc-head-head"];
 const DIALECTS: [&str; 2] = ["iso-tcp", "linuxcnc-tcp"];
 const COUPON_PITCH_MM: f64 = 0.1;
@@ -591,7 +594,8 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
 
 /// Plan a swarf cut on the pressure and the suction flank of the blade and
 /// compare each predicted deviation with its pinned value. Post and replay
-/// the first `replayed` of them and compare the simulated deviation.
+/// the first `replayed` of them. Check the physical reach of each reported
+/// gouge witness before comparing the two pinned, sampled deviations.
 fn check_blade_flanks(replayed: usize) {
     let mut case = coupon::cases()
         .into_iter()
@@ -666,6 +670,7 @@ fn check_blade_flanks(replayed: usize) {
         let maximum = format!("leftover/{}/{face}", job.op.0);
         let mean = format!("leftover-mean/{}/{face}", job.op.0);
         assert_eq!(failed, [maximum.as_str(), mean.as_str()]);
+        witness::check_posted_gouge(&case, face, &run);
         compare_deviation(&case, face, "posted", simulated, 0.001);
         for name in [
             "validation",

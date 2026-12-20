@@ -1,7 +1,8 @@
 //! Lossless fallback for paths too large to keep as full ray-solver records.
 //! Only translations can be rebuilt from the exact start, delta and axis.
 //! Check every layer including its resulting bounds before admitting it.
-//! Missing layers, turns and representation limits leave the path uncached.
+//! Missing layers, changing axes and representation limits leave oversized
+//! paths uncached.
 
 use super::*;
 use crate::sweep::Sweep;
