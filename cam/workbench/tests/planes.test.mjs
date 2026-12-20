@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, cutGaps, firstCutGap, pathNotes, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
+import { chartToModel, chamferGaps, cutGaps, firstCutGap, pathNotes, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -142,6 +142,19 @@ test('planned omissions and point limits stay distinct from stock and maximum tr
   assert.match(notes[1].title, /2 holes · up to 2 mm/);
   assert.match(notes[1].detail, /18 mm of 20 mm/);
   assert.equal(pathNotes({cutOmissions:{count:1}})[0].title, '1 cut section omitted');
+});
+
+test('chamfer gaps keep distinct edges and causes, with a setup location for each', () => {
+  const gap = {edge:'7', reason:'clearance', message:'Check clearance.', location:[4,2,-2]};
+  const gaps = [gap, {...gap, location:[4,3,-2]}, {...gap, edge:'8', location:[2,4,-2]},
+    {...gap, reason:'too_short', message:'Too short.', location:null}];
+  assert.deepEqual(chamferGaps(gaps, flipped), [
+    {reason:'Check clearance.', location:'Setup X 4 · Y -2 · Z -23 mm'},
+    {reason:'Check clearance.', location:'Setup X 2 · Y -4 · Z -23 mm'},
+    {reason:'Too short.', location:''},
+  ]);
+  assert.deepEqual(chamferGaps([gap], null), [{reason:'Check clearance.', location:''}]);
+  assert.deepEqual(chamferGaps(null, flipped), []);
 });
 
 test('trimmed path length excludes changes in axis or lift', () => {

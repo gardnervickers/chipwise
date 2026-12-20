@@ -40,6 +40,8 @@ pub(super) struct RowInputs<'a> {
     pub geometry: &'a Value,
     pub outcome: &'a Value,
     pub stock: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_chamfer_gap: Option<crate::geometry::Vec3>,
     pub stickout_cap: Option<f64>,
     pub working: bool,
     pub deleted: bool,
@@ -75,12 +77,19 @@ impl<'a> RowInputs<'a> {
         let diagnostic = &outcome["diagnostic"];
         let fixture_action =
             chuck_clear(draft, op, setup, diagnostic).or_else(|| vise_raise(draft, op, diagnostic));
+        // A part-space witness may remain unchanged through a work-zero edit.
+        // Include its displayed position in the key for the located warning.
+        let first_chamfer_gap = outcome["chamfer_notes"].as_array().and_then(|notes| {
+            let xyz = serde_json::from_value(notes.first()?["location"].clone()).ok()?;
+            Some(crate::geometry::Frame::from_setup(setup).ok()?.work(xyz))
+        });
         Self {
             op,
             edit,
             geometry,
             outcome,
             stock: &setup["stock"],
+            first_chamfer_gap,
             stickout_cap: draft.engine.tools.max_stickout,
             working,
             deleted: draft.is_deleted(&op.id),

@@ -1,14 +1,14 @@
 //! Clearance against the part with a cutting-only removal authorization.
 //!
 //! Classify bounded cells against the cutter, original part and authorization.
-//! A cell is discarded only if at least one of the three proves it cannot
-//! contain forbidden contact. Unresolved cells fail closed. This does not
+//! Discard a cell only with proof it cannot contain forbidden contact.
+//! Unresolved cells fail closed. This does not
 //! construct a new part boundary, and keeps the original part for the
 //! shank, holder, fixtures and all other obstacles.
 
 use chipwise_geom::{
     Aabb3, Point3, Vec3,
-    removal::{RemovalPlane, RemovalVolume, RemovalVolumes},
+    removal::{RemovalVolume, RemovalVolumes},
 };
 
 use super::{
@@ -134,16 +134,28 @@ enum Blockage {
 /// can contain a cut. Keep the original volume for point witnesses.
 struct Candidate<'a> {
     volume: &'a RemovalVolume,
-    remaining: Vec<RemovalPlane>,
+    bounds: Aabb3,
+    remaining: Vec<Plane>,
 }
 
-impl Candidate<'_> {
-    fn covers_contact(&self, bounds: Aabb3) -> bool {
-        let enclosure = self.volume.bounds();
-        enclosure.contains_point(bounds.min)
-            && enclosure.contains_point(bounds.max)
-            && self.remaining.iter().all(|plane| plane.covers_box(bounds))
-    }
+// n·x <= limit with x relative to the initial tip, in cutter coordinates.
+#[derive(Clone, Copy)]
+struct Plane {
+    n: Vec3,
+    limit: f64,
+}
+
+fn to_tool(bounds: Aabb3, placed: &PlacedTool, pad: f64) -> Aabb3 {
+    Aabb3::from_points((0..8).map(|corner| {
+        placed.local(Point3::from_array(std::array::from_fn(|i| {
+            if corner & (1 << i) == 0 {
+                bounds.min[i]
+            } else {
+                bounds.max[i]
+            }
+        })))
+    }))
+    .expanded(pad)
 }
 
 fn blocked(
@@ -166,37 +178,83 @@ fn blocked(
     if !region.min.cmple(region.max).all() {
         return None;
     }
+    let scale = placed
+        .tip()
+        .abs()
+        .max(region.min.abs())
+        .max(region.max.abs())
+        .max_element()
+        + travel.length();
+    let pad = solid.roundoff(scale);
+    let travel = placed.local_vector(travel);
     let candidates: Vec<_> = removal
         .cells()
         .filter(|cell| cell.bounds().intersects(&region))
         .map(|volume| {
-            // Support in a fixed direction adds under translation. Along
-            // a chord it is greatest at an endpoint. Include the entire
-            // radial reserve (trajectory error and required separation).
-            let covers_sweep = |plane: RemovalPlane| {
-                let n = plane.normal.get();
-                let scale = placed.tip().abs().max(plane.at.abs()).max_element() + travel.length();
-                let upper = (placed.tip() - plane.at).dot(n)
-                    + travel.dot(n).max(0.0)
-                    + solid.support(placed.local_vector(n)).0
-                    + reserve * n.length()
-                    + solid.roundoff(scale);
-                upper.is_finite() && upper < 0.0
-            };
+            let b = volume.bounds();
+            // The part-frame enclosing box is part of the authorization. Its
+            // projection is only a broad phase, retain all six faces.
+            let caps = Vec3::AXES
+                .into_iter()
+                .flat_map(|n| [(b.min, -n), (b.max, n)]);
+            let remaining = volume
+                .planes()
+                .iter()
+                .map(|plane| (plane.at, plane.normal.get()))
+                .chain(caps)
+                .filter_map(|(at, normal)| {
+                    let n = placed.local_vector(normal);
+                    let limit = (at - placed.tip()).dot(normal)
+                        - solid.roundoff(scale + at.abs().max_element());
+                    let upper = travel.dot(n).max(0.) + solid.support(n).0 + reserve * n.length();
+                    (!(upper.is_finite() && upper < limit)).then_some(Plane { n, limit })
+                })
+                .collect();
             Candidate {
                 volume,
-                remaining: volume
-                    .planes()
-                    .iter()
-                    .copied()
-                    .filter(|p| !covers_sweep(*p))
-                    .collect(),
+                bounds: to_tool(b, placed, pad),
+                remaining,
             }
         })
         .collect();
+    // The intersection is within both enclosures. Reapply the tool's
+    // axial and radial extents after projecting the part-frame box.
+    let mut region = to_tool(region, placed, pad);
+    let tool = solid.bounds_at(Vec3::ZERO, Vec3::Z).expanded(reserve + pad);
+    region.min = region.min.max(tool.min + travel.min(Vec3::ZERO));
+    region.max = region.max.min(tool.max + travel.max(Vec3::ZERO));
+    if !region.min.cmple(region.max).all() {
+        return None;
+    }
+    // Only the portion of a widening cutter in this axial slab can
+    // reach the part. Start the subdivision at that footprint.
+    let low = region.min.z - travel.z.max(0.) - reserve - pad;
+    let high = region.max.z - travel.z.min(0.) + reserve + pad;
+    let radius = solid.slab_radius(low, high) + reserve + pad;
+    for i in 0..2 {
+        region.min[i] = region.min[i].max(travel[i].min(0.) - radius);
+        region.max[i] = region.max[i].min(travel[i].max(0.) + radius);
+    }
+    if !region.min.cmple(region.max).all() {
+        return None;
+    }
     let envelope = candidates
         .iter()
-        .map(|cell| cell.volume.bounds())
+        .map(|cell| {
+            // Preserve axial cap positions when choosing subdivisions.
+            // A projected part-frame box may be much taller than the bevel.
+            let mut hint = cell.bounds;
+            for plane in &cell.remaining {
+                if plane.n.truncate().length() <= 128. * f64::EPSILON {
+                    if plane.n.z > 0. {
+                        hint.max.z = hint.max.z.min(plane.limit / plane.n.z);
+                    } else if plane.n.z < 0. {
+                        hint.min.z = hint.min.z.max(plane.limit / plane.n.z);
+                    }
+                }
+            }
+            hint
+        })
         .reduce(|a, b| a.union(&b));
     Check {
         source,
@@ -207,11 +265,11 @@ fn blocked(
         reserve,
         remaining: MAX_CELLS,
         world_axes_in_tool: Vec3::AXES.map(|axis| placed.local_vector(axis).abs()),
-        travel: placed.local_vector(travel),
+        travel,
         // The cross section controls long horizontal passes. A short sweep
         // is dominated by the tool footprint and needs compact boxes in
         // every direction to certify the nearby part boundary.
-        split_weight: if travel.length() > 2.0 * solid.r_max {
+        split_weight: if travel.truncate().length() > 2.0 * solid.r_max {
             Vec3::ONE - travel.normalize_or_zero().abs() * 0.99
         } else {
             Vec3::ONE
@@ -233,14 +291,68 @@ struct Check<'a> {
     split_weight: Vec3,
 }
 
+// An oblique wall can cross a column's bounding sphere and have a
+// triangle box overlapping the column despite a positive gap. Any
+// separating direction is sufficient. Try the triangle normal and the
+// projections of its edges in the plane normal to the column.
+fn separated(vertices: [Point3; 3], bounds: Aabb3, pad: f64) -> bool {
+    let [a, b, c] = vertices;
+    let scale = a
+        .abs()
+        .max(b.abs())
+        .max(c.abs())
+        .max(bounds.min.abs())
+        .max(bounds.max.abs())
+        .max_element();
+    let pad = pad + 128. * f64::EPSILON * (1. + scale);
+    let apart = |direction: Vec3| {
+        let Some(n) = direction.try_normalize() else {
+            return false;
+        };
+        let delta = n.abs().dot(bounds.extent()) * 0.5 + pad;
+        let dots = vertices.map(|v| (v - bounds.center()).dot(n));
+        dots.iter().all(|d| *d > delta) || dots.iter().all(|d| *d < -delta)
+    };
+    Vec3::AXES.into_iter().any(apart)
+        || apart((b - a).cross(c - a))
+        || [b - a, c - b, a - c]
+            .into_iter()
+            .any(|edge| apart(edge.cross(Vec3::Z)))
+}
+
 impl Check<'_> {
+    // The far side of a round cutter can cross a bevel's supporting
+    // plane outside the cell. Bound only points common to the sweep
+    // and the box. For any direction m, n.x = m.x + (n-m).x is bounded
+    // above by the sum of their respective supports. Point m toward
+    // this box while keeping the bevel slope. This choice only affects
+    // tightness. Translation still uses both ends and the full reserve.
+    fn covers_local_sweep(
+        &self,
+        plane: Plane,
+        local: Vec3,
+        half: Vec3,
+        radial: chipwise_geom::Vec2,
+    ) -> bool {
+        let n = plane.n;
+        let m = (radial * n.truncate().length()).extend(n.z);
+        let upper = m.dot(self.travel).max(0.)
+            + self.solid.support(m).0
+            + self.reserve * m.length()
+            + (n - m).dot(local)
+            + (n - m).abs().dot(half);
+        upper.is_finite() && upper < plane.limit
+    }
+
     fn blocked(&mut self, bounds: Aabb3) -> Option<Blockage> {
-        let point = bounds.center();
+        let local = bounds.center();
+        let point = self.placed.part(local);
         let extent = bounds.extent();
         let radius = extent.length() / 2.0;
-        let local = self.placed.local(point);
+
         let [x, y, z] = self.world_axes_in_tool;
-        let local_half = (x * extent.x + y * extent.y + z * extent.z) / 2.0;
+        let local_half = extent * 0.5;
+        let world_half = Vec3::new(x.dot(local_half), y.dot(local_half), z.dot(local_half));
         let ab = self.travel.truncate();
         let xy = local.truncate();
         let t = if ab.length_squared() > 0.0 {
@@ -257,9 +369,9 @@ impl Check<'_> {
             .max((xy - t * ab).length() - transverse_half.length());
         let z_middle = local.z - self.travel.z * 0.5;
         let z_half = local_half.z + self.travel.z.abs() * 0.5;
-        let roundoff = self
-            .solid
-            .roundoff(point.abs().max_element().max(self.travel.length()));
+        let roundoff = self.solid.roundoff(
+            point.abs().max(self.placed.tip().abs()).max_element() + radius + self.travel.length(),
+        );
         let z_min = z_middle - z_half - self.reserve - roundoff;
         let z_max = z_middle + z_half + self.reserve + roundoff;
         if z_min > self.solid.z_high
@@ -268,8 +380,42 @@ impl Check<'_> {
         {
             return None;
         }
-        if self.removal.iter().any(|cell| cell.covers_contact(bounds)) {
-            return None;
+        let world = Aabb3 {
+            min: point - world_half,
+            max: point + world_half,
+        }
+        .expanded(roundoff);
+        // Once all faces involving the cutter axis are certified, the
+        // remaining planes clip a column. Splitting along its length
+        // repeats identical work on every layer. A near-transverse
+        // normal guides subdivision only, never acceptance.
+        let radial = (xy - t * ab).normalize_or_zero();
+        let mut column = false;
+        for cell in self.removal {
+            if !cell.bounds.intersects(&bounds) {
+                continue;
+            }
+            let mut covered = true;
+            let axial_clear = cell.remaining.iter().all(|&p| {
+                let center = p.n.dot(local);
+                let delta = p.n.abs().dot(local_half);
+                if center - delta > p.limit {
+                    false
+                } else if center + delta < p.limit {
+                    true
+                } else if p.n.z.abs() <= 128. * f64::EPSILON {
+                    covered = false;
+                    true
+                } else {
+                    self.covers_local_sweep(p, local, local_half, radial)
+                }
+            });
+            if axial_clear {
+                if covered {
+                    return None;
+                }
+                column = true;
+            }
         }
         // A connected box with no boundary in it has constant occupancy
         // on a closed solid. This proves long cells beside a wall where
@@ -278,7 +424,15 @@ impl Check<'_> {
         // meshes winding can cross the threshold away from any triangle.
         if self.source.signed_distance_is_lipschitz()
             && let Some(bvh) = self.source.boundary_bvh()
-            && let Ok(false) = bvh.any_triangle_in_aabb(&bounds.expanded(roundoff))
+            && (matches!(bvh.any_triangle_in_aabb(&world), Ok(false)) || {
+                let mut candidates = Vec::new();
+                bvh.triangles_in_aabb(&world, &mut candidates).is_ok()
+                    && candidates.iter().all(|&t| {
+                        bvh.mesh().triangle(t).is_some_and(|v| {
+                            separated(v.map(|q| self.placed.local(q)), bounds, roundoff)
+                        })
+                    })
+            })
             && !self.source.contains(point)
         {
             return None;
@@ -314,16 +468,24 @@ impl Check<'_> {
                 return Some(Blockage::Inside(point));
             }
         }
-        if self.remaining == 0 || radius <= self.reserve / 16.0 {
+        let resolution = self.reserve / 16.0;
+        if self.remaining == 0 || radius <= resolution {
             return Some(Blockage::Unresolved);
         }
         self.remaining -= 1;
-        let axis = (extent * self.split_weight).max_position();
+        let mut weights = self.split_weight;
+        // Overlapping cells need not agree on which axial faces
+        // constrain a cut. Once transverse uncertainty is down to the
+        // sweep reserve, let axial refinement compete again.
+        if column && (extent * weights).truncate().max_element() > self.reserve.max(roundoff) {
+            weights.z = 0.;
+        }
+        let axis = (extent * weights).max_position();
         // Isolate the exterior from the thin layer where a cut is allowed.
         // Pure midpoint splits can leave every box along a rim straddling
         // the same cap. Prefer a split one reserve inside the envelope if
         // it is in the middle half. Both children still need their own proof.
-        let mut split = point[axis];
+        let mut split = local[axis];
         if let Some(envelope) = self.envelope {
             let faces = [
                 envelope.min[axis] + self.reserve,
@@ -347,7 +509,7 @@ impl Check<'_> {
 #[cfg(test)]
 mod tests {
     use chipwise_cutter::{Cutter, CutterShape};
-    use chipwise_geom::{MeshBuildOptions, TriMesh, Unit3};
+    use chipwise_geom::{MeshBuildOptions, TriMesh, Unit3, removal::RemovalPlane};
 
     use crate::clearance::{
         ClearanceScene, LinearMove, SweepOptions, SweepStatus, clearance, gouge,
@@ -392,7 +554,7 @@ mod tests {
                 travel: Vec3::Y * 6.,
                 split_weight: Vec3::ONE,
             }
-            .blocked(bounds)
+            .blocked(to_tool(bounds, &placed, 0.))
         };
         assert!(check(1.04).is_none(), "0.01 mm clear");
         assert!(check(1.05).is_some(), "touching the wall");

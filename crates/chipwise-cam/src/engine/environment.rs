@@ -40,13 +40,24 @@ impl ProgramGeometry {
     }
 
     pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
-        Self::with_mesh(part, job, || mesh_from_step(part, super::uses_swarf(job)))
+        Self::with_mesh(part, job, |tolerance| {
+            if part.step_source().is_some()
+                && job
+                    .operations
+                    .iter()
+                    .any(|op| op.enabled && op.kind == super::spec::OpKind::EdgeChamfer)
+            {
+                super::chamfer::clearance_mesh(part, tolerance).map(|mesh| (*mesh).clone())
+            } else {
+                mesh_from_step(part, super::uses_swarf(job))
+            }
+        })
     }
 
     pub(super) fn with_mesh(
         part: &Part,
         job: &Job,
-        mesh: impl FnOnce() -> Result<TriMesh, String>,
+        mesh: impl FnOnce(ToleranceBudget) -> Result<TriMesh, String>,
     ) -> Result<Self, String> {
         let tolerance = ToleranceBudget::finishing()
             .scaled_to(job.finish_tolerance_mm)
@@ -66,7 +77,7 @@ impl ProgramGeometry {
         let stock = AnalyticStock::new(blank, tolerance.total()).map_err(|e| e.to_string())?;
         let machine = Self::machine(job)?;
         Ok(Self {
-            part: mesh()?,
+            part: mesh(tolerance)?,
             stock,
             blank,
             machine,

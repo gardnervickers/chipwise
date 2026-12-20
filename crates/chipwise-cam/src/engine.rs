@@ -1112,7 +1112,7 @@ impl ChainGeometry {
         self.env
             .get_or_init(|| {
                 Ok((
-                    ProgramGeometry::with_mesh(part, job, || {
+                    ProgramGeometry::with_mesh(part, job, |_| {
                         // Surface planners use freeform faces. Swarf jobs need
                         // their ruled surface hints in the planning environment.
                         if uses_swarf(job) {
@@ -1430,20 +1430,16 @@ fn run_in_scene(
             chain::PlanInput<'_, '_>,
         ) -> Result<PlannedOperation, NextPlanError>| {
             operation_chain.with_input(op, link_options, |input| {
-                let input = if operation.kind() == spec::targets::EDGE_CHAMFER
-                    && part.step_source().is_some()
-                    && chamfer::interior(part, geometry)
-                {
-                    chain::PlanInput {
-                        part: part
-                            .chamfer_mesh()
-                            .map_err(|error| input_error(operation, error))?,
+                if operation.kind() == spec::targets::EDGE_CHAMFER && part.step_source().is_some() {
+                    let mesh = chamfer::clearance_mesh(part, input.tolerance)
+                        .map_err(|error| input_error(operation, error))?;
+                    plan(chain::PlanInput {
+                        part: &mesh,
                         ..input
-                    }
+                    })
                 } else {
-                    input
-                };
-                plan(input)
+                    plan(input)
+                }
             })
         };
         let attempt = |op: &OpInput<'_>, link_options, draft| {

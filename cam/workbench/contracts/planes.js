@@ -277,6 +277,22 @@ export function firstCutGap(omitted, frame) {
   return reason || location ? {reason, location} : null;
 }
 
+// Repeated passes can reject the same edge many times. Show the first
+// location for each distinct cause on that edge, in the display setup.
+export function chamferGaps(notes, frame) {
+  const seen = new Set();
+  const gaps = [];
+  for (const {edge, reason, message, location} of notes ?? []) {
+    const key = JSON.stringify([edge, reason]);
+    if (edge && seen.has(key)) continue;
+    const gap = firstCutGap({firstReason:message, xyzPart:location}, frame);
+    if (!gap) continue;
+    seen.add(key);
+    gaps.push(gap);
+  }
+  return gaps;
+}
+
 export function cutGaps(omitted, frame) {
   return (omitted?.causes ?? []).map(({code, count, reason}, i) => {
     const traces = pointFrame(frame) ? (omitted.tracesPart ?? []).filter(t =>

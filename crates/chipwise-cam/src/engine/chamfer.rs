@@ -30,8 +30,19 @@ use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, SettingMap};
 use crate::{chain::PlanInput, intent::ChamferIntent};
 
+/// The design mesh for clearance must fit inside the tessellation
+/// share of this job's budget. A facet from the display mesh can extend
+/// into a bore beyond the entire authorized bevel. Use the same bound
+/// for planning and checking the emitted motion on the retained bodies.
+pub(super) fn clearance_mesh(
+    part: &crate::Part,
+    tolerance: chipwise_geom::tolerance::ToleranceBudget,
+) -> Result<std::sync::Arc<chipwise_geom::TriMesh>, String> {
+    part.chamfer_mesh_at(tolerance.share(chipwise_geom::tolerance::ToleranceStage::Tessellation))
+}
+
 /// An inner wire of an incident planar face identifies a pocket or bore rim.
-/// Other geometry keeps its existing planning surface.
+/// Such guides can retry with shorter analytic sweeps.
 pub(super) fn interior(part: &crate::Part, geometry: &Value) -> bool {
     if geometry.get("chamfer_guides").is_none() {
         return false;

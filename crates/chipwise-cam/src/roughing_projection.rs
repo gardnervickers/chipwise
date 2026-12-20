@@ -352,10 +352,13 @@ mod tests {
         assert!(refined.triangles().len() > ordinary.triangles().len());
         assert!(refined_error < ordinary_error);
         // The chamfer mesh is built directly at the admitted import deflection.
-        assert_eq!(refined.vertices(), fine.chamfer_mesh().unwrap().vertices());
+        assert_eq!(
+            refined.vertices(),
+            fine.chamfer_mesh_at(f64::INFINITY).unwrap().vertices()
+        );
         assert_eq!(
             refined.triangles(),
-            fine.chamfer_mesh().unwrap().triangles()
+            fine.chamfer_mesh_at(f64::INFINITY).unwrap().triangles()
         );
     }
 
@@ -375,7 +378,7 @@ mod tests {
             source,
             selected.step_source().unwrap().geometry().unwrap()
         ));
-        let chamfer = selected.chamfer_mesh().unwrap();
+        let chamfer = selected.chamfer_mesh_at(f64::INFINITY).unwrap();
         let (mesh, _) = selected.roughing_projection_mesh().expect("selected plate");
         let ordinary = selected
             .model
@@ -383,9 +386,9 @@ mod tests {
             .unwrap()
             .prepared_mesh(false)
             .unwrap();
-        assert!(!std::ptr::eq(chamfer, mesh));
+        assert!(!std::ptr::eq(&*chamfer, mesh));
         for face in ordinary.faces() {
-            for derived in [mesh, chamfer] {
+            for derived in [mesh, &chamfer] {
                 assert_eq!(
                     ordinary.face_triangle_ranges(face.id).is_empty(),
                     derived.face_triangle_ranges(face.id).is_empty(),

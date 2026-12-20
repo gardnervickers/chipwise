@@ -495,3 +495,34 @@ impl MeshBuilder {
         .unwrap()
     }
 }
+
+pub fn sharp_round(bore: bool) -> TriMesh {
+    let mut mesh = MeshBuilder::default();
+    let radial = |i| {
+        let (s, c) = (f64::from(i) * TAU / 96.).sin_cos();
+        Point2::new(c, s)
+    };
+    for i in 0..96 {
+        let around = [radial(i), radial((i + 1) % 96)];
+        let [a, b] = around.map(|v| {
+            if bore {
+                v * (2.4 / v.abs().max_element())
+            } else {
+                v * RADIUS
+            }
+        });
+        let [c, d] = around.map(|v| v * BORE_RADIUS);
+        let [a, b, c, d] = [a, b, c, d].map(|p| p.extend(0.));
+        let [e, f, g, h] = [a, b, c, d].map(|p| p.truncate().extend(BASE));
+        mesh.quad([e, f, b, a], WALL);
+        if bore {
+            mesh.quad([a, b, d, c], TOP);
+            mesh.quad([f, e, g, h], BOTTOM);
+            mesh.quad([h, g, c, d], WALL);
+        } else {
+            mesh.tri([Point3::ZERO, a, b], TOP);
+            mesh.tri([Point3::Z * BASE, f, e], BOTTOM);
+        }
+    }
+    mesh.finish()
+}

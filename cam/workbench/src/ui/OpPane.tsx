@@ -12,7 +12,7 @@ import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer
 import { widgetOf } from '../../contracts/fields.js';
 import { timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
-import { cutDepthComparison, cutGaps, depthLine, firstCutGap, pathNotes } from '../../contracts/planes.js';
+import { chamferGaps, cutDepthComparison, cutGaps, depthLine, firstCutGap, pathNotes } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
 import { S, version, viewport } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
@@ -319,6 +319,9 @@ export function OpPane({op: raw}: {op: any}) {
     }
   }
   const setup = S.doc.opSetup.get(op.id);
+  const incomplete = currentPath && op.readouts?.chamferNotes?.length
+    ? chamferGaps(op.readouts.chamferNotes, S.job?.setups.find(row => row.id === setup)?.frame)
+    : [];
   const cutsCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
   const scope = scopeSummary(manifest, op);
   const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0 || Boolean(scope))});
@@ -428,6 +431,14 @@ export function OpPane({op: raw}: {op: any}) {
     {group?.step.targets && <GeometrySelectionActions op={op} />}
     <div class="pbody">
       {body}
+      {incomplete.length > 0 && <div class="sec">
+        <details class="callout">
+          <summary>{op.warning?.text ?? 'Incomplete chamfer'}</summary>
+          {incomplete.map(({reason, location}) => <p class="note">
+            {location && <><b>{location}</b><br /></>}{reason}
+          </p>)}
+        </details>
+      </div>}
       {gaps && <RejectedCuts op={op} setup={setup} />}
       {currentPath && pathNotes({...op.readouts, cutOmissions:null}).map(({title, detail}) =>
         <div key={title} class="sec"><strong>{title}</strong>{detail && <p class="note">{detail}</p>}</div>)}

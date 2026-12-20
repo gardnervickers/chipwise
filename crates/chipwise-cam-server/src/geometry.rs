@@ -470,7 +470,7 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
         return Vec::new();
     }
     let mut notes = BTreeSet::new();
-    let witnesses = values(&op.readouts["chamferNotes"]);
+    let witnesses = values(&outcome["chamfer_notes"]);
     for witness in witnesses {
         if let (Some(edge), Some(reason)) = (
             witness["edge"].as_str().filter(|id| !id.is_empty()),
@@ -845,13 +845,14 @@ mod tests {
         let reason = "Linking: No admissible lead-out leaves this piece.";
         let op = serde_json::from_value(json!({
             "kind":"edge_chamfer",
-            "readouts":{"chamferNotes":[{"edge":"15","message":reason}]}
+            "readouts":{"chamferNotes":[{"edge":"16","message":"old result"}]}
         }))
         .unwrap();
         let notes = chamfer_edge_notes(
             &json!({"edge_ids":["15","16"]}),
             &op,
-            &json!({"status":"skipped","reason":reason}),
+            &json!({"status":"skipped","reason":reason,
+                "chamfer_notes":[{"edge":"15","message":reason}]}),
         );
         assert_eq!(
             notes,

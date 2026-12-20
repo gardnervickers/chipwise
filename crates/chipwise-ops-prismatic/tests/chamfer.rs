@@ -974,3 +974,126 @@ fn short_selection_reports_the_footprint_once_across_width_passes() {
     };
     assert!((path_mm - length).abs() < 1e-9 && path_mm < 2. * end_mm);
 }
+
+#[test]
+fn tight_sharp_rims_keep_the_complete_directed_circle() {
+    let tilted = Rigid::from_rotation_translation(
+        DQuat::from_rotation_z(40.0_f64.to_radians())
+            * DQuat::from_rotation_x(25.0_f64.to_radians()),
+        Vec3::new(2.0, -1.0, 0.5),
+    )
+    .unwrap();
+    for (bore, mount) in [
+        (true, Rigid::identity()),
+        (false, Rigid::identity()),
+        (true, tilted),
+        (false, tilted),
+    ] {
+        let (mut case, edges, prior) = if bore {
+            let (case, edges, prior) = coupons::through_hole();
+            (case, edges, Some(prior))
+        } else {
+            let (case, edges) = coupons::boss(true);
+            (case, edges, None)
+        };
+        case.part = coupons::sharp_round(bore);
+        assert!(case.part.is_closed());
+        case.tolerance_mm = 0.025;
+        // Transform the blank and the drill motion with the ring.
+        // A cylindrical blank keeps its exact shape in both frames.
+        if let Some(prior) = prior {
+            case.stock = StockShape::Cylinder {
+                start: [0., 0., coupons::BASE],
+                end: [0.; 3],
+                radius: 3.4,
+            };
+            prepend(&mut case, prior);
+        }
+        let case = case.transformed(&mount).unwrap();
+        let axis = mount.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
+        let point = |p| mount.apply_point(PointIn::new(p)).into_inner();
+        let stock: Box<dyn StockView> = match case.operations.first() {
+            Some(prior) => Box::new(commit_prefix(&case, &prior.path)),
+            None => Box::new(blank(case.stock)),
+        };
+        let pattern = pattern(edges, Selection::default()).protect_sharp_caps();
+        let (path, removal) = plan_with_authorization(&case, &pattern, mount, &*stock, true, true)
+            .unwrap_or_else(|e| panic!("bore {bore}, axis {axis:?}: {e:?} {:?}", pattern.notes()));
+        let radius = if bore {
+            coupons::BORE_RADIUS - TIP_OFFSET - 0.15
+        } else {
+            coupons::RADIUS + TIP_OFFSET + 0.15
+        };
+        let mut length = 0.;
+        let mut previous = None;
+        let start = cut_moves(&path).next().unwrap().curve.start();
+        for m in cut_moves(&path) {
+            if let Some(end) = previous {
+                assert!(m.curve.start().distance(end) < 1e-8);
+            }
+            previous = Some(m.curve.end());
+            let Curve3::Arc {
+                normal,
+                from,
+                center,
+                ..
+            } = m.curve.transformed(&mount.inverse())
+            else {
+                panic!("lost circle {m:?}");
+            };
+            assert!((normal.get() - if bore { -Vec3::Z } else { Vec3::Z }).length() < 1e-8);
+            assert!(center.truncate().length() < 1e-8);
+            assert!((from.z + WIDTH + TIP_OFFSET).abs() < 1e-8);
+            assert!((from.truncate().length() - radius).abs() < 1e-8);
+            length += m.curve.length();
+        }
+        assert!(
+            start.distance(previous.unwrap()) < 1e-8,
+            "bore {bore}, axis {axis:?}, notes {:?}",
+            pattern.notes()
+        );
+        assert!(
+            (length - std::f64::consts::TAU * radius).abs() < 1e-8,
+            "bore {bore}: {length}"
+        );
+
+        // At Z -0.39, the 90 degree cutter extends 0.25 mm from its
+        // centre. A protected ledge 0.20 mm from the centre on the free
+        // side of the bevel is struck even though the edge is machinable.
+        use chipwise_contact::{LinearMove, SweepOptions, SweepStatus, ToolPose, swept_gouge};
+        let tool = case.tools[0].assembly().unwrap();
+        let pose = |y| ToolPose {
+            tip: point(Point3::new(radius, y, -WIDTH - TIP_OFFSET)),
+            axis,
+        };
+        let chord = LinearMove::new(pose(-0.01), pose(0.01), &tool).unwrap();
+        let x = if bore { radius + 0.20 } else { radius - 0.20 };
+        let witness = Point3::new(x, 0., -0.39);
+        assert!(!removal.contains(point(witness)));
+        let ledge = Fixture::box_from_bounds(
+            "ledge",
+            witness - Point3::splat(0.01),
+            witness + Point3::splat(0.01),
+        )
+        .unwrap();
+        let ledge = ledge.mesh.transformed(&mount).unwrap();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("rim", &case.part, 0., 0.).unwrap();
+        scene.set_authorized_removal(removal);
+        let status = |scene: &ClearanceScene<'_>| {
+            swept_gouge(scene, &tool, &chord, SweepOptions::default())
+                .unwrap()
+                .status
+        };
+        assert!(matches!(status(&scene), SweepStatus::Clear));
+        scene.add_part("protected ledge", &ledge, 0., 0.).unwrap();
+        assert!(!matches!(status(&scene), SweepStatus::Clear));
+        // The fixed-curve certificate reports Unknown on failure. Check
+        // the actual forbidden contact independently at the midpoint.
+        assert!(
+            chipwise_contact::gouge(&scene, &tool, pose(0.), 0.003)
+                .unwrap()
+                .gouging
+        );
+    }
+}

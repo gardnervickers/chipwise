@@ -852,9 +852,8 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         });
         // A cutter that rubs is its toolpath's, with that toolpath's fix.
         let scope = match kind.as_str() {
-            "chip_evacuation" | "leftOut" | "rubbing" | "finish_engagement" => {
-                note["target"]["op"].as_str()
-            }
+            "chip_evacuation" | "leftOut" | "rubbing" | "finish_engagement"
+            | "incomplete_chamfer" => note["target"]["op"].as_str(),
             "workholding_adequacy_warning" | "vise_grip" | "machine_fit" => {
                 note["target"]["setup"].as_str()
             }
@@ -1567,6 +1566,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     if let Some(fields) = readouts.as_object_mut() {
         fields.remove("machiningTarget");
         fields.remove("cutOmissions");
+        fields.remove("chamferNotes");
     }
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
@@ -1576,7 +1576,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         "geometryGroups":geometry_groups, "groupOverrides":op.group_overrides,
         "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
-        "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
+        "edgeNotes":if working { Vec::new() } else { geometry::chamfer_edge_notes(geometry, op, outcome) },
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
         "profilesContour":report.profiles_contour});
     if op.kind == spec::targets::OUTSIDE_PROFILE && geometry.is_object() {
@@ -1622,6 +1622,12 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             && outcome["cutOmissions"].is_object()
         {
             view["readouts"]["cutOmissions"] = outcome["cutOmissions"].clone();
+        }
+        if let Some(notes) = outcome["chamfer_notes"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+        {
+            view["readouts"]["chamferNotes"] = json!(notes);
         }
         // Keep the complete span record beside a bounded inspector summary.
         // These are changes to requested cuts, never a residual stock alert.
@@ -1669,7 +1675,31 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         // A toolpath that planned but leaves stock it cannot reach, or one
         // skipped for having nothing it can cut, warns in one plain line.
         let warning = &outcome["stockLeft"];
-        if outcome["status"] == "planned"
+        // A path on one edge can coexist with skipped portions on others.
+        // Keep the path and surface the gaps on both the row and the post.
+        if status == "generated"
+            && let Some(first) = rows(&outcome["chamfer_notes"]).next()
+        {
+            let edges: BTreeSet<_> = rows(&outcome["chamfer_notes"])
+                .filter_map(|note| note["edge"].as_str().filter(|s| !s.is_empty()))
+                .map(|id| format!("edge-{id}"))
+                .collect();
+            let title = match edges.len() {
+                0 => "Incomplete chamfer".to_owned(),
+                1 => "Incomplete chamfer on 1 edge".to_owned(),
+                n => format!("Incomplete chamfer on {n} edges"),
+            };
+            view["warning"] = json!({"text":title,"xyzPart":first["location"]});
+            let text = first["message"]
+                .as_str()
+                .map_or_else(|| title.clone(), |why| format!("{title}. {why}"));
+            left_out_notes.push(json!({
+                "kind":"incomplete_chamfer", "severity":"warning", "text":text,
+                "diagnostic":{"code":first["reason"],"at":input.first_chamfer_gap.map(|xyz|
+                    json!({"frame":"setup","xyz":xyz}))},
+                "target":{"op":op.id, "setup":op.setup, "edges":edges},
+            }));
+        } else if outcome["status"] == "planned"
             && let Some(text) = op.readouts["rotaryStop"].as_str()
         {
             // A workholding limit changes the requested band. It needs its
@@ -3997,6 +4027,67 @@ mod tests {
             } else {
                 assert_eq!(blockers, Vec::<Value>::new(), "{outcome}");
             }
+        }
+    }
+
+    #[test]
+    fn partial_chamfer_warns_once_per_operation_and_only_for_current_edges() {
+        let draft = Draft::new("part.step", "");
+        let setup = json!({"origin_model":[1., 0., 2.],
+            "rotation":[[0.,1.,0.],[0.,0.,1.],[1.,0.,0.]]});
+        let render = |id: &str, enabled, working, outcome: &Value| {
+            let op = Operation {
+                id: id.into(),
+                setup: "side".into(),
+                enabled,
+                readouts: json!({"chamferNotes":[{"edge":"99", "message":"old result"}]}),
+                ..Operation::new(OpKind::EdgeChamfer)
+            };
+            let mut notes = Vec::new();
+            let row = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &setup,
+                &Value::Null,
+                outcome,
+                1,
+                0.,
+                working,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut notes,
+            );
+            (row, notes)
+        };
+        let gaps = json!({"status":"planned", "chamfer_notes":[
+            {"edge":"7","location":[0.,2.,1.],"reason":"clearance","message":"Check clearance."},
+            {"edge":"7","location":[0.,3.,1.],"reason":"clearance","message":"Check clearance."},
+            {"edge":"9","location":[3.,6.,1.],"reason":"too_short","message":"Too short."}
+        ]});
+        let (row, mut notes) = render("outside", true, false, &gaps);
+        assert_eq!(row["status"], "generated");
+        assert_eq!(row["warning"]["text"], "Incomplete chamfer on 2 edges");
+        assert_eq!(row["readouts"]["chamferNotes"], gaps["chamfer_notes"]);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["severity"], "warning");
+        assert_eq!(notes[0]["target"]["op"], "outside");
+        assert_eq!(notes[0]["target"]["edges"], json!(["edge-7", "edge-9"]));
+        let snapshot = json!({"setups":[{"id":"side","ops":[row]}],
+            "readiness":{"notes":group_notes(notes.clone())}});
+        let issues = crate::api::collect_issues(&snapshot, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["at"]["setup"], "side");
+        assert_eq!(issues[0]["at"]["xyz"], json!([2., -1., -1.]));
+        assert_eq!(issues[0]["detail"], "Check clearance.");
+        notes.extend(render("rims", true, false, &gaps).1);
+        assert_eq!(group_notes(notes).len(), 2);
+        for (row, notes) in [
+            render("off", false, false, &gaps),
+            render("busy", true, true, &gaps),
+            render("clean", true, false, &json!({"status":"planned"})),
+        ] {
+            assert!(row["warning"].is_null() && notes.is_empty());
+            assert!(row["readouts"]["chamferNotes"].is_null());
         }
     }
 

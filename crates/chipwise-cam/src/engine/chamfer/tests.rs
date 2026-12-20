@@ -1161,3 +1161,74 @@ fn chamfer_intent_separates_modeled_legs_from_a_sharp_width_and_leaves_stock_on_
     assert_eq!(target.edges[1].curve.from(), Point2::new(0., 5.));
     assert_eq!(target.edges[1].curve.to(), Point2::new(9., 5.));
 }
+
+#[test]
+fn sharp_rim_mesh_tracks_the_job_budget_and_retained_step_faces() {
+    let source = include_bytes!("../../../../../cam/fixtures/coupons/bodies.step");
+    let plate = |part: &Part| {
+        crate::bodies::machined(
+            part,
+            &crate::bodies::BodySelection {
+                part: Some("0.0".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let coarse = plate(&analyse_step(source).unwrap());
+    let ordinary = coarse.chamfer_mesh_at(f64::INFINITY).unwrap();
+    let target = 0.003;
+    let tight = clearance_mesh(&coarse, ToleranceBudget::finishing()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &tight,
+        &coarse.chamfer_mesh_at(target).unwrap()
+    ));
+    let mut job = Job {
+        finish_tolerance_mm: 0.010,
+        operations: vec![
+            crate::Operation::new(OpKind::Facing),
+            crate::Operation::new(OpKind::EdgeChamfer),
+        ],
+        ..Default::default()
+    };
+    let replay = |job: &Job| {
+        environment::ProgramGeometry::new(&coarse, job)
+            .unwrap()
+            .part
+    };
+    assert_eq!(replay(&job).vertices(), tight.vertices());
+    job.operations[1].enabled = false;
+    // Suppressing chamfer must restore the ordinary prepared mesh.
+    // Its vertex buffer can still contain unused stock and fixture points.
+    let prepared = environment::part_mesh(&coarse).unwrap();
+    let disabled = replay(&job);
+    assert_eq!(disabled.vertices(), prepared.vertices());
+    assert_eq!(disabled.triangles(), prepared.triangles());
+    assert_eq!(disabled.face_of(), prepared.face_of());
+    job.operations[1].enabled = true;
+    job.finish_tolerance_mm = 0.1;
+    assert!(replay(&job).triangles().len() < tight.triangles().len());
+    job.finish_tolerance_mm = 0.01;
+    assert_eq!(replay(&job).vertices(), tight.vertices());
+    let fresh = plate(&crate::analyse_step_with_mesh_limit(source, target).unwrap());
+    let expected = fresh.chamfer_mesh_at(f64::INFINITY).unwrap();
+    assert!(tight.triangles().len() > ordinary.triangles().len());
+    assert_eq!(tight.vertices(), expected.vertices());
+    assert_eq!(tight.triangles(), expected.triangles());
+    assert_eq!(tight.face_of(), expected.face_of());
+    for face in ordinary.faces() {
+        assert_eq!(
+            ordinary.face_triangle_ranges(face.id).is_empty(),
+            tight.face_triangle_ranges(face.id).is_empty()
+        );
+    }
+    assert_eq!(
+        coarse.chamfer_mesh_at(1.).unwrap().vertices(),
+        ordinary.vertices()
+    );
+    assert_eq!(
+        fresh.chamfer_mesh_at(1.).unwrap().vertices(),
+        expected.vertices()
+    );
+}

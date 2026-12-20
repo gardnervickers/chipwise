@@ -5,7 +5,7 @@
 //! mesh lacks the convergence and trim evidence needed by these callers.
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
@@ -24,10 +24,17 @@ pub(crate) struct StepSource {
     /// The deflection admitted with this import. A derived triangulation
     /// may tighten the ceiling even when the STEP product is unchanged.
     deflection_mm: Option<f64>,
-    chamfer: OnceLock<Result<TriMesh, String>>,
+    chamfer: Mutex<Option<Arc<ChamferMesh>>>,
     roughing_projection: OnceLock<Option<(TriMesh, f64)>>,
     loaded: Arc<OnceLock<Result<LoadedPart, String>>>,
     source_key: Arc<OnceLock<[u8; 32]>>,
+}
+
+// One entry per retained body selection. A limit change must not reuse
+// even a finer mesh: its facets can produce different contact witnesses.
+struct ChamferMesh {
+    deflection: f64,
+    mesh: OnceLock<Result<Arc<TriMesh>, String>>,
 }
 
 impl StepSource {
@@ -36,7 +43,7 @@ impl StepSource {
             bytes: source,
             product,
             deflection_mm: deflection_mm.filter(|d| d.is_finite() && *d > 0.0),
-            chamfer: OnceLock::new(),
+            chamfer: Mutex::default(),
             roughing_projection: OnceLock::new(),
             loaded: Arc::default(),
             source_key: Arc::default(),
@@ -49,7 +56,7 @@ impl StepSource {
             bytes: self.bytes.clone(),
             product: self.product,
             deflection_mm: self.deflection_mm,
-            chamfer: OnceLock::new(),
+            chamfer: Mutex::default(),
             roughing_projection: OnceLock::new(),
             loaded: self.loaded.clone(),
             source_key: self.source_key.clone(),
@@ -136,35 +143,46 @@ impl StepSource {
 }
 
 impl Part {
-    pub(crate) fn chamfer_mesh(&self) -> Result<&TriMesh, String> {
+    pub(crate) fn chamfer_mesh_at(&self, limit: f64) -> Result<Arc<TriMesh>, String> {
         let model = self
             .model
             .as_ref()
             .ok_or("Missing STEP model for chamfer clearance.")?;
         let step = &model.source;
-        step.chamfer
+        let deflection = step
+            .deflection_mm
+            .ok_or("Missing chamfer mesh deflection.")?
+            .min(limit);
+        let source = step.load().map_err(Clone::clone)?;
+        let face_count = self.mesh["faces"].as_array().map(Vec::len);
+        if face_count != Some(source.binding.face_count) || !source.unresolved_faces.is_empty() {
+            return Err("Cannot certify the chamfer with unresolved STEP faces.".into());
+        }
+        let entry = {
+            let mut cached = step.chamfer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cached.as_ref().filter(|e| e.deflection == deflection) {
+                entry.clone()
+            } else {
+                let entry = Arc::new(ChamferMesh {
+                    deflection,
+                    mesh: OnceLock::new(),
+                });
+                *cached = Some(entry.clone());
+                entry
+            }
+        };
+        entry
+            .mesh
             .get_or_init(|| {
-                let deflection = step
-                    .deflection_mm
-                    .ok_or("Missing chamfer mesh deflection.")?;
-                let source = step.load().map_err(Clone::clone)?;
-                let face_count = self.mesh["faces"].as_array().map(Vec::len);
-                if face_count != Some(source.binding.face_count)
-                    || !source.unresolved_faces.is_empty()
-                {
-                    return Err(
-                        "Cannot certify the interior chamfer with unresolved STEP faces.".into(),
-                    );
-                }
                 StepSource::build_at(
                     &source.part,
                     deflection,
                     |index| model.retains_face(index),
                     |_, _| Ok(()),
                 )
+                .map(Arc::new)
             })
-            .as_ref()
-            .map_err(Clone::clone)
+            .clone()
     }
 
     /// Optional analytic refinement for constructing fixed-axis part shadows.
