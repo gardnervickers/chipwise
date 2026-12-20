@@ -178,19 +178,21 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
 
     fn publish(&mut self, mut trial: BatchTrial, end: usize) -> Result<(), PlanError> {
         trial.record(end);
-        self.motion.publish(
-            trial,
-            || self.env.cancellation.check(&self.job.op, Stage::Linking),
-            || {
-                PlanError::new(
-                    &self.job.op,
-                    Stage::Linking,
-                    None,
-                    PlanErrorKind::InvalidInput,
-                    "Linked motion no longer follows the accepted prefix.",
-                )
-            },
-        )?;
+        self.motion
+            .publish(
+                trial,
+                || self.env.cancellation.check(&self.job.op, Stage::Linking),
+                || {
+                    PlanError::new(
+                        &self.job.op,
+                        Stage::Linking,
+                        None,
+                        PlanErrorKind::InvalidInput,
+                        "Linked motion no longer follows the accepted prefix.",
+                    )
+                },
+            )
+            .map_err(|(error, _)| error)?;
         Ok(())
     }
 }

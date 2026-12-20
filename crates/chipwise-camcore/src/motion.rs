@@ -55,20 +55,22 @@ impl<S> MotionHead<S> {
     }
 
     /// Cancelled and superseded trials leave the prefix and stock intact.
-    /// Return the replaced checkpoint so a caller can retire it separately.
+    /// Return the replaced or rejected checkpoint for retirement.
     pub(crate) fn publish<E>(
         &mut self,
         trial: MotionTrial<S>,
         check: impl FnOnce() -> Result<(), E>,
         stale: impl FnOnce() -> E,
-    ) -> Result<Option<S>, E> {
+    ) -> Result<Option<S>, (E, S)> {
         if !Arc::ptr_eq(&self.sequence, &trial.head.sequence) || self.prefix != trial.base {
-            return Err(stale());
+            return Err((stale(), trial.into_state()));
         }
         if trial.head.prefix == trial.base {
             return Ok(None);
         }
-        check()?;
+        if let Err(error) = check() {
+            return Err((error, trial.into_state()));
+        }
         Ok(Some(std::mem::replace(self, trial.head).state))
     }
 }
@@ -97,6 +99,10 @@ impl<S> MotionTrial<S> {
 
     pub(crate) fn state_mut(&mut self) -> &mut S {
         &mut self.head.state
+    }
+
+    pub(crate) fn into_state(self) -> S {
+        self.head.state
     }
 
     /// Give a nested group its own view of the evolving head.
@@ -129,15 +135,21 @@ mod tests {
         *cancelled.state_mut() = 8;
         assert_eq!(
             head.publish(cancelled, || Err("stop"), || "stale"),
-            Err("stop")
+            Err(("stop", 8))
         );
         assert_eq!((head.end(), *head.state()), (0, 10));
         assert_eq!(head.publish(air, || Ok(()), || "stale"), Ok(Some(10)));
         assert_eq!((head.end(), *head.state()), (2, 10));
-        assert_eq!(head.publish(sibling, || Ok(()), || "stale"), Err("stale"));
+        assert_eq!(
+            head.publish(sibling, || Ok(()), || "stale"),
+            Err(("stale", 9))
+        );
         let mut other = MotionHead::new(10).fork();
         other.record(2);
-        assert_eq!(head.publish(other, || Ok(()), || "stale"), Err("stale"));
+        assert_eq!(
+            head.publish(other, || Ok(()), || "stale"),
+            Err(("stale", 10))
+        );
         let mut dropped = head.fork();
         let mut inner = dropped.head.fork();
         inner.record(4);

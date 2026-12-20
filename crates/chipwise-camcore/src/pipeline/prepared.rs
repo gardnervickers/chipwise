@@ -22,7 +22,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::link::{PreparedAudit, PreparedIntent, PreparedLeg, PreparedStream};
-use crate::{motion::MotionHead, pattern::PatternCtx};
+use crate::{
+    motion::{MotionHead, MotionTrial},
+    pattern::PatternCtx,
+};
 
 use super::{
     CancellationToken, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHitKind,
@@ -422,17 +425,14 @@ struct AuditRun {
 }
 
 impl AuditRun {
-    fn finish_trial(&mut self, prefix: PreparedAudit, take: bool) {
-        let suffix = std::mem::replace(&mut self.report, prefix).levels;
-        if take {
-            for (level, added) in suffix {
-                let row = self.report.levels.entry(level).or_default();
-                row.audited += added.audited;
-                row.clear += added.clear;
-                row.contacts += added.contacts;
-                row.unresolved += added.unresolved;
-                row.columns_tested += added.columns_tested;
-            }
+    fn merge_report(&mut self, suffix: PreparedAudit) {
+        for (level, added) in suffix.levels {
+            let row = self.report.levels.entry(level).or_default();
+            row.audited += added.audited;
+            row.clear += added.clear;
+            row.contacts += added.contacts;
+            row.unresolved += added.unresolved;
+            row.columns_tested += added.columns_tested;
         }
     }
 }
@@ -449,6 +449,73 @@ struct Judge<'a> {
     offers: usize,
     refused: usize,
     elapsed_ms: f64,
+}
+
+/// Expose the branch through the judge for the duration of a group callback.
+struct Group<'j, 'a> {
+    judge: &'j mut Judge<'a>,
+    trial: Option<MotionTrial<WalkState>>,
+    report: Option<PreparedAudit>,
+    accepted: (usize, Option<Unit3>),
+    had_walk: bool,
+}
+
+impl<'j, 'a> Group<'j, 'a> {
+    fn new(judge: &'j mut Judge<'a>) -> Self {
+        let mut trial = judge.motion.fork();
+        std::mem::swap(&mut judge.motion, trial.head_mut());
+        Self {
+            report: Some(std::mem::take(&mut judge.run.report)),
+            accepted: (judge.accepted.len(), judge.accepted_axis),
+            had_walk: judge.walk.is_some(),
+            judge,
+            trial: Some(trial),
+        }
+    }
+
+    fn restore_head(&mut self) -> Option<MotionTrial<WalkState>> {
+        let mut trial = self.trial.take()?;
+        std::mem::swap(&mut self.judge.motion, trial.head_mut());
+        Some(trial)
+    }
+
+    fn finish(mut self, take: bool) -> Result<bool, PlanError> {
+        if !take {
+            return Ok(false);
+        }
+        let trial = self.restore_head().expect("group trial");
+        let scope = self.judge.scope;
+        let result = self.judge.motion.publish(
+            trial,
+            || scope.cancellation.check(scope.op, Stage::Linking),
+            || stale_motion(scope.op),
+        );
+        retire_trial(&self.judge.walk, &self.judge.motion, result)?;
+        let report = self.report.take().expect("group report");
+        let suffix = std::mem::replace(&mut self.judge.run.report, report);
+        self.judge.run.merge_report(suffix);
+        Ok(true)
+    }
+}
+
+impl Drop for Group<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(trial) = self.restore_head()
+            && let Some(walk) = &self.judge.walk
+        {
+            walk.retire_replaced(Some(trial.into_state()), self.judge.motion.state());
+        }
+        if let Some(report) = self.report.take() {
+            self.judge.run.report = report;
+            self.judge.accepted.truncate(self.accepted.0);
+            self.judge.accepted_axis = self.accepted.1;
+            if !self.had_walk
+                && let Some(walk) = self.judge.walk.take()
+            {
+                walk.retire();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -506,7 +573,7 @@ impl<'a> Judge<'a> {
         };
         let mut trial = self.motion.fork();
         let mut index = self.motion.end();
-        let report = (mode == AuditMode::Offer).then(|| std::mem::take(&mut self.run.report));
+        let mut report = PreparedAudit::default();
         let result = walk.audit(
             scope,
             axis,
@@ -515,21 +582,24 @@ impl<'a> Judge<'a> {
             trial.state_mut(),
             &mut index,
             &mut self.run,
+            &mut report,
             mode,
         );
         self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
-        let result = result.and_then(|()| {
-            trial.record(index);
-            self.motion
-                .publish(
+        let published = match result {
+            Ok(()) => {
+                trial.record(index);
+                self.motion.publish(
                     trial,
                     || scope.cancellation.check(scope.op, Stage::Linking),
                     || stale_motion(scope.op),
                 )
-                .map(|old| walk.retire_replaced(old, self.motion.state()))
-        });
-        if let Some(report) = report {
-            self.run.finish_trial(report, result.is_ok());
+            }
+            Err(error) => Err((error, trial.into_state())),
+        };
+        let result = retire_trial(&self.walk, &self.motion, published);
+        if mode != AuditMode::Offer || result.is_ok() {
+            self.run.merge_report(report);
         }
         match result {
             Ok(()) => {
@@ -604,32 +674,9 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
         &mut self,
         work: &mut dyn FnMut(&mut dyn crate::pattern::PreparedJudge) -> Result<bool, PlanError>,
     ) -> Result<bool, PlanError> {
-        let mut trial = self.motion.fork();
-        let report = std::mem::take(&mut self.run.report);
-        let accepted = (self.accepted.len(), self.accepted_axis);
-        std::mem::swap(&mut self.motion, trial.head_mut());
-        let result = work(self);
-        std::mem::swap(&mut self.motion, trial.head_mut());
-        let result = result.and_then(|take| {
-            if take {
-                let previous = self.motion.publish(
-                    trial,
-                    || self.scope.cancellation.check(self.scope.op, Stage::Linking),
-                    || stale_motion(self.scope.op),
-                )?;
-                if let Some(walk) = &self.walk {
-                    walk.retire_replaced(previous, self.motion.state());
-                }
-            }
-            Ok(take)
-        });
-        let take = matches!(result, Ok(true));
-        self.run.finish_trial(report, take);
-        if !take {
-            self.accepted.truncate(accepted.0);
-            self.accepted_axis = accepted.1;
-        }
-        result
+        let group = Group::new(self);
+        let take = work(group.judge)?;
+        group.finish(take)
     }
 
     fn stock(&self) -> &dyn StockView {
@@ -639,6 +686,22 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
             .as_deref()
             .unwrap_or(self.scope.incoming)
     }
+}
+
+/// Retire discarded stock only if the accepted head no longer owns it.
+fn retire_trial(
+    walk: &Option<Walk<'_>>,
+    motion: &MotionHead<WalkState>,
+    result: Result<Option<WalkState>, (PlanError, WalkState)>,
+) -> Result<(), PlanError> {
+    let (retired, result) = match result {
+        Ok(previous) => (previous, Ok(())),
+        Err((error, rejected)) => (Some(rejected), Err(error)),
+    };
+    if let Some(walk) = walk {
+        walk.retire_replaced(retired, motion.state());
+    }
+    result
 }
 
 fn stale_motion(op: &OpId) -> PlanError {
@@ -801,6 +864,7 @@ impl Walk<'_> {
         state: &mut WalkState,
         index: &mut usize,
         run: &mut AuditRun,
+        report: &mut PreparedAudit,
         mode: AuditMode,
     ) -> Result<(), PlanError> {
         let keep_collisions = mode == AuditMode::Preview;
@@ -928,7 +992,7 @@ impl Walk<'_> {
                     )
                 {
                     for leg in &rest[..run_len] {
-                        let row = run.report.levels.entry(leg.source.level).or_default();
+                        let row = report.levels.entry(leg.source.level).or_default();
                         row.audited += 1;
                         row.clear += 1;
                     }
@@ -944,7 +1008,7 @@ impl Walk<'_> {
                 scope.cancellation.check(scope.op, Stage::Linking)?;
                 let station = *index;
                 *index += 1;
-                let row = run.report.levels.entry(leg.source.level).or_default();
+                let row = report.levels.entry(leg.source.level).or_default();
                 row.audited += 1;
                 let result = fixed.and_then(|mut findings| {
                     let taken = self.leg(
@@ -954,12 +1018,13 @@ impl Walk<'_> {
                         &curve(leg),
                         &mut findings,
                         run,
+                        report,
                         state,
                         unswept(state, station),
                     )?;
                     Ok((taken, findings))
                 });
-                let row = run.report.levels.entry(leg.source.level).or_default();
+                let row = report.levels.entry(leg.source.level).or_default();
                 let (taken, findings) = match result {
                     Ok(result) => result,
                     Err(witness) => {
@@ -1128,6 +1193,7 @@ impl Walk<'_> {
         curve: &FixedAxisCurve,
         findings: &mut LegFindings,
         run: &mut AuditRun,
+        report: &mut PreparedAudit,
         state: &WalkState,
         pending: Pending<'_>,
     ) -> Result<Taken, Witness> {
@@ -1298,7 +1364,7 @@ impl Walk<'_> {
         } else {
             check()
         };
-        let row = run.report.levels.entry(leg.source.level).or_default();
+        let row = report.levels.entry(leg.source.level).or_default();
         row.columns_tested += columns_tested;
         result
     }

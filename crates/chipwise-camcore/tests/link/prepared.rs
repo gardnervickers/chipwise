@@ -247,6 +247,7 @@ fn prepared_audit_replays_enabling_cut_before_fed_travel() {
 #[test]
 fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
     use chipwise_camcore::pattern::PreparedJudge;
+    use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 
     struct Grouped {
         plan: Prepared,
@@ -258,7 +259,10 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
         Discard,
         Error,
         Cancel,
+        Unwind,
+        EmptyUnwind,
     }
+    struct AbandonedGroup;
     impl Pattern for Grouped {
         fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
             self.plan.generate(ctx)
@@ -280,7 +284,10 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
             };
             offer(judge, prefix)?;
             let before = std::ptr::from_ref(judge.stock()).cast::<()>();
-            let withdrawn = judge.try_group(&mut |judge| {
+            let mut group = |judge: &mut dyn PreparedJudge| {
+                if matches!(self.end, GroupEnd::EmptyUnwind) {
+                    panic_any(AbandonedGroup);
+                }
                 offer(judge, &rest[..1])?;
                 assert_ne!(std::ptr::from_ref(judge.stock()).cast::<()>(), before);
                 // The nested group uses stock removed by the first offer.
@@ -304,10 +311,21 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
                         ctx.cancellation.cancel();
                         Ok(true)
                     }
+                    GroupEnd::Unwind | GroupEnd::EmptyUnwind => panic_any(AbandonedGroup),
                 }
-            });
+            };
+            let withdrawn = if matches!(self.end, GroupEnd::Unwind | GroupEnd::EmptyUnwind) {
+                let unwind = catch_unwind(AssertUnwindSafe(|| judge.try_group(&mut group)))
+                    .expect_err("group panic was swallowed");
+                assert!(unwind.is::<AbandonedGroup>());
+                Ok(false)
+            } else {
+                judge.try_group(&mut group)
+            };
             match self.end {
-                GroupEnd::Discard => assert!(!withdrawn?),
+                GroupEnd::Discard | GroupEnd::Unwind | GroupEnd::EmptyUnwind => {
+                    assert!(!withdrawn?)
+                }
                 GroupEnd::Error => {
                     assert_eq!(withdrawn.unwrap_err().kind, PlanErrorKind::Cancelled)
                 }
@@ -359,7 +377,13 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
         legs.push(leg(right, left, MoveKind::Link, PreparedIntent::Travel, 3));
         let plain = pattern(legs.clone());
         let fresh = preview(&plain, &stock, &tool, None).unwrap();
-        for end in [GroupEnd::Discard, GroupEnd::Error, GroupEnd::Cancel] {
+        for end in [
+            GroupEnd::Discard,
+            GroupEnd::Error,
+            GroupEnd::Cancel,
+            GroupEnd::EmptyUnwind,
+            GroupEnd::Unwind,
+        ] {
             let grouped = Grouped {
                 plan: pattern(legs.clone()),
                 prefix,
