@@ -263,7 +263,20 @@ pub(super) fn resolve_passes(
     options: &PlanOptions,
     preview_cuts: bool,
     scheduling: Option<SchedulingConstraints>,
+    stats: Option<&mut PlanStats>,
+) -> Result<ResolvedOperation, PlanError> {
+    resolve_passes_with_joins(job, env, options, preview_cuts, scheduling, stats, None)
+}
+
+/// The fresh linker may use contact adjacency captured before any pieces are dropped.
+pub(super) fn resolve_passes_with_joins(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &PlanOptions,
+    preview_cuts: bool,
+    scheduling: Option<SchedulingConstraints>,
     mut stats: Option<&mut PlanStats>,
+    mut joins: Option<&mut Vec<(usize, usize)>>,
 ) -> Result<ResolvedOperation, PlanError> {
     let error =
         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
@@ -763,11 +776,23 @@ pub(super) fn resolve_passes(
         max_projection_error_rad = max_projection_error_rad
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
-        let mut keep = |piece: ResolvedPass| {
+        // Contact ordinals are local to one oriented source. An omitted
+        // piece's neighbours retain distinct ordinals.
+        let mut tail = None;
+        let mut keep = |piece: ResolvedPass, before: Option<usize>, after: Option<usize>| {
             let length = piece_length(&piece.samples, &piece.curves);
+            let previous = tail.take();
             if piece.has_fixture_split() && length < sliver_mm {
                 slivers.push(piece);
             } else if min_length == 0.0 || length >= min_length {
+                let index = passes.len();
+                if let Some(joins) = joins.as_deref_mut()
+                    && let Some((from, ordinal)) = previous
+                    && before == Some(ordinal)
+                {
+                    joins.push((from, index));
+                }
+                tail = after.map(|ordinal| (index, ordinal));
                 passes.push(piece);
             }
         };
@@ -776,14 +801,20 @@ pub(super) fn resolve_passes(
         let collect_cycle = work.info.loop_seam.is_some()
             && (checked.trim_fixtures_after_selection || checked.passes.len() > 1);
         let mut cycle = Vec::new();
-        let mut emit = |piece| {
+        let mut emit = |piece, before, after| {
             if collect_cycle {
                 cycle.push(piece)
             } else {
-                keep(piece)
+                keep(piece, before, after)
             }
         };
-        for piece in checked.passes.into_iter().map(|piece| piece.pass) {
+        for CheckedPass {
+            pass,
+            contact_before,
+            contact_after,
+            ..
+        } in checked.passes
+        {
             if checked.trim_fixtures_after_selection {
                 measure_stage(
                     &mut stats,
@@ -791,19 +822,25 @@ pub(super) fn resolve_passes(
                     || {
                         trim_fixtures.clip_resolved(
                             context.context,
-                            piece,
+                            pass,
                             &mut fixture_leftovers,
-                            &mut emit,
+                            |piece, unchanged| {
+                                if unchanged {
+                                    emit(piece, contact_before, contact_after);
+                                } else {
+                                    emit(piece, None, None);
+                                }
+                            },
                         )
                     },
                 )?;
             } else {
-                emit(piece);
+                emit(pass, contact_before, contact_after);
             }
         }
         if collect_cycle {
             fixtures::join_cycle(&mut cycle);
-            cycle.into_iter().for_each(keep);
+            cycle.into_iter().for_each(|piece| keep(piece, None, None));
         }
     }
     if passes.is_empty() {
@@ -1189,6 +1226,8 @@ struct Checked {
 struct CheckedPass {
     pass: ResolvedPass,
     policy_normals: Vec<Option<Unit3>>,
+    contact_before: Option<usize>,
+    contact_after: Option<usize>,
 }
 
 #[derive(Clone, Copy)]

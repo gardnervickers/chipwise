@@ -41,6 +41,7 @@ impl PassResolver<'_, '_, '_> {
         let CheckedPass {
             pass: piece,
             policy_normals,
+            ..
         } = checked;
         let Some(parameters) = &piece.guide_parameters else {
             return options.validate(&piece.samples, job, env);

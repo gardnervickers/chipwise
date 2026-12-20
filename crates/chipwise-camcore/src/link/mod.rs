@@ -293,20 +293,48 @@ pub struct StandardLinker<'a> {
 
 /// What the linker still checks on the cutting moves it emits, beyond stock.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CutClearance {
+enum CutClearance<'a> {
     /// Sweep every cutting move in the fixed scene and the job's avoid zones.
     Unchecked,
     /// The pipeline checked each cutting move as supplied. Sweep what it
     /// still needs here, and any arc or helix emitted reversed. With
     /// `shortcuts`, entries may be screened and retraced cuts not swept
     /// again in the fixed scene.
-    Resolved { owed: Owed, shortcuts: bool },
+    Resolved {
+        owed: Owed,
+        shortcuts: bool,
+        prepared_contacts: &'a [(usize, usize)],
+    },
     /// Leave fixed-scene sweeps to the preview's final audit of the emitted
     /// path. Avoid zones are still swept.
     OnPreviewPath,
 }
 
-impl CutClearance {
+/// Sparse, source-ordered pairs of original directed occurrences.
+#[derive(Default)]
+struct PreparedContacts<'a> {
+    passes: &'a [ResolvedPass],
+    successors: &'a [(usize, usize)],
+}
+
+impl PreparedContacts<'_> {
+    fn next(&self, pass: &ResolvedPass, item: order::PieceOrder) -> Option<usize> {
+        if item.reversed {
+            return None;
+        }
+        let pair = self
+            .successors
+            .binary_search_by_key(&item.index, |&(from, _)| from)
+            .ok()?;
+        std::ptr::eq(&self.passes[item.index], pass).then_some(self.successors[pair].1)
+    }
+
+    fn is_next(&self, next: Option<usize>, pass: &ResolvedPass) -> bool {
+        next.is_some_and(|index| std::ptr::eq(&self.passes[index], pass))
+    }
+}
+
+impl CutClearance<'_> {
     fn audit(self) -> CutAudit {
         match self {
             Self::Unchecked => CutAudit::ALL,
@@ -407,7 +435,7 @@ impl<'a> StandardLinker<'a> {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        cuts: CutClearance,
+        cuts: CutClearance<'_>,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         job_check(passes, job, env, &self.options)?;
         let (mut schedule, mut regions) = order::scheduled(passes, job, env, &self.options)?;
@@ -514,7 +542,7 @@ impl<'a> StandardLinker<'a> {
         route: &routes::Route<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        cuts: CutClearance,
+        cuts: CutClearance<'_>,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         let schedule = route.steps;
         // The pipeline checked each piece in this fixed scene before linking,
@@ -801,6 +829,15 @@ impl<'a> StandardLinker<'a> {
                     line_certificates: &line_certificates,
                     cut_track: &cut_track,
                     scene_checked: resolved,
+                    prepared_contacts: match cuts {
+                        CutClearance::Resolved {
+                            prepared_contacts, ..
+                        } => PreparedContacts {
+                            passes,
+                            successors: prepared_contacts,
+                        },
+                        _ => PreparedContacts::default(),
+                    },
                     stock_certificates: &progress.certificates,
                     virtual_stock: self.stock.is_none(),
                     #[cfg(test)]
@@ -1122,6 +1159,7 @@ impl Linker for StandardLinker<'_> {
         let cuts = CutClearance::Resolved {
             owed: passes.owed(job, env),
             shortcuts: passes.shortcuts(job, env),
+            prepared_contacts: passes.prepared_contacts(job, env),
         };
         self.link_pieces(passes.as_slice(), job, env, cuts)
             .map(|(path, report, _)| Linked {

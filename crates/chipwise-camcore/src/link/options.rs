@@ -615,11 +615,11 @@ pub struct TransferOptions {
     pub exact_link_corners: bool,
     /// Periodically withdraw from deep enclosed flat-tool roughing cuts.
     pub chip_clearance: bool,
-    /// Rejoin the pieces of a prepared-entry pass that resolution split at a
-    /// contact transition or an uncertified contact interval, with a fed cut
-    /// up to the stay-down distance, keeping the tool down. The join is
-    /// checked against the part, fixtures and holder; the pass's own earlier
-    /// cuts account for the stock. Default is false.
+    /// Feed a join across consecutive contact breaks between adjacent cuts
+    /// from one directed guide in the current resolution. Consecutive breaks
+    /// may share an accepted pose with no cutting chord. An omitted cutting
+    /// piece or rejected pose breaks the sequence. The join checks the fixed scene and stays
+    /// within the stay-down limit. Default is false.
     pub join_contact_transitions: bool,
 }
 

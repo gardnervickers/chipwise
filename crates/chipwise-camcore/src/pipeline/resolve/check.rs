@@ -168,22 +168,12 @@ impl PassResolver<'_, '_, '_> {
             && located.access.is_none()
             && located.splits.iter().all(Option::is_none);
         let mut measured_out = 0;
-        let mut pieces = Pieces {
-            trimmed: SelectionTrim::default(),
-            info: work.info,
-            passes: Vec::new(),
-            samples: Vec::new(),
-            curves: Vec::new(),
-            guide_parameters: located.guide_parameters.as_ref().map(|_| Vec::new()),
-            decisions: Vec::new(),
-            policy_normals: Vec::new(),
-            off_contact: Vec::new(),
-            last_recovered: false,
-            last_contact_guide: None,
-            last_clearance_margin: f64::NEG_INFINITY,
-            before: trim.before.or(work.split_before),
-            min_length: self.selection_min_length(),
-        };
+        let mut pieces = Pieces::new(
+            work.info,
+            located.guide_parameters.is_some(),
+            trim.before.or(work.split_before),
+            self.selection_min_length(),
+        );
         let orientation_certified =
             (located.tolerance.used(ToleranceStage::Orientation) - work.orientation_mm).max(0.0);
         let fixed_path = matches!(
@@ -274,8 +264,14 @@ impl PassResolver<'_, '_, '_> {
                 lift_mm,
             };
             env.cancellation.check(&job.op, Stage::Clearance)?;
-            if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
-                pieces.split(reason);
+            if let Some(interval) = i.checked_sub(1)
+                && let Some(reason) = located.splits[interval]
+            {
+                let contact = matches!(
+                    reason,
+                    SplitReason::ContactTransition { .. } | SplitReason::ContactUnresolved
+                );
+                pieces.split_at(reason, contact.then_some(interval));
             }
             if let Some(reason) = access.as_ref().and_then(|changes| changes.skipped[i]) {
                 pieces.split(SplitReason::Accessibility { reason });
@@ -1097,10 +1093,31 @@ struct Pieces {
     last_contact_guide: Option<(Point3, GuideCast)>,
     last_clearance_margin: f64,
     before: Option<SplitReason>,
+    contact_before: Option<usize>,
     min_length: f64,
 }
 
 impl Pieces {
+    fn new(info: PassInfo, guided: bool, before: Option<SplitReason>, min_length: f64) -> Self {
+        Self {
+            trimmed: SelectionTrim::default(),
+            info,
+            passes: Vec::new(),
+            samples: Vec::new(),
+            curves: Vec::new(),
+            guide_parameters: guided.then(Vec::new),
+            decisions: Vec::new(),
+            policy_normals: Vec::new(),
+            off_contact: Vec::new(),
+            last_recovered: false,
+            last_contact_guide: None,
+            last_clearance_margin: f64::NEG_INFINITY,
+            before,
+            contact_before: None,
+            min_length,
+        }
+    }
+
     fn retain_curve(&mut self, curve: Option<Curve3>, tip: Point3) {
         let Some(previous) = self.samples.last() else {
             return;
@@ -1123,6 +1140,10 @@ impl Pieces {
     }
 
     fn split(&mut self, reason: SplitReason) {
+        self.split_at(reason, None);
+    }
+
+    fn split_at(&mut self, reason: SplitReason, contact: Option<usize>) {
         match reason {
             SplitReason::OutsideContainment => self.trimmed.boundary += 1,
             SplitReason::Avoid => self.trimmed.avoid += 1,
@@ -1131,11 +1152,23 @@ impl Pieces {
             SplitReason::SlopeLimit => self.trimmed.slope += 1,
             _ => {}
         }
-        self.finish(Some(reason));
+        // A checked singleton between consecutive contact breaks owes no
+        // cutting chord. A rejected pose or a discarded short cut is a gap.
+        let next = if self.samples.len() == 1 && contact.is_some() {
+            self.contact_before.or(contact)
+        } else {
+            contact
+        };
+        self.finish_at(Some(reason), contact);
         self.before = Some(reason);
+        self.contact_before = next;
     }
 
     fn finish(&mut self, after: Option<SplitReason>) {
+        self.finish_at(after, None);
+    }
+
+    fn finish_at(&mut self, after: Option<SplitReason>, contact_after: Option<usize>) {
         let samples = std::mem::take(&mut self.samples);
         let curves = std::mem::take(&mut self.curves);
         let guide_parameters = self.guide_parameters.as_mut().map(std::mem::take);
@@ -1167,7 +1200,50 @@ impl Pieces {
                     split_after: after,
                 },
                 policy_normals,
+                contact_before: self.contact_before,
+                contact_after,
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod contact_join_tests {
+    use super::*;
+
+    #[test]
+    fn contact_adjacency_survives_only_a_checked_pose_without_a_cut() {
+        let pose = |x| PoseSample {
+            tip: Point3::new(x, 0.0, 0.0),
+            axis: Unit3::Z,
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(100.0),
+            contact: None,
+            tag: Default::default(),
+        };
+        let reason = SplitReason::ContactUnresolved;
+        for (middle, rejected_pose, adjacent) in [
+            (&[2.25][..], false, true),
+            (&[2.25, 2.5][..], false, false), // Omitted cutting chord, below min_length.
+            (&[][..], true, false),           // A rejected singleton never earns continuity.
+        ] {
+            let mut pieces = Pieces::new(PassInfo::cut(0, 0.0), false, None, 1.0);
+            pieces.samples.extend([pose(0.0), pose(2.0)]);
+            pieces.split_at(reason, Some(12));
+            pieces.samples.extend(middle.iter().copied().map(pose));
+            if rejected_pose {
+                pieces.split(SplitReason::PoseCollision);
+            }
+            pieces.split_at(reason, Some(13));
+            pieces.samples.extend([pose(3.0), pose(5.0)]);
+            pieces.finish(None);
+
+            let [first, last] = pieces.passes.as_slice() else {
+                panic!("only the two full cuts are owed");
+            };
+            assert_eq!(first.contact_before, None);
+            assert_eq!(last.contact_after, None);
+            assert_eq!(first.contact_after == last.contact_before, adjacent);
         }
     }
 }

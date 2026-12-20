@@ -276,6 +276,9 @@ pub struct ResolvedPasses<'passes, 'scene> {
     /// Whether linking may also lean on that check to screen entries and
     /// to skip sweeping a link that retraces a cut in the fixed scene.
     shortcuts: bool,
+    /// The current resolver produced the directed contact interval marks.
+    /// Rechecking supplied cuts alone cannot establish those relationships.
+    prepared_contacts: &'passes [(usize, usize)],
 }
 
 /// Inputs to the cutting sweeps. The borrows keep their identities live.
@@ -328,6 +331,24 @@ impl<'passes, 'scene> ResolvedPasses<'passes, 'scene> {
             passes,
             context: CutContext::of(job, env),
             shortcuts,
+            prepared_contacts: &[],
+        }
+    }
+
+    pub(super) fn with_prepared_contacts(mut self, joins: &'passes [(usize, usize)]) -> Self {
+        self.prepared_contacts = joins;
+        self
+    }
+
+    pub(crate) fn prepared_contacts(
+        &self,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> &'passes [(usize, usize)] {
+        if self.owed(job, env).any(true) {
+            &[]
+        } else {
+            self.prepared_contacts
         }
     }
 

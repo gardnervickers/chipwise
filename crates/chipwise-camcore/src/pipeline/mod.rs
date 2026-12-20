@@ -168,13 +168,22 @@ fn resolve_and_link_inner(
     mut stats: Option<&mut PlanStats>,
 ) -> Result<(Linked<Toolpath>, ResolvedOperation), PlanError> {
     let scheduling = linker.scheduling_constraints();
-    let resolved =
-        resolve::resolve_passes(job, env, options, false, scheduling, stats.as_deref_mut())?;
+    let mut prepared_joins = Vec::new();
+    let resolved = resolve::resolve_passes_with_joins(
+        job,
+        env,
+        options,
+        false,
+        scheduling,
+        stats.as_deref_mut(),
+        Some(&mut prepared_joins),
+    )?;
     let shortcuts = resolution_shortcuts(job, options);
     let path = finish_plan(job, env, resolved.tolerance, stats, |env| {
         // Resolution swept every cutting move it returns, smoothed, fitted
         // and joined ones too, in this scene and the job's avoid zones.
-        let passes = ResolvedPasses::new(&resolved.passes, job, env, shortcuts);
+        let passes = ResolvedPasses::new(&resolved.passes, job, env, shortcuts)
+            .with_prepared_contacts(&prepared_joins);
         linker.link_resolved(passes, job, env)
     })?;
     Ok((path, resolved))

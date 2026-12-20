@@ -167,6 +167,16 @@ impl Coupon {
         options: LinkOptions,
         fault: Option<TestFault>,
     ) -> Result<(Toolpath, LinkReport), PlanError> {
+        self.link_resolved(stock, options, fault, |_| Vec::new())
+    }
+
+    fn link_resolved(
+        &self,
+        stock: &dyn StockView,
+        options: LinkOptions,
+        fault: Option<TestFault>,
+        edit: impl FnOnce(&mut Vec<super::ResolvedPass>) -> Vec<(usize, usize)>,
+    ) -> Result<(Toolpath, LinkReport), PlanError> {
         let chart = PlaneChart::new(self.chart);
         let job = OpInput {
             op: OpId("stock connector witness".into()),
@@ -206,12 +216,27 @@ impl Coupon {
             cancellation: Default::default(),
             progress: None,
         };
-        let resolved = resolve(&job, &env)?;
+        let mut resolved = resolve(&job, &env)?;
+        let prepared_contacts = edit(&mut resolved.passes);
         let mut linker = StandardLinker::new(options, Some(stock));
         if let Some(fault) = fault {
             linker = linker.with_test_fault(fault);
         }
-        let (spans, report) = linker.link_with_report(&resolved.passes, &job, &env)?;
+        let (spans, report) = if !prepared_contacts.is_empty() {
+            let (spans, report, _) = linker.link_pieces(
+                &resolved.passes,
+                &job,
+                &env,
+                super::CutClearance::Resolved {
+                    owed: crate::pipeline::Owed::ALL,
+                    shortcuts: false,
+                    prepared_contacts: &prepared_contacts,
+                },
+            )?;
+            (spans, report)
+        } else {
+            linker.link_with_report(&resolved.passes, &job, &env)?
+        };
         Ok((
             Toolpath {
                 op: job.op,
@@ -221,6 +246,147 @@ impl Coupon {
             },
             report,
         ))
+    }
+}
+
+#[test]
+fn contact_splits_do_not_authorize_cutting_across_an_omitted_piece() {
+    use super::SplitReason;
+
+    let tip = |x| Point3::new(x, 0.0, 1.0);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.6, -0.2, -0.4),
+            max: Point3::new(0.6, 0.2, 0.5),
+        },
+        vec![
+            row(0, tip(-1.5), tip(-0.2)),
+            row(0, tip(-0.1), tip(0.1)),
+            row(0, tip(0.2), tip(1.5)),
+        ],
+    );
+    let mut options = LinkOptions::default();
+    options.transfers.join_contact_transitions = true;
+    options.transfers.max_stay_down_distance = Some(1.0);
+    let stock = coupon.stock();
+    let cases = [
+        // Adjacent directed pieces in a prepared sequence may feed the join.
+        (true, true, false, false, true),
+        // The accepted tail is A, but C's authorized predecessor is B.
+        (true, true, true, false, false),
+        // Rechecking supplied cut geometry does not vouch for its contact sequence.
+        (false, true, false, false, false),
+        // An authored entry is independent of authorization to continue.
+        (true, false, false, false, true),
+        // Full retract takes precedence even for a genuine prepared handoff.
+        (true, true, false, true, false),
+    ];
+    for (trusted, prepared, omitted, retract, fed_join) in cases {
+        let mut policy = options.clone();
+        policy.transfers.full_retract_between_pieces = retract;
+        policy.schedule.skip_unlinkable = omitted;
+        let (path, report) = coupon
+            .link_resolved(&stock, policy, None, |passes| {
+                passes[0].info.prepared_entry = true;
+                passes[0].split_after = Some(SplitReason::ContactUnresolved);
+                let next = if omitted { 2 } else { 1 };
+                passes[next].info.prepared_entry = prepared;
+                passes[next].split_before = Some(SplitReason::ContactUnresolved);
+                // Make B impossible to enter while A and C remain above stock.
+                if omitted {
+                    for sample in &mut passes[1].samples {
+                        sample.tip.z = 0.2;
+                    }
+                    passes[1].info.prepared_entry = true;
+                    vec![(1, 2)]
+                } else if trusted {
+                    vec![(0, 1)]
+                } else {
+                    vec![]
+                }
+            })
+            .unwrap();
+        let linked: Vec<_> = report
+            .pieces
+            .iter()
+            .map(|piece| piece.piece_index)
+            .collect();
+        let expected: &[usize] = if omitted { &[0, 2] } else { &[0, 1, 2] };
+        assert_eq!(linked, expected);
+        assert_eq!(report.omitted.len(), usize::from(omitted));
+        let target = if omitted { 0.2 } else { -0.1 };
+        let has_fed_join = path.spans.iter().any(|span| matches!(
+            span,
+            Span::Simultaneous { samples, .. } if samples.windows(2).any(|pair|
+                pair[0].tip == tip(-0.2) && pair[1].tip == tip(target) && pair[1].kind == MoveKind::Cut)
+        ));
+        assert_eq!(
+            has_fed_join,
+            fed_join,
+            "{:?}",
+            (trusted, prepared, omitted, retract)
+        );
+        if retract {
+            assert_eq!(report.pieces[1].incoming, LinkKind::FullRetract);
+        }
+    }
+}
+
+#[test]
+fn short_contact_join_still_checks_a_fixture_at_the_shank() {
+    use super::SplitReason;
+
+    let tip = |x| Point3::new(x, 0.0, 1.0);
+    let start = tip(-0.0075);
+    let end = tip(0.0075);
+    let mut coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.6, -0.2, -0.4),
+            max: Point3::new(0.6, 0.2, 0.5),
+        },
+        vec![row(0, tip(-0.5), start), row(0, end, tip(0.5))],
+    );
+    // A 15 µm join is below the existing 20 µm part tolerance credit.
+    // The fixture reaches the shank at the midpoint, above the flutes.
+    coupon.assembly = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 0.004 }, 0.08).unwrap(),
+        AssemblyGeometry {
+            stickout: 0.20,
+            shank_diameter: 0.004,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap();
+    let mut options = LinkOptions::default();
+    options.transfers.join_contact_transitions = true;
+    options.transfers.max_stay_down_distance = Some(1.0);
+    let stock = coupon.stock();
+    for blocked in [false, true] {
+        coupon.keep_out = blocked.then(|| {
+            block(
+                Point3::new(-0.002, -0.01, 1.10),
+                Point3::new(0.002, 0.01, 1.13),
+            )
+        });
+        let (path, report) = coupon
+            .link_resolved(&stock, options.clone(), None, |passes| {
+                passes[0].split_after = Some(SplitReason::ContactUnresolved);
+                passes[1].split_before = Some(SplitReason::ContactUnresolved);
+                vec![(0, 1)]
+            })
+            .unwrap();
+        assert_eq!(report.pieces.len(), 2);
+        let fed = path.spans.iter().any(|span| {
+            matches!(
+                span,
+                Span::Simultaneous { samples, .. } if samples.windows(2).any(|pair|
+                    pair[0].tip == start && pair[1].tip == end && pair[1].kind == MoveKind::Cut)
+            )
+        });
+        assert_eq!(fed, !blocked, "fixture present: {blocked}");
     }
 }
 

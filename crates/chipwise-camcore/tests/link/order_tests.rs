@@ -638,6 +638,7 @@ fn draft_preserves_reversed_axes_and_boundaries_even_if_linking_fails() {
         let base = StandardLinker::new(options, None);
         let linker = base.with_draft_geometry(&report);
         let resolved = CutClearance::Resolved {
+            prepared_contacts: &[],
             owed: Owed {
                 scene: false,
                 avoid: false,

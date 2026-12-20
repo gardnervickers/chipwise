@@ -97,7 +97,7 @@ impl<'a> TrimFixtures<'a> {
         context: ResolveCtx<'_, '_, '_>,
         pass: ResolvedPass,
         leftovers: &mut BTreeSet<String>,
-        mut keep: impl FnMut(ResolvedPass),
+        mut keep: impl FnMut(ResolvedPass, bool),
     ) -> Result<(), PlanError> {
         let chords = || {
             pass.samples.windows(2).enumerate().map(|(i, pair)| {
@@ -110,9 +110,10 @@ impl<'a> TrimFixtures<'a> {
         };
         let clipped = self.clip_chords(context, chords(), leftovers)?;
         if clipped.is_empty() {
-            keep(pass);
+            keep(pass, true);
             return Ok(());
         }
+        let mut keep = |fragment| keep(fragment, false);
         let mut clipped = clipped.into_iter().peekable();
         let fixture_split = Some(SplitReason::FixtureAvoid);
         let mut fragment = empty_fragment(&pass, pass.split_before);

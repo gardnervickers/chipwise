@@ -142,6 +142,7 @@ struct Endpoint {
     reversed: bool,
     split: Option<SplitReason>,
     guide_end: Option<f64>,
+    prepared_next: Option<usize>,
 }
 
 impl Endpoint {
@@ -470,7 +471,7 @@ impl State {
             out,
             cutting_exit,
             checks.options.transfers.spline_stay_down,
-            item.reversed,
+            item,
         );
         self.pending =
             Self::run_eligible(checks, pass).then(|| lead::LeadEnd::new(pass, false, checks));
@@ -944,7 +945,7 @@ impl State {
             let Some(&exit) = exits.first() else {
                 break;
             };
-            state.record_tail(checks, pass, exit, false, false, item.reversed);
+            state.record_tail(checks, pass, exit, false, false, *item);
         }
         Ok(None)
     }
@@ -956,7 +957,7 @@ impl State {
         out: Lead,
         cutting_exit: bool,
         spline_stay_down: bool,
-        reversed: bool,
+        item: PieceOrder,
     ) {
         let last = &pass.samples[pass.samples.len() - 1];
         for (index, pair) in pass.samples.windows(2).enumerate() {
@@ -998,8 +999,13 @@ impl State {
                     && pass.samples[0].tip.distance(last.tip) > CURVE_EPS
             }),
             pass: pass.info.id,
-            reversed,
+            reversed: item.reversed,
             split: pass.split_after,
+            prepared_next: if checks.options.transfers.join_contact_transitions {
+                checks.prepared_contacts.next(pass, item)
+            } else {
+                None
+            },
             guide_end: pass
                 .guide_parameters
                 .as_ref()
@@ -1264,24 +1270,16 @@ impl State {
                         .and_then(|s| s.first().copied()),
                 )
                 .is_none_or(|(a, b)| (a - b).abs() <= CURVE_EPS));
-        // A prepared pass split where its contact changed phase, or where
-        // contact could not be certified, continues with the tool down. Its
-        // own earlier cuts cleared the way; the join itself is checked
-        // against the part, fixtures and holder.
-        let contact_split = |split: Option<SplitReason>| {
-            matches!(
-                split,
-                Some(SplitReason::ContactTransition { .. } | SplitReason::ContactUnresolved)
-            )
-        };
+        // This prepared cut may continue only to the original piece on the
+        // other side of its own contact interval. The accepted cut accounts
+        // for stock and the join checks the fixed scene.
         if checks.options.transfers.join_contact_transitions
-            && previous.pass == pass.info.id
-            && !previous.reversed
             && previous.cut_here
-            && contact_split(previous.split)
-            && contact_split(pass.split_before)
-            && previous.lead.motion.is_none()
-            && lead.motion.is_none()
+            && checks
+                .prepared_contacts
+                .is_next(previous.prepared_next, pass)
+            && previous.lead.outermost().is_none()
+            && lead.outermost().is_none()
             && d <= checks.options.stay_down_reach()
         {
             stats::link_candidate();

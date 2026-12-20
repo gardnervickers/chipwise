@@ -141,6 +141,7 @@ fn run(
         env: &env,
         options: &LinkOptions::default(),
         scene_checked: false,
+        prepared_contacts: Default::default(),
         fixture_relink: false,
         bands: &assembly.bounding_cylinders(),
         stock_support: &corners(bounds),
