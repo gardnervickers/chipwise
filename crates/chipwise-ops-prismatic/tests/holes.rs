@@ -13,7 +13,9 @@ use chipwise_camcore::pipeline::PlanErrorKind;
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3, glam::DQuat};
 use chipwise_ops_prismatic::holes::{HoleKind, HoleNote, RPlane};
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockView, ToolTable};
-use chipwise_toolpath::{CycleKind, Feed, HoleTarget, Span, Toolpath};
+use chipwise_toolpath::{
+    CycleKind, Feed, HoleTarget, Move, MoveKind, MoveTag, OpId, Span, ToolId, Toolpath,
+};
 
 use coupon::{
     BOTTOM, Cut, INITIAL, PITCH, POCKET, TOL, analytic, build, map_axis, map_point, plan,
@@ -160,6 +162,160 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
     if let Ok(file) = std::env::var("CHIPWISE_HOLE_COUPON_BASELINE") {
         std::fs::write(file, serde_json::to_string_pretty(&report).unwrap() + "\n").unwrap();
     }
+}
+
+#[test]
+fn wide_bore_returns_to_its_seam_between_floors_and_to_center_for_finishing() {
+    let (case, specs) = build();
+    let mut spec = specs
+        .into_iter()
+        .find(|spec| spec.id == "large-bore")
+        .unwrap();
+    spec.holes.helix_pitch_mm = Some(0.55);
+    spec.holes.bore_finish_allowance_mm = Some(0.05);
+    let center = spec.holes.holes[0].mouth;
+    let path = plan(&case, &spec, &analytic(&case), Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    let curves: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .map(|movement| movement.curve)
+        .collect();
+    let helices: Vec<_> = curves
+        .iter()
+        .enumerate()
+        .filter_map(|(i, curve)| matches!(curve, Curve3::Helix { .. }).then_some(i))
+        .collect();
+    let [first, second, last] = helices.as_slice() else {
+        panic!("expected two full turns and one partial turn, got {curves:?}");
+    };
+    for &helix in [second, last] {
+        let Curve3::Arc {
+            from: outer, to, ..
+        } = curves[helix - 2]
+        else {
+            panic!("the outer floor lap should precede the direct return");
+        };
+        assert_eq!(outer, to);
+        let seed = curves[helix].start();
+        assert_eq!(
+            curves[helix - 1],
+            Curve3::Line {
+                from: outer,
+                to: seed
+            }
+        );
+        assert!(seed.x > center.x && outer.x > seed.x);
+    }
+    let partial = curves[*last];
+    assert!((partial.end().z + 1.25).abs() < 1e-10);
+    assert!((partial.start().y - partial.end().y).abs() > 0.01);
+    let floor_center = Point3::new(center.x, center.y, partial.end().z);
+    let return_to_center = curves[*last + 1..]
+        .iter()
+        .position(|curve| matches!(curve, Curve3::Line { to, .. } if *to == floor_center))
+        .expect("terminal radial return to center");
+    assert!(matches!(
+        curves[*last + return_to_center + 2],
+        Curve3::Arc { from, .. } if from == floor_center
+    ));
+    assert_eq!(curves[*first].start().x, curves[*last].start().x);
+}
+
+#[test]
+fn wide_bore_omits_inner_laps_only_where_stock_proves_air() {
+    let (case, specs) = build();
+    let mut spec = specs
+        .into_iter()
+        .find(|spec| spec.id == "large-bore")
+        .unwrap();
+    spec.holes.helix_pitch_mm = Some(0.55);
+    spec.holes.bore_finish_allowance_mm = Some(0.05);
+    spec.holes.r_plane = Some(RPlane::Level(0.85));
+    let center = spec.holes.holes[0].mouth;
+    let blank = analytic(&case);
+    let dexels = DexelStock::from_analytic(
+        &blank,
+        DexelSettings {
+            spacing: Some(0.05),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    tools.insert(
+        ToolId("pilot".into()),
+        coupon::tool(
+            "pilot",
+            8,
+            chipwise_tools::ToolKind::FlatEndmill,
+            1.45,
+            None,
+        )
+        .assembly()
+        .unwrap(),
+    );
+    let pilot = |offset, bottom| {
+        let from = Point3::new(center.x + offset, center.y, 0.9);
+        let to = Point3::new(from.x, from.y, bottom);
+        let pass = Toolpath {
+            op: OpId("pilot".into()),
+            tool: ToolId("pilot".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(from, to).unwrap(),
+                    kind: MoveKind::Plunge,
+                    feed: Feed::PerMinute(90.0),
+                    tag: MoveTag::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        dexels
+            .commit(&pass, &tools, CommitOptions::default())
+            .unwrap()
+    };
+    let inner_laps = |stock: &dyn StockView| {
+        let path = plan(&case, &spec, stock, Rigid::identity(), true)
+            .unwrap()
+            .0
+            .path
+            .unwrap();
+        path.spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|movement| match movement.curve {
+                Curve3::Arc { from, center, .. }
+                    if (from.distance(center) - 0.2125).abs() < 1e-9 =>
+                {
+                    Some(center.z)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(inner_laps(&blank).len(), 3, "air first, then solid");
+    let centered = pilot(0.0, -1.40);
+    assert_eq!(inner_laps(&centered), vec![-1.25], "keep terminal lap");
+    assert_eq!(inner_laps(&pilot(0.0, -0.70)).len(), 2, "shallow pilot");
+    assert_eq!(
+        inner_laps(&pilot(0.20, -1.40)).len(),
+        3,
+        "offset pilot leaves a crescent in the inner sweep"
+    );
 }
 
 #[test]

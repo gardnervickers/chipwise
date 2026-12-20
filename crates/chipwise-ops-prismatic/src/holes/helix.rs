@@ -6,8 +6,10 @@ use chipwise_camcore::{
     pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent},
     pipeline::{OpInput, PlanEnv, PlanError, Stage},
 };
-use chipwise_geom::{Point2, Vec2, plane2d::Seg2};
+use chipwise_geom::{Aabb3, Point2, Vec2, Vec3, plane2d::Seg2};
+use chipwise_stockview::Region;
 use chipwise_toolpath::MoveKind;
+use chipwise_trig::{hypot, sin_cos};
 
 use super::{BoreOrbits, Cut, CutMode, invalid};
 
@@ -29,7 +31,7 @@ impl Interpolated {
             match cut.mode {
                 CutMode::Cycle(_) => (),
                 CutMode::Interpolate { orbits, pitch } => {
-                    let path = pocket(job, cut, orbits, pitch, &mut segment_count)?;
+                    let path = pocket(job, env, cut, orbits, pitch, &mut segment_count)?;
                     push_pass(&mut passes, cut.tip_level, path);
                 }
                 CutMode::ThreadMill { .. } => {
@@ -63,6 +65,7 @@ fn push_pass(passes: &mut Vec<Pass>, depth: f64, path: ChartPath) {
 
 fn pocket(
     job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
     cut: &Cut,
     orbits: BoreOrbits,
     pitch: f64,
@@ -75,7 +78,7 @@ fn pocket(
     let rough_segments = if single_orbit {
         layers + 3.0
     } else {
-        layers * (2.0 * rings + 2.0)
+        1.0 + layers * (2.0 * rings + 1.0)
     };
     let segments = rough_segments + if finish { 3.0 } else { 0.0 };
     if !segments.is_finite() || segments > (MAX_SEGMENTS - *segment_count) as f64 {
@@ -90,10 +93,14 @@ fn pocket(
     let layers = layers as usize;
     let seed = orbits.seed_radius();
     let center = cut.center;
+    let from = center + Vec2::X * seed;
     let mut level = cut.r_level;
     let mut paths = Chain::new(level);
+    paths.line(center, from, level, MoveKind::Cut);
     for layer in 1..=layers {
-        let next = if layer == layers {
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        let terminal = layer == layers;
+        let next = if terminal {
             cut.tip_level
         } else {
             cut.r_level - layer as f64 * pitch
@@ -105,28 +112,30 @@ fn pocket(
                 "The bore pitch cannot be represented at this depth.",
             ));
         }
-        let from = center + Vec2::X * seed;
         let fraction = (level - next) / pitch;
-        let azimuth = if (1.0 - fraction).abs() <= 1e-10 {
+        let azimuth = if !terminal || (1.0 - fraction).abs() <= 1e-10 {
             Vec2::X
         } else {
-            let (sin, cos) = (TAU * fraction).sin_cos();
+            let (sin, cos) = sin_cos(TAU * fraction);
             Vec2::new(cos, sin)
         };
         let mut at = center + azimuth * seed;
-        if !single_orbit || layer == 1 {
-            paths.line(center, from, level, MoveKind::Cut);
-        }
         paths.arc(center, from, at, next, MoveKind::Ramp);
         level = next;
         // When the cutter covers the centre on the final orbit, continue
         // the helix and finish once at depth. Cutter reach is checked against
         // the full material depth. Wider bores still clear successive rings
         // at each level to leave no unmachined core.
-        if single_orbit && layer < layers {
+        if single_orbit && !terminal {
             continue;
         }
-        paths.arc(center, at, at, next, MoveKind::Cut);
+        // Skipping a circle with the same start and end introduces no new
+        // motion. Require its entire cutting envelope to be empty in the
+        // incoming snapshot so it cannot increase engagement on later cuts.
+        let lap_in_air = !terminal && inner_lap_is_clear(job, env, center, next, seed);
+        if !lap_in_air {
+            paths.arc(center, at, at, next, MoveKind::Cut);
+        }
         for ring in 2..=rings {
             let radius = if ring == rings {
                 orbits.rough
@@ -138,8 +147,16 @@ fn pocket(
             paths.arc(center, out, out, next, MoveKind::Cut);
             at = out;
         }
-        // Stay centered between roughing layers and before the finish leads.
-        paths.line(at, center, next, MoveKind::Cut);
+        // The inner lap swept the floor along the entry radius, or its
+        // envelope was already clear. Return to the shared seam for the
+        // next full turn.
+        // The last layer still returns to center for the finish leads.
+        paths.line(
+            at,
+            if terminal { center } else { from },
+            next,
+            MoveKind::Cut,
+        );
     }
     if finish {
         let edge = center + Vec2::X * orbits.finish;
@@ -149,6 +166,46 @@ fn pocket(
         paths.arc(lead_center, edge, center, level, MoveKind::Cut);
     }
     Ok(paths.finish())
+}
+
+fn inner_lap_is_clear(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    center: Point2,
+    level: f64,
+    orbit: f64,
+) -> bool {
+    let Some(stock) = env.stock else { return false };
+    let Ok(floor) = job.chart.lift(center, level) else {
+        return false;
+    };
+    let normal = floor.normal.get();
+    let margin = env.tolerance.total();
+    let cutter = env.assembly.cutter();
+    let start = floor.point - normal * margin;
+    let end = floor.point + normal * (cutter.flute_length() + margin);
+    let centerline = Aabb3 {
+        min: start.min(end),
+        max: start.max(end),
+    };
+    // A cheap local check avoids the cylinder query for solid cores.
+    if !stock.proves_clear(&Region::Box(centerline.expanded(margin)), margin) {
+        return false;
+    }
+    let radius = orbit + cutter.profile().max_radius() + margin;
+    let extent = radius
+        * Vec3::new(
+            hypot(normal.y, normal.z),
+            hypot(normal.z, normal.x),
+            hypot(normal.x, normal.y),
+        );
+    stock.proves_clear(
+        &Region::Box(Aabb3 {
+            min: centerline.min - extent,
+            max: centerline.max + extent,
+        }),
+        margin,
+    ) || stock.proves_clear(&Region::Cylinder { start, end, radius }, margin)
 }
 
 struct Chain {

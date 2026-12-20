@@ -97,7 +97,6 @@
   "crates/chipwise-ops-prismatic/src/contour/stock.rs": 2,
   "crates/chipwise-ops-prismatic/src/facing.rs": 1,
   "crates/chipwise-ops-prismatic/src/holes.rs": 1,
-  "crates/chipwise-ops-prismatic/src/holes/helix.rs": 1,
   "crates/chipwise-ops-prismatic/src/holes/helix/thread.rs": 1,
   "crates/chipwise-ops-prismatic/src/holes/stock.rs": 1,
   "crates/chipwise-ops-prismatic/src/slot.rs": 1,
