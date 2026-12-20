@@ -4,7 +4,7 @@
 
 use super::{
     Checks, LinkKind, LinkOptions, LinkOutcome,
-    order::{self, PieceOrder},
+    order::{self, PieceOrder, Schedule},
     recovery, seam,
 };
 use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
@@ -193,14 +193,15 @@ impl Cost {
 /// Two raster covers, a placement proposal, and the ordinary precedence
 /// schedule. Every proposal starts with the same stock and cut history.
 pub(super) fn choose(
-    passes: &[ResolvedPass],
+    schedule: &Schedule<'_>,
     sweeps: &[order::rows::Cover],
-    ordinary: &[PieceOrder],
     positioned: Option<&[PieceOrder]>,
     options: &LinkOptions,
     check: impl Fn() -> Result<(), PlanError>,
     mut link: impl FnMut(&Route<'_>) -> Result<LinkOutcome, PlanError>,
 ) -> Result<LinkOutcome, PlanError> {
+    let ordinary = schedule.steps.as_slice();
+    let passes = schedule.passes;
     let picks = options.runtime.entry_probe.is_none()
         && options
             .schedule
@@ -291,6 +292,16 @@ pub(super) fn choose(
                         cost: &mut Cost,
                         candidate: &mut LinkOutcome|
      -> Result<(), PlanError> {
+        // The row policies may reverse whole eligible linear runs or
+        // reposition already accepted directed rows. Either proposal
+        // still owes every occurrence and has to respect any required order.
+        let allows = |step: PieceOrder| {
+            !step.movable_start
+                && (!step.reversed || retry_rows && order::rows::is_linear(&passes[step.index]))
+        };
+        if !schedule.accepts_rows(steps, allows, &check)? {
+            return Ok(());
+        }
         let trial = Route::new(steps);
         match link(&trial) {
             Ok(plan) => {
@@ -331,7 +342,7 @@ pub(super) fn choose(
         && cost.missing == 0
         && cost.gap > 0.
     {
-        for (gap, steps) in order::positioned_rows(passes, &candidate.1.pieces, options, check)? {
+        for (gap, steps) in order::positioned_rows(passes, &candidate.1.pieces, options, &check)? {
             if gap >= cost.gap {
                 break;
             }

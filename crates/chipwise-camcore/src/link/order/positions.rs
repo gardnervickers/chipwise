@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{PieceOrder, Regions, endpoint};
+use super::{PieceOrder, Regions, Schedule, endpoint};
 use crate::{
     link::{LinkOptions, OrderingMode, PieceLinkReport, seam},
     pipeline::{OpInput, PlanEnv, PlanError, ResolvedPass, Stage},
@@ -18,21 +18,22 @@ struct Choice {
 }
 
 pub(in crate::link) fn positioned(
-    passes: &[ResolvedPass],
-    ordinary: &[PieceOrder],
+    schedule: &Schedule<'_>,
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &LinkOptions,
     regions: &mut Regions,
 ) -> Result<Option<Vec<PieceOrder>>, PlanError> {
-    let schedule = &options.schedule;
-    let (start, end) = (schedule.preferred_start, schedule.preferred_end);
+    let ordinary = &schedule.steps;
+    let passes = schedule.passes;
+    let settings = &options.schedule;
+    let (start, end) = (settings.preferred_start, settings.preferred_end);
     if ordinary.len() < 2
         || (start.is_none() && end.is_none())
-        || schedule.winding_balance.is_some()
+        || settings.winding_balance.is_some()
         || options.runtime.entry_probe.is_some()
         || !matches!(
-            schedule.ordering,
+            settings.ordering,
             OrderingMode::ShortestLink
                 | OrderingMode::ContinuousRows
                 | OrderingMode::ByDepth
@@ -59,7 +60,7 @@ pub(in crate::link) fn positioned(
             let info = pass.info;
             if info.section != boundary.section
                 || info.depth != boundary.depth
-                || (schedule.ordering == OrderingMode::ByRegion
+                || (settings.ordering == OrderingMode::ByRegion
                     && regions.root(first) != regions.root(step.index))
             {
                 break;
@@ -108,7 +109,23 @@ pub(in crate::link) fn positioned(
         }
     }
     result.push(ordinary[b.position]);
-    Ok(Some(result))
+    // Every step carries the original direction and seam choice, copied
+    // from the ordinary schedule. Verify the reordered obligations before
+    // offering it to the linker.
+    let mut offered = vec![(false, false); ordinary.len()];
+    for step in ordinary {
+        offered[step.index] = (step.reversed, step.movable_start);
+    }
+    let allows = |step: PieceOrder| offered[step.index] == (step.reversed, step.movable_start);
+    let check = || env.cancellation.check(&job.op, Stage::Linking);
+    if schedule
+        .obligations
+        .accepts(&result, allows, |_, _| true, check)?
+    {
+        Ok(Some(result))
+    } else {
+        Ok(None)
+    }
 }
 
 // The other endpoint excludes at most one item. Keeping just the best

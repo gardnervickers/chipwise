@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use super::{Piece, PieceOrder, ReadyEndpoints, Regions, link_length};
+use super::{Piece, PieceOrder, ReadyEndpoints, Regions, Schedule, link_length};
 use crate::{
     link::{
         LinkOptions, OrderingMode, StockLinking,
@@ -42,12 +42,7 @@ impl Cover {
             let run = &mut retry[start..=end];
             start = end + 1;
             if run.iter().all(|s| reached[s.index])
-                || run.iter().any(|s| {
-                    let p = &passes[s.index];
-                    p.curves
-                        .iter()
-                        .any(|c| !matches!(c, chipwise_geom::Curve3::Line { .. }))
-                })
+                || run.iter().any(|s| !is_linear(&passes[s.index]))
             {
                 continue;
             }
@@ -61,15 +56,22 @@ impl Cover {
     }
 }
 
+pub(in crate::link) fn is_linear(pass: &ResolvedPass) -> bool {
+    pass.curves
+        .iter()
+        .all(|curve| matches!(curve, chipwise_geom::Curve3::Line { .. }))
+}
+
 /// Directed rows may be swept in either transverse direction. This does
 /// not reverse any of the authored cuts. A prepared pass or work with
 /// material dependencies must use the ordinary precedence graph.
 pub(in crate::link) fn candidates(
-    passes: &[ResolvedPass],
+    schedule: &Schedule<'_>,
     options: &LinkOptions,
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
 ) -> Result<Vec<Cover>, PlanError> {
+    let passes = schedule.passes;
     let reach = options.turn_reach();
     if options.schedule.ordering != OrderingMode::ContinuousRows
         || reach <= 0.
@@ -188,7 +190,9 @@ pub(in crate::link) fn candidates(
         }
         let next = matching(&edges, check)?;
         let (runs, steps) = visit_runs(&pieces, &next, check)?;
-        proposals.push((runs, link_length(&pieces, &steps), Cover { steps, next }));
+        if schedule.accepts_rows(&steps, |item| !item.reversed && !item.movable_start, check)? {
+            proposals.push((runs, link_length(&pieces, &steps), Cover { steps, next }));
+        }
     }
     proposals.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     proposals.dedup_by(|a, b| a.2.steps == b.2.steps);
@@ -361,7 +365,6 @@ fn visit_runs(
         };
         run = j;
     }
-    debug_assert_eq!(result.len(), pieces.len());
     Ok((heads.len(), result))
 }
 

@@ -688,9 +688,9 @@ fn with_positions(
         options.schedule.preferred_start = start;
         options.schedule.preferred_end = end;
         let (ordinary, mut regions) = scheduled(passes, job, env, &options).unwrap();
-        positioned(passes, &ordinary, job, env, &options, &mut regions)
+        positioned(&ordinary, job, env, &options, &mut regions)
             .unwrap()
-            .unwrap_or(ordinary)
+            .unwrap_or(ordinary.steps)
     })
 }
 
@@ -772,7 +772,7 @@ fn positioned_respects_split_precedence_in_both_directions_and_cancels() {
         options.schedule.preferred_start = start;
         let (ordinary, mut regions) = scheduled(&passes, job, env, &options).unwrap();
         env.cancellation.cancel();
-        let error = positioned(&passes, &ordinary, job, env, &options, &mut regions).unwrap_err();
+        let error = positioned(&ordinary, job, env, &options, &mut regions).unwrap_err();
         assert!(matches!(error.kind, PlanErrorKind::Cancelled));
     });
 }
@@ -884,14 +884,96 @@ fn positioned_orders_free_loops_by_the_reachable_seam() {
         options.schedule.preferred_start = Some(10. * Point3::Y);
         let (mut ordinary, mut regions) = scheduled(&passes, job, env, &options).unwrap();
         assert_eq!(
-            positioned(&passes, &ordinary, job, env, &options, &mut regions).unwrap(),
+            positioned(&ordinary, job, env, &options, &mut regions).unwrap(),
             None
         );
-        seam::mark_loops(&passes, &mut ordinary);
-        let proposal = positioned(&passes, &ordinary, job, env, &options, &mut regions)
+        seam::mark_loops(&passes, &mut ordinary.steps);
+        let proposal = positioned(&ordinary, job, env, &options, &mut regions)
             .unwrap()
             .unwrap();
         assert_eq!(pass_ids(&passes, &proposal), [1, 0]);
         assert!(proposal[0].movable_start);
     });
+}
+
+#[test]
+fn row_covers_only_reorder_same_guide_pieces_across_a_marked_gap() {
+    for tilt in [DQuat::IDENTITY, DQuat::from_rotation_y(0.69)] {
+        let axis = Unit3::new(tilt * Vec3::Z).unwrap();
+        let row = |id, y, ax, bx| {
+            piece(
+                id,
+                0.,
+                [
+                    (tilt * Point3::new(ax, y, 0.), axis),
+                    (tilt * Point3::new(bx, y, 0.), axis),
+                ],
+            )
+        };
+        let mut passes = vec![row(4, 0., 0., 6.), row(5, 0.5, 6., 0.), row(4, 1., 0., 6.)];
+        passes[1].info.direction = DirectionHint::Reverse;
+        with_env(&plane(), |job, env| {
+            let mut options = LinkOptions::default();
+            options.stock.linking = crate::link::StockLinking::Incoming;
+            options.schedule.ordering = OrderingMode::ContinuousRows;
+            options.transfers.cutting_step_max_length = 0.7;
+            options.transfers.row_turn_extension = Some(0.4);
+            let placed = |passes: &[ResolvedPass]| {
+                let (schedule, _) = scheduled(passes, job, env, &options).unwrap();
+                let ordinary: Vec<_> = schedule.steps.iter().map(|item| item.index).collect();
+                assert_eq!(ordinary, [0, 1, 2]);
+                rows::candidates(&schedule, &options, job, env)
+                    .unwrap()
+                    .iter()
+                    .map(|cover| cover.steps.iter().map(|step| step.index).collect())
+                    .collect::<Vec<Vec<_>>>()
+            };
+            assert_eq!(placed(&passes), [vec![0, 1, 2]]);
+            passes[0].split_after = Some(SplitReason::SlopeLimit);
+            assert_eq!(placed(&passes), [vec![0, 1, 2]]);
+            passes[2].split_before = Some(SplitReason::OutsideContainment);
+            assert_eq!(placed(&passes), [vec![0, 1, 2], vec![2, 1, 0]]);
+        });
+    }
+}
+
+#[test]
+fn complete_order_rejects_missing_repeated_foreign_and_unoffered_occurrences() {
+    let mut obligations = Obligations::new(3);
+    obligations.edge(0, 2);
+    let head = PieceOrder {
+        index: 0,
+        reversed: false,
+        movable_start: false,
+    };
+    let middle = PieceOrder {
+        index: 1,
+        reversed: true,
+        ..head
+    };
+    let tail = PieceOrder { index: 2, ..head };
+    let accepts = |steps: &[PieceOrder]| {
+        obligations
+            .accepts(
+                steps,
+                |step| step == [head, middle, tail][step.index],
+                |_, _| true,
+                || Ok(()),
+            )
+            .unwrap()
+    };
+    assert!(accepts(&[head, middle, tail]));
+    assert!(accepts(&[middle, head, tail]));
+    assert!(!accepts(&[head, middle]));
+    assert!(!accepts(&[head, middle, head]));
+    assert!(!accepts(&[head, middle, PieceOrder { index: 3, ..tail }]));
+    assert!(!accepts(&[tail, middle, head]));
+    assert!(!accepts(&[
+        head,
+        PieceOrder {
+            reversed: false,
+            ..middle
+        },
+        tail
+    ]));
 }

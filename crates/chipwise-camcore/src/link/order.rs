@@ -45,6 +45,39 @@ pub(super) struct PieceOrder {
     pub(super) movable_start: bool,
 }
 
+pub(super) struct Schedule<'a> {
+    pub(super) passes: &'a [ResolvedPass],
+    pub(super) steps: Vec<PieceOrder>,
+    pub(super) obligations: Obligations,
+}
+
+impl Schedule<'_> {
+    /// ContinuousRows admits only independent, constant-level strokes on
+    /// incoming stock. Within that policy two marked ends establish a gap
+    /// between consecutive pieces of the same guide. Either strip can run
+    /// first, even if the gap has different trim reasons at its endpoints.
+    /// This says nothing about whether any particular turn is clear.
+    pub(super) fn accepts_rows(
+        &self,
+        steps: &[PieceOrder],
+        allows: impl Fn(PieceOrder) -> bool,
+        check: impl Fn() -> Result<(), PlanError>,
+    ) -> Result<bool, PlanError> {
+        self.obligations.accepts(
+            steps,
+            allows,
+            |before, after| {
+                let first = &self.passes[before];
+                let second = &self.passes[after];
+                first.info.id != second.info.id
+                    || first.split_after.is_none()
+                    || second.split_before.is_none()
+            },
+            check,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Piece {
     pass: u32,
@@ -108,16 +141,16 @@ fn order(
     env: &PlanEnv<'_>,
     options: &LinkOptions,
 ) -> Result<Vec<PieceOrder>, PlanError> {
-    scheduled(passes, job, env, options).map(|(steps, _)| steps)
+    scheduled(passes, job, env, options).map(|(schedule, _)| schedule.steps)
 }
 
-pub(super) fn scheduled(
-    passes: &[ResolvedPass],
+pub(super) fn scheduled<'a>(
+    passes: &'a [ResolvedPass],
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &LinkOptions,
-) -> Result<(Vec<PieceOrder>, Regions), PlanError> {
-    let mut graph = Graph::new(passes.len());
+) -> Result<(Schedule<'a>, Regions), PlanError> {
+    let mut graph = Obligations::new(passes.len());
     let mut last_of_pass = BTreeMap::<_, usize>::new();
     let mut pieces: Vec<Piece> = Vec::with_capacity(passes.len());
     for (index, pass) in passes.iter().enumerate() {
@@ -199,6 +232,29 @@ pub(super) fn scheduled(
         }
         Ok(schedule)
     };
+    let finish = |graph: Obligations, steps: Vec<PieceOrder>, regions| {
+        let check = || env.cancellation.check(&job.op, Stage::Linking);
+        if !graph.accepts(
+            &steps,
+            |step| !step.movable_start && (!step.reversed || pieces[step.index].reversible),
+            |_, _| true,
+            check,
+        )? {
+            return Err(input_error(
+                job,
+                pieces.first().map(|piece| piece.ends[0]),
+                "The order must include each resolved piece once with its allowed direction and precedence.",
+            ));
+        }
+        Ok((
+            Schedule {
+                passes,
+                steps,
+                obligations: graph,
+            },
+            regions,
+        ))
+    };
     // A pattern may revisit shallower levels in a separate named section.
     // AsGiven preserves such a section after the preceding cuts.
     let depth_ordered = passes.windows(2).all(|pair| {
@@ -206,14 +262,14 @@ pub(super) fn scheduled(
     });
     let mode = if options.schedule.ordering == OrderingMode::AsPrepared {
         if passes.iter().any(|pass| pass.info.prepared_entry) {
-            return Ok((given(), Regions::new(0)));
+            return finish(graph, given(), Regions::new(0));
         }
         OrderingMode::AsGiven
     } else {
         options.schedule.ordering
     };
     if mode == OrderingMode::AsGiven && depth_ordered {
-        return Ok((balance(given())?, Regions::new(0)));
+        return finish(graph, balance(given())?, Regions::new(0));
     }
     let by_region = matches!(
         mode,
@@ -269,7 +325,7 @@ pub(super) fn scheduled(
         })?;
     }
     if mode == OrderingMode::AsGiven && graph.respects_input() {
-        return Ok((balance(given())?, regions));
+        return finish(graph, balance(given())?, regions);
     }
     graph.deduplicate();
 
@@ -290,10 +346,10 @@ pub(super) fn scheduled(
         let input_priority: Vec<_> = (0..pieces.len()).collect();
         let baseline = graph.schedule(&pieces, &input_priority, false, job, env)?;
         if link_length(&pieces, &baseline) < link_length(&pieces, &result) {
-            return Ok((balance(baseline)?, regions));
+            return finish(graph, balance(baseline)?, regions);
         }
     }
-    Ok((balance(result)?, regions))
+    finish(graph, balance(result)?, regions)
 }
 
 impl WindingBalance {
@@ -386,11 +442,50 @@ pub(super) fn reverse_piece(piece: &ResolvedPass) -> ResolvedPass {
     result
 }
 
-struct Graph {
+/// Each index identifies one occurrence in the resolved input. Pieces with
+/// the same pass ID or coincident geometry still owe distinct visits.
+pub(super) struct Obligations {
     successors: Vec<Vec<usize>>,
 }
 
-impl Graph {
+impl Obligations {
+    /// A proposed route must be complete and use only the permitted
+    /// directed occurrences. Geometry, ranking and trial state stay with
+    /// the caller. Check in O(pieces + edges) time without generating routes.
+    pub(super) fn accepts(
+        &self,
+        steps: &[PieceOrder],
+        allows: impl Fn(PieceOrder) -> bool,
+        requires_order: impl Fn(usize, usize) -> bool,
+        check: impl Fn() -> Result<(), PlanError>,
+    ) -> Result<bool, PlanError> {
+        check()?;
+        let count = self.successors.len();
+        if steps.len() != count {
+            return Ok(false);
+        }
+        let mut positions = vec![count; count];
+        for (position, &step) in steps.iter().enumerate() {
+            check()?;
+            let Some(prior) = positions.get_mut(step.index) else {
+                return Ok(false);
+            };
+            if *prior != count || !allows(step) {
+                return Ok(false);
+            }
+            *prior = position;
+        }
+        for (before, successors) in self.successors.iter().enumerate() {
+            for &after in successors {
+                check()?;
+                if positions[before] >= positions[after] && requires_order(before, after) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn new(size: usize) -> Self {
         Self {
             successors: vec![Vec::new(); size],
@@ -714,7 +809,7 @@ fn link_length(pieces: &[Piece], steps: &[PieceOrder]) -> f64 {
 }
 
 fn improve(
-    graph: &Graph,
+    graph: &Obligations,
     pieces: &[Piece],
     steps: &mut [PieceOrder],
     job: &OpInput<'_>,

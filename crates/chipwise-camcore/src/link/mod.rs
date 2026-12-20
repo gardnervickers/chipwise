@@ -409,10 +409,9 @@ impl<'a> StandardLinker<'a> {
         job_check(passes, job, env, &self.options)?;
         let (mut schedule, mut regions) = order::scheduled(passes, job, env, &self.options)?;
         if self.options.schedule.allow_reseam && !self.options.transfers.prefer_local_link {
-            seam::mark_loops(passes, &mut schedule);
+            seam::mark_loops(passes, &mut schedule.steps);
         }
-        let positioned =
-            order::positioned(passes, &schedule, job, env, &self.options, &mut regions)?;
+        let positioned = order::positioned(&schedule, job, env, &self.options, &mut regions)?;
         drop(regions);
         // Each cutting move is swept once, as emitted, before any piece is
         // linked. Links, retries and the fallback below rely on it. Only an
@@ -424,6 +423,7 @@ impl<'a> StandardLinker<'a> {
         let supplied = audit.supplied.any(avoid);
         let changed = audit.changed.any(avoid);
         let pieces: Vec<_> = schedule
+            .steps
             .iter()
             .filter_map(|item| {
                 let pass = &passes[item.index];
@@ -445,16 +445,16 @@ impl<'a> StandardLinker<'a> {
             .map(|(pass, reversed)| (pass.as_ref(), *reversed))
             .collect();
         audit_cuts(&pieces, job, env, audit)?;
-        let sweeps = order::rows::candidates(passes, &self.options, job, env)?;
+        let sweeps = order::rows::candidates(&schedule, &self.options, job, env)?;
         if let Some(report) = self.draft
             && matches!(cuts, CutClearance::Resolved { .. })
             && self.options.runtime.entry_probe.is_none()
-            && !schedule.is_empty()
+            && !schedule.steps.is_empty()
         {
             env.cancellation.check(&job.op, Stage::Linking)?;
             let ordered: Vec<_> = sweeps
                 .first()
-                .map_or(&schedule, |s| &s.steps)
+                .map_or(&schedule.steps, |s| &s.steps)
                 .iter()
                 .map(|item| {
                     let piece = &passes[item.index];
@@ -469,9 +469,8 @@ impl<'a> StandardLinker<'a> {
             env.cancellation.check(&job.op, Stage::Linking)?;
         }
         let chosen = routes::choose(
-            passes,
-            &sweeps,
             &schedule,
+            &sweeps,
             positioned.as_deref(),
             &self.options,
             || env.cancellation.check(&job.op, Stage::Linking),
