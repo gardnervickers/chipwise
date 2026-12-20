@@ -552,8 +552,9 @@ pub struct TransferOptions {
     /// Prefer checked connections at cut endpoints and nearby air-entry stations.
     /// Uncompensated passes that allow bare endpoints try those before lateral leads.
     pub prefer_local_link: bool,
-    /// Longest stay-down transfer in mm. Default is none: how long a
-    /// stay-down may be is left to [`Self::between`].
+    /// Longest tip travel along a stay-down transfer in mm, including bends
+    /// and short lifts. Stock-clearing minimum lifts and full retracts have
+    /// their own clearance and entry checks. Default is none.
     pub max_stay_down_distance: Option<f64>,
     /// How the way between pieces is chosen when it is not a full retract.
     pub between: Between,

@@ -1303,7 +1303,8 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        if corner && d <= CURVE_EPS && from.axis.angle_to(&to.axis) > ANGULAR_EPS {
+        let chord_fits = transfer::within_stay_down(checks.options, || d);
+        if corner && d <= CURVE_EPS && chord_fits && from.axis.angle_to(&to.axis) > ANGULAR_EPS {
             stats::link_candidate();
             if checks.pivot(from, to)? {
                 let mut connection = Connection::new(LinkKind::Pivot);
@@ -1313,7 +1314,8 @@ impl State {
         }
         let angle = from.axis.angle_to(&to.axis);
         if from.axis != to.axis {
-            if d <= checks.options.transfers.direct_link_max_length
+            if chord_fits
+                && d <= checks.options.transfers.direct_link_max_length
                 && angle <= checks.options.clearance.reposition_axis_change
                 && angle > ANGULAR_EPS
             {
@@ -1339,13 +1341,15 @@ impl State {
                 return Ok(Some(Connection::new(LinkKind::Direct)));
             }
         }
+        // Every translated low connector is at least as long as its chord.
+        // A stock-clearing minimum lift remains available through access().
+        if !chord_fits {
+            return Ok(None);
+        }
         // A facing row can run out past the stock and the next row start
         // on the same side. Try the straight step in air before lifting.
         if checks.options.transfers.exterior_row_links {
             let automatic = checks.options.transfers.between == super::Between::Quickest;
-            if d > checks.options.stay_down_reach() {
-                return Ok(None);
-            }
             if (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
                 && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Link)
             {
@@ -1381,7 +1385,7 @@ impl State {
             .finish_stock
             .is_none_or(|stock| stock.same_pass_limits(previous.pass, pass.info.id));
         // Both straight and curved cutting steps use the same authored
-        // distance limits. A longer connection remains eligible as air travel.
+        // distance limits. A chord may still qualify as shorter air travel.
         let can_cut_step = previous.cut_here
             && same_limits
             && previous.lead.motion.is_none()
@@ -1462,7 +1466,6 @@ impl State {
         }
         if checks.options.transfers.spline_stay_down
             && d > CURVE_EPS
-            && d <= checks.options.stay_down_reach()
             && let Some(start) = previous.tangent
             && let Some(end) = endpoint_tangent(pass, lead.outermost(), true)
         {
@@ -1478,7 +1481,9 @@ impl State {
                     to.tip - end.get() * handle,
                     to.tip,
                 ];
-                if let Ok(curve) = CubicSpline::new(control) {
+                if let Ok(curve) = CubicSpline::new(control)
+                    && transfer::within_stay_down(checks.options, || curve.length_bounds()[1])
+                {
                     stats::link_candidate();
                     if checks.spline_clear(curve, from.axis)? {
                         let mut connection = Connection::new(LinkKind::StayDown);
@@ -1516,10 +1521,9 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        if d > checks.options.stay_down_reach() || d <= CURVE_EPS {
+        if d <= CURVE_EPS {
             return Ok(None);
         }
-        stats::link_candidate();
         let h = checks.options.transfers.min_lift_height;
         let mut connection = Connection::new(LinkKind::StayDown);
         match checks.options.transfers.lift_profile {
@@ -1540,6 +1544,10 @@ impl State {
                         curve,
                         kind: MoveKind::Link,
                     };
+                    if !transfer::within_stay_down(checks.options, || curve.length()) {
+                        return Ok(None);
+                    }
+                    stats::link_candidate();
                     if checks.checked(motion, false, travel)? {
                         connection.add([motion], checks, tag);
                         return Ok(Some(connection));
@@ -1555,6 +1563,12 @@ impl State {
                 let Some(down) = Motion::line(b.tip, to.tip, b.axis, MoveKind::Link) else {
                     return Ok(None);
                 };
+                if !transfer::within_stay_down(checks.options, || {
+                    from.tip.distance(a.tip) + shift.curve.length() + down.curve.length()
+                }) {
+                    return Ok(None);
+                }
+                stats::link_candidate();
                 if checks.checked(shift, false, travel)?
                     && checks.checked(down, false, margin)?
                     && let Some(lift) =
@@ -1810,15 +1824,20 @@ impl State {
         let to = access.start;
         let delta = to.tip - from.tip;
         let rise = delta.dot(from.axis.get());
-        if rise <= CURVE_EPS || delta.length() > checks.options.stay_down_reach() {
+        if rise <= CURVE_EPS {
             return Ok(None);
         }
-        stats::link_candidate();
         // The approach has already certified the entry station and ramp.
         // Lift to its height and verify the actual shift and withdrawal
         // against the current stock before accepting the short route.
         let lifted = raised(from, rise);
         let shift = Motion::line(lifted.tip, to.tip, from.axis, MoveKind::Link);
+        if !transfer::within_stay_down(checks.options, || {
+            from.tip.distance(lifted.tip) + shift.map_or(0.0, |motion| motion.curve.length())
+        }) {
+            return Ok(None);
+        }
+        stats::link_candidate();
         if let Some(shift) = shift
             && !checks.checked(
                 shift,

@@ -483,6 +483,8 @@ fn pocket_levels_and_separate_regions_are_audited_at_both_plane_orientations() {
             let (path, report, _) = make_path(&job, &env, &incoming, {
                 let mut policy = options();
                 policy.schedule.ordering = ordering;
+                // Adjacent rows take a 0.22 mm shift with a 0.30 mm lift and drop.
+                policy.transfers.max_stay_down_distance = Some(0.9);
                 policy
             });
             assert!(
@@ -577,21 +579,30 @@ fn direct_link_retraces_stock_cleared_by_this_operation() {
     job.policy = &chipwise_camcore::axis::SolverAxes;
     assert!(incoming.occupied(start.midpoint(end)).unwrap().inside);
 
-    let (path, report, _) = make_path(&job, &env, &incoming, {
-        let mut policy = options();
-        policy.transfers.direct_link_max_length = 3.0;
-        policy.entry.styles = vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }];
-        policy
-    });
-    assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
-    assert!(path.spans.iter().any(|span| matches!(
-        span,
-        Span::ConstantAxis { moves, .. }
-            if moves.iter().any(|m| m.kind == MoveKind::Link
-                && m.curve.start().distance(end) < 1e-12
-                && m.curve.end().distance(start) < 1e-12)
-    )));
-    assert!(audit(&path, &scene, &assembly, &incoming).unwrap() > 0.0);
+    for (cap, expected) in [
+        (start.distance(end), LinkKind::Direct),
+        (0.70, LinkKind::MinimumLift),
+    ] {
+        let (path, report, _) = make_path(&job, &env, &incoming, {
+            let mut policy = options();
+            policy.transfers.direct_link_max_length = 3.0;
+            policy.transfers.max_stay_down_distance = Some(cap);
+            policy.entry.styles = vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }];
+            policy
+        });
+        assert_eq!(report.pieces[1].incoming, expected);
+        let retraces = path.spans.iter().any(|span| {
+            matches!(
+                span,
+                Span::ConstantAxis { moves, .. }
+                    if moves.iter().any(|m| m.kind == MoveKind::Link
+                        && m.curve.start().distance(end) < 1e-12
+                        && m.curve.end().distance(start) < 1e-12)
+            )
+        });
+        assert_eq!(retraces, expected == LinkKind::Direct);
+        assert!(audit(&path, &scene, &assembly, &incoming).unwrap() > 0.0);
+    }
 }
 
 #[test]

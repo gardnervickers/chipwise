@@ -330,7 +330,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Stay down within",
             "lowTransfer",
-            "Set the longest transfer that may stay low between cuts. A short gap can still require a lift if material or a fixture blocks the link.",
+            "Limit how far the tool travels while staying low between cuts, including bends and short lifts. The tool can lift clear for longer transfers or to avoid material and fixtures.",
         ),
     ),
     (

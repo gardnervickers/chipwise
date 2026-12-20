@@ -1,9 +1,18 @@
-//! Eligibility for fixed-axis cutting steps before any stock or scene query.
+//! Transfer distance eligibility before any stock or scene query.
 
 use super::{Motion, MoveKind};
 use crate::link::LinkOptions;
 use chipwise_contact::ToolPose;
 use chipwise_geom::Curve3;
+
+/// An authored reach is inclusive and measures tip travel along the offered
+/// connector. For a spline the caller supplies an upper length bound.
+pub(super) fn within_stay_down(options: &LinkOptions, length_mm: impl FnOnce() -> f64) -> bool {
+    options
+        .transfers
+        .max_stay_down_distance
+        .is_none_or(|cap| length_mm() <= cap)
+}
 
 pub(super) struct TangentExtension {
     pub(super) index: usize,
@@ -73,7 +82,7 @@ pub(super) fn cutting_step(
         && step_mm > 0.0
         && step_mm <= options.cutting_step_reach()
         && tangent_extension
-            .is_none_or(|extension| step_mm + extension.length_mm <= options.stay_down_reach())
+            .is_none_or(|extension| within_stay_down(options, || step_mm + extension.length_mm))
 }
 
 #[cfg(test)]

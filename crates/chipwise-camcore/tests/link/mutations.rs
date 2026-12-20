@@ -1018,7 +1018,10 @@ fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit()
     let coupon = web(0.0, 0.13);
     let stock = coupon.stock();
     let scene = coupon.scene();
-    let options = web_options();
+    let mut options = web_options();
+    // Crossing at the tested margin feeds 2 mm across after lifting 0.45 mm,
+    // then drops 0.45 mm. Keep that route available to the unmutated test.
+    options.transfers.max_stay_down_distance = Some(3.0);
     let (baseline, report) = coupon.plan(&stock, options.clone(), None);
     assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
     audit::audit_with_margin(
@@ -1095,7 +1098,8 @@ fn batch_window() -> (Coupon, LinkOptions) {
         },
         transfers: crate::link::TransferOptions {
             min_lift_height: 0.35,
-            max_stay_down_distance: Some(0.85),
+            // Piece 17's own-cut return travels 0.35 mm up, 0.75 mm across and 0.35 mm down.
+            max_stay_down_distance: Some(1.46),
             direct_link_max_length: 0.01,
             ..Default::default()
         },

@@ -1,8 +1,107 @@
 use super::*;
 use chipwise_camcore::{
-    link::{LinkKind, OrderingMode},
+    link::{Between, LiftProfile, LinkKind, OrderingMode},
     pattern::DirectionHint,
 };
+
+#[test]
+fn stay_down_caps_fixed_and_changing_axis_tip_travel() {
+    let mill = tool(CutterShape::Ball { diameter: 0.8 });
+    for (axis, lifted) in [
+        (Unit3::Z, LinkKind::MinimumLift),
+        (
+            Unit3::new(Vec3::Z + 0.1 * Vec3::Y).unwrap(),
+            LinkKind::FullRetract,
+        ),
+    ] {
+        for (gap, cap, retract, expected) in [
+            (0.0, 0.0, false, LinkKind::Direct),
+            (1.0, 1.0, false, LinkKind::Direct),
+            (1.0, 1.0f64.next_down(), false, lifted),
+            (1.0, 1.0, true, LinkKind::FullRetract),
+        ] {
+            let start = END + gap * Vec3::Y;
+            let rows = Rows(vec![
+                Row::new([START, END], Unit3::Z),
+                Row::new([start, start + Vec3::X], axis),
+            ]);
+            let mut policy = LinkOptions::default();
+            policy.transfers.between = Between::StayLow;
+            policy.transfers.max_stay_down_distance = Some(cap);
+            policy.transfers.full_retract_between_pieces = retract;
+            let (_, report) =
+                linked_pattern(&mill, None, &[], DQuat::IDENTITY, policy, None, &rows).unwrap();
+            assert_eq!(
+                report.pieces[1].incoming, expected,
+                "{axis:?} {cap} {retract}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_spline_can_exceed_the_cap_when_its_chord_fits() {
+    let mill = tool(CutterShape::Ball { diameter: 0.8 });
+    let start = END + Vec3::X + Vec3::Y;
+    let rows = Rows(vec![
+        Row::new([START, END], Unit3::Z),
+        Row::new([start, start + Vec3::Y], Unit3::Z),
+    ]);
+    let chord = END.distance(start);
+    let tight = chord + 0.005;
+    let roomy = 1.8;
+    for (cap, expected) in [(roomy, LinkKind::StayDown), (tight, LinkKind::Direct)] {
+        let mut policy = LinkOptions::default();
+        policy.transfers.between = Between::StayLow;
+        policy.transfers.max_stay_down_distance = Some(cap);
+        policy.transfers.spline_stay_down = true;
+        let (path, report) =
+            linked_pattern(&mill, None, &[], DQuat::IDENTITY, policy, None, &rows).unwrap();
+        assert_eq!(report.pieces[1].incoming, expected, "cap {cap}");
+        if cap == roomy {
+            let curve = path
+                .spans
+                .iter()
+                .find_map(|span| match span {
+                    Span::Spline { curve, .. } => Some(curve),
+                    _ => None,
+                })
+                .expect("room for a tangent spline");
+            // The two chords give an independent lower bound on true travel.
+            let mid = curve.point(0.5);
+            assert!(chord < tight && END.distance(mid) + mid.distance(start) > tight);
+        }
+    }
+}
+
+#[test]
+fn small_lift_profiles_count_their_detour_without_capping_minimum_lift() {
+    let mill = tool(CutterShape::Ball { diameter: 0.8 });
+    let start = END + Vec3::Y;
+    let rows = Rows(vec![
+        Row::new([START, END], Unit3::Z),
+        Row::new([start, start + Vec3::X], Unit3::Z),
+    ]);
+    for (profile, length) in [
+        (LiftProfile::LiftLineDrop, 2.0),
+        (LiftProfile::Arc, std::f64::consts::FRAC_PI_2),
+    ] {
+        for (cap, expected) in [
+            (length, LinkKind::StayDown),
+            (length - 0.001, LinkKind::MinimumLift),
+        ] {
+            let mut policy = LinkOptions::default();
+            policy.transfers.between = Between::StayLow;
+            policy.transfers.max_stay_down_distance = Some(cap);
+            policy.transfers.min_lift_height = 0.5;
+            policy.transfers.lift_profile = profile;
+            policy.transfers.direct_link_max_length = 0.0;
+            let (_, report) =
+                linked_pattern(&mill, None, &[], DQuat::IDENTITY, policy, None, &rows).unwrap();
+            assert_eq!(report.pieces[1].incoming, expected, "{profile:?} cap {cap}");
+        }
+    }
+}
 
 struct Raster(DQuat, Vec<[f64; 3]>);
 
@@ -210,16 +309,17 @@ fn interrupted_rows_form_two_complete_sweeps_across_a_gap() {
                     p.split_before = Some(SplitReason::OffTarget);
                 }
             }
-            // With air shortcuts enabled, the original order crosses the
-            // gaps without a new entry and beats either two-sweep cover.
-            for (order, direct) in [
-                (OrderingMode::ContinuousRows, 0.8),
-                (OrderingMode::AsGiven, 0.8),
-                (OrderingMode::ContinuousRows, 2.),
+            // The original order can cross the gaps without a new entry
+            // when both limits allow the 2 mm shortcut.
+            for (order, direct, stay_down, shortcuts) in [
+                (OrderingMode::ContinuousRows, 0.8, 0.8, 0),
+                (OrderingMode::AsGiven, 0.8, 0.8, 0),
+                (OrderingMode::ContinuousRows, 2.0, 0.8, 0),
+                (OrderingMode::ContinuousRows, 2.0, 2.0, 4),
             ] {
                 let log = LeadLog::default();
                 let mut policy = options(0.6, 0.4);
-                policy.transfers.max_stay_down_distance = Some(0.8);
+                policy.transfers.max_stay_down_distance = Some(stay_down);
                 policy.transfers.direct_link_max_length = direct;
                 policy.schedule.ordering = order;
                 policy.runtime.lead_log = Some(log.clone());
@@ -257,17 +357,17 @@ fn interrupted_rows_form_two_complete_sweeps_across_a_gap() {
                     .iter()
                     .filter(|p| p.incoming == LinkKind::StayDown)
                     .count();
-                if order == OrderingMode::AsGiven || direct == 2. {
+                assert_eq!(
+                    report
+                        .pieces
+                        .iter()
+                        .filter(|p| p.incoming == LinkKind::Direct)
+                        .count(),
+                    shortcuts
+                );
+                if order == OrderingMode::AsGiven || shortcuts > 0 {
                     assert_eq!(sequence, (0..8).collect::<Vec<_>>());
                     assert_eq!(kept_down, 3);
-                    assert_eq!(
-                        report
-                            .pieces
-                            .iter()
-                            .filter(|p| p.incoming == LinkKind::Direct)
-                            .count(),
-                        if direct == 2. { 4 } else { 0 }
-                    );
                 } else {
                     let mut sorted = sequence.clone();
                     sorted.sort();
