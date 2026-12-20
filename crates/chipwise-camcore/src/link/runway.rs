@@ -246,18 +246,25 @@ pub(super) fn rising_exits(
             };
             let rise = lift.min(distance * slope);
             if let Some(route) = runway_prefix(&tail, distance)
+                && let Some(last) = route.last()
                 && let Some(down) = ramp_on_runway(&route, rise, 1, from.axis)
             {
-                return Some(
-                    down.into_iter()
-                        .rev()
-                        .map(|motion| Motion {
-                            curve: motion.curve.reversed(),
-                            kind: MoveKind::Lead,
-                            ..motion
-                        })
-                        .collect(),
-                );
+                let lifted = ToolPose {
+                    tip: last.end() + from.axis.get() * rise,
+                    ..from
+                };
+                let up: Vec<_> = down
+                    .into_iter()
+                    .rev()
+                    .map(|motion| Motion {
+                        curve: motion.curve.reversed(),
+                        kind: MoveKind::Lead,
+                        ..motion
+                    })
+                    .collect();
+                if super::attachment::connects(from, lifted, up.iter().copied()) {
+                    return Some(up);
+                }
             }
         }
         None
@@ -288,5 +295,47 @@ pub(super) fn within_limits(
         Ok(()) => Ok(true),
         Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chipwise_geom::Point3;
+    use chipwise_toolpath::Feed;
+
+    #[test]
+    fn rising_exit_stops_before_a_disconnected_earlier_run() {
+        let tip = Point3::new(2.0, 5.0, 8.0);
+        let axis = Unit3::Y;
+        let from = ToolPose { tip, axis };
+        let prior = tip - Point3::X;
+        let cut = |a, b| Move {
+            curve: Curve3::line(a, b).unwrap(),
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(100.0),
+            tag: Default::default(),
+        };
+        let earlier = cut(prior - 2.0 * Point3::X, prior - 0.1 * Point3::X);
+        let latest = cut(prior, tip);
+        let angle = 0.1;
+        let exits = rising_exits(&[earlier, latest], from, 0.75, 0.5, angle).collect::<Vec<_>>();
+        assert_eq!(exits.len(), 1);
+        let [motion] = exits[0].as_slice() else {
+            panic!("a shorter exit should use only the latest cut");
+        };
+        assert_eq!(motion.start(), from);
+        assert!(
+            motion
+                .end()
+                .tip
+                .distance(tip - 0.75 * Point3::X + (0.75 * chipwise_trig::tan(angle)) * Point3::Y)
+                <= CURVE_EPS
+        );
+
+        let joined = cut(prior - 2.0 * Point3::X, prior);
+        let exits =
+            rising_exits(&[joined, cut(prior, tip)], from, 0.75, 0.5, angle).collect::<Vec<_>>();
+        assert!(exits.last().unwrap().len() > 1);
     }
 }

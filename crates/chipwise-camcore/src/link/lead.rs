@@ -455,6 +455,14 @@ impl LeadEnd {
                 selection: terminal,
             });
         }
+        candidates.retain(|lead| {
+            let (from, to) = if incoming {
+                (lead.outer, pose)
+            } else {
+                (pose, lead.outer)
+            };
+            super::attachment::connects(from, to, lead.motions(incoming))
+        });
         candidates
     }
 }

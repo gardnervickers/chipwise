@@ -11,6 +11,7 @@ use crate::pipeline::{CutAudit, PlanError, ResolvedPass, audit_cuts, resolved_cu
 
 use super::{
     check::{ANGULAR_EPS, CURVE_EPS, Checks},
+    conformance::{self, Verdict},
     entry::split,
     order::{PieceOrder, endpoint},
 };
@@ -278,6 +279,10 @@ fn smooth_join(before: Curve3, after: Curve3) -> bool {
 /// intent, but no contact witness at an unsampled interior point.
 fn rotate(pass: &ResolvedPass, i: usize, distance: f64) -> Option<ResolvedPass> {
     let mut rotated = pass.clone();
+    if i != 0 || distance != 0.0 {
+        // A new visit to the same point is a different start station.
+        rotated.info.entry_runway = None;
+    }
     if !rotated.curves.is_empty() {
         rotated.curves.rotate_left(i);
     }
@@ -300,6 +305,9 @@ fn rotate(pass: &ResolvedPass, i: usize, distance: f64) -> Option<ResolvedPass> 
 
     let curve = resolved_curve(pass, i, &pass.samples[i..i + 2]);
     let (head, tail) = split(curve, distance)?;
+    if conformance::subdivision(curve, &[head, tail]) != Verdict::Conforms {
+        return None;
+    }
     let mut seam = pass.samples[i + 1].clone();
     seam.tip = head.end();
     seam.contact = None;
@@ -345,4 +353,57 @@ pub(super) fn audit(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass) -> Result<
         finish.pass(&last)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        link::order::reverse_piece,
+        pattern::{EntryRunway, PassInfo},
+    };
+    use chipwise_geom::Unit3;
+    use chipwise_toolpath::{Feed, PoseSample};
+
+    #[test]
+    fn only_the_original_directed_start_keeps_its_runway() {
+        let seam = Point3::new(3.0, -2.0, 9.0);
+        let mut info = PassInfo::cut(7, 0.0);
+        info.entry_runway = Some(EntryRunway {
+            join: seam,
+            inside: seam + Point3::Z,
+        });
+        let pass = ResolvedPass {
+            info,
+            // Visit the original tip twice before completing the path.
+            samples: [seam, seam + Point3::Y, seam, seam + Point3::Z, seam]
+                .map(|tip| PoseSample {
+                    tip,
+                    axis: Unit3::X,
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(100.0),
+                    tag: Default::default(),
+                    contact: None,
+                })
+                .into(),
+            curves: Vec::new(),
+            guide_parameters: None,
+            axis_decisions: Vec::new(),
+            off_contact: Vec::new(),
+            split_before: None,
+            split_after: None,
+        };
+        let same = rotate(&pass, 0, 0.0).unwrap();
+        let moved = rotate(&pass, 2, 0.0).unwrap();
+        assert_eq!(same.info.entry_runway, info.entry_runway);
+        assert_eq!(moved.samples[0].tip, seam);
+        assert_eq!(moved.info.entry_runway, None);
+
+        let reversed = reverse_piece(&pass);
+        assert_eq!(reversed.samples[0].tip, seam);
+        assert_eq!(reversed.info.entry_runway, None);
+        let restored_geometry = reverse_piece(&reversed);
+        assert_eq!(restored_geometry.samples, pass.samples);
+        assert_eq!(restored_geometry.info.entry_runway, None);
+    }
 }

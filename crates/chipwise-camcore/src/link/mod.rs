@@ -1,9 +1,11 @@
 //! Shared part-frame linking, entry and ordering for CAM strategies.
 
+mod attachment;
 mod check;
 pub(crate) use check::SplinePoseCurve;
 mod clearance;
 mod cleared_plane;
+mod conformance;
 mod cycles;
 mod entry;
 mod finish_stock;

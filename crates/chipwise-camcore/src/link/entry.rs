@@ -744,7 +744,9 @@ pub(super) fn candidates(
         return Ok(choices);
     }
     let mut add = |path: Vec<Motion>| {
-        if let Some(first) = path.first() {
+        if let Some(first) = path.first()
+            && super::attachment::connects(first.start(), target, path.iter().copied())
+        {
             choices.push(Access {
                 start: first.start(),
                 moves: path,
