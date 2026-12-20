@@ -6,6 +6,7 @@
 //! retract. A pass no arrival reaches is skipped and reported.
 
 use chipwise_cam::engine::spec::heights::Retraction;
+use chipwise_camcore::pipeline::MoveFeeds;
 use chipwise_geom::{Aabb2, Point2, Point3, Region2};
 use chipwise_stockview::{PlaneFrame, Region, StockView};
 
@@ -16,11 +17,8 @@ use crate::{
 
 /// Nominal hop height above a level, before accounting for the stock grid.
 const HOP_MARGIN: f64 = 0.5;
-/// A floor route no longer than this many tool radii is a hop: it is
-/// tried first whatever a retract would take.
-const HOP_RADII: f64 = 4.0;
 /// The last of a drop onto the floor, mm, fed at the entry feed. The rest
-/// of the drop runs at the travel feed.
+/// of the drop runs at the cutting feed.
 const LAND_MM: f64 = HOP_MARGIN;
 /// Two chart points closer than this are the same point.
 const SAME_POINT_MM: f64 = 1e-6;
@@ -29,30 +27,10 @@ const SAME_POINT_MM: f64 = 1e-6;
 pub(super) struct Rates<'a> {
     pub(super) timing: &'a chipwise_camcore::link::TransferTiming,
     pub(super) frame: chipwise_cam::engine::OperationFrame,
-    pub(super) feeds: super::prepared::Feeds,
+    pub(super) feeds: MoveFeeds,
 }
 
 impl Rates<'_> {
-    /// Score the anchored path as one run, preserving bends and acceleration.
-    pub(super) fn level_seconds(
-        self,
-        depth: f64,
-        points: &[Point],
-        link: std::ops::Range<usize>,
-    ) -> f64 {
-        self.seconds(
-            None,
-            points.iter().enumerate().map(|(i, &p)| {
-                let kind = if i > 0 && link.contains(&(i - 1)) {
-                    MoveKind::Link
-                } else {
-                    MoveKind::Cut
-                };
-                at(p, depth, kind)
-            }),
-        )
-    }
-
     /// Price the transformed legs in the selected path mode with the
     /// rotaries held.
     pub(super) fn path_seconds(self, from: Option<PathPoint>, path: &[PathPoint]) -> f64 {
@@ -69,14 +47,14 @@ impl Rates<'_> {
             if let Some(a) = previous.replace(b)
                 && let Some((start, end)) = super::prepared::segment(&self.frame, a, b)
             {
-                let (_, feed, _) = self.feeds.motion(a, b);
+                let (_, feed, _) = super::prepared::motion(self.feeds, b.kind);
                 legs.push((start.to_array(), end.to_array(), feed));
             }
         }
         if legs.is_empty() {
             return 0.;
         }
-        self.timing.seconds(&legs, self.feeds.travel)
+        self.timing.seconds(&legs, self.feeds.cut)
     }
 }
 
@@ -118,6 +96,47 @@ pub(super) struct Heights<'a> {
 impl Heights<'_> {
     fn full_retraction(self) -> bool {
         self.retraction == Some(Retraction::Full)
+    }
+
+    fn permits_low(self, distance: f64) -> bool {
+        !self.full_retraction() && self.stay_down_limit.is_none_or(|limit| distance <= limit)
+    }
+
+    /// Price the anchored transition in the operation frame. A prohibited
+    /// floor route is replaced by a lift between its actual release and
+    /// approach points. Changing an unused feed must not move either point.
+    /// The stock judge checks the actual alternatives later in planning.
+    pub(super) fn level_seconds(
+        self,
+        level: &Level,
+        points: &[Point],
+        link: std::ops::Range<usize>,
+    ) -> f64 {
+        let depth = level.depth;
+        if !link.is_empty()
+            && !self.permits_low(route_length(points[link.start..=link.end].iter().copied()))
+        {
+            let start = at(points[link.start], depth, MoveKind::Cut);
+            let options = choose(Some(start), points[link.end], depth, level, self, None);
+            let lift = options.candidate(options.order(self.rates)[0]);
+            let cut = |&p| at(p, depth, MoveKind::Cut);
+            let mut path = Vec::with_capacity(points.len() - link.len() + lift.len());
+            path.extend(points[..=link.start].iter().map(cut));
+            path.extend_from_slice(lift);
+            path.extend(points[link.end + 1..].iter().map(cut));
+            return self.rates.path_seconds(None, &path);
+        }
+        self.rates.seconds(
+            None,
+            points.iter().enumerate().map(|(i, &p)| {
+                let kind = if i > 0 && link.contains(&(i - 1)) {
+                    MoveKind::StayDown
+                } else {
+                    MoveKind::Cut
+                };
+                at(p, depth, kind)
+            }),
+        )
     }
 
     fn transfer(self, z: f64) -> f64 {
@@ -223,17 +242,17 @@ fn lift(
     let across = if travel >= heights.rapid_floor {
         MoveKind::Rapid
     } else {
-        MoveKind::Link
+        MoveKind::Crossing
     };
     push(at(to, travel, across), &mut path);
     let approach = approach.clamp(depth, travel);
     push(at(to, approach, MoveKind::Rapid), &mut path);
-    // Through what this level has cut at the travel feed, and onto the
+    // Through what this level has cut at the cutting feed, and onto the
     // floor at the entry feed. The judge refuses either if it meets stock.
     if approach > depth + LAND_MM {
         push(at(to, depth + LAND_MM, MoveKind::Descent), &mut path);
     }
-    push(at(to, depth, MoveKind::Link), &mut path);
+    push(at(to, depth, MoveKind::Landing), &mut path);
     path
 }
 
@@ -257,6 +276,20 @@ fn arrivals(
 
 fn same_xy(a: Point, b: Point) -> bool {
     (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) <= SAME_POINT_MM
+}
+
+/// Horizontal length along each chord, in the cutting plane.
+fn route_length(mut points: impl Iterator<Item = Point>) -> f64 {
+    let Some(mut a) = points.next() else {
+        return 0.;
+    };
+    points
+        .map(|b| {
+            let length = chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]);
+            a = b;
+            length
+        })
+        .sum()
 }
 
 /// The ways to bring the tool from `from` to `to` at `depth`.
@@ -301,16 +334,10 @@ fn choose(
     let retracts = lifts.len();
     // A hop travels straight across. A floor return can wrap around
     // material, so price its actual polyline against the same limit below.
-    let within = |distance: f64| {
-        heights
-            .stay_down_limit
-            .is_none_or(|limit| distance <= limit)
-    };
     let short_crossing =
-        from.is_none_or(|p| within(chipwise_trig::hypot(p.x - to[0], p.y - to[1])));
+        from.is_some_and(|p| heights.permits_low(chipwise_trig::hypot(p.x - to[0], p.y - to[1])));
     if let Some(previous) = from
         && short_crossing
-        && !heights.full_retraction()
     {
         // The local hop may run into a higher terrace. Try the nearest
         // shelf above both endpoints and the top of the scheduled stock
@@ -350,28 +377,15 @@ fn choose(
         .map(|(route, _)| {
             let mut path: Vec<_> = route
                 .iter()
-                .map(|&point| at(point, depth, MoveKind::Link))
+                .map(|&point| at(point, depth, MoveKind::StayDown))
                 .collect();
             if let Some(last) = path.last_mut() {
-                *last = at(to, depth, MoveKind::Link);
+                *last = at(to, depth, MoveKind::StayDown);
             }
             path
         });
-    let length = |route: &[PathPoint]| {
-        from.into_iter()
-            .chain(route.iter().copied())
-            .zip(route.iter().copied())
-            .map(|(a, b)| chipwise_trig::hypot(b.x - a.x, b.y - a.y))
-            .sum::<f64>()
-    };
-    let floor = floor.and_then(|route| {
-        let length = length(&route);
-        if !within(length) {
-            return None;
-        }
-        // A route no longer than a hop is tried first whatever the rates.
-        let hop = length <= HOP_RADII * level.tool_radius;
-        Some((route, hop))
+    let floor = floor.filter(|route| {
+        heights.permits_low(route_length(from.iter().chain(route).map(|p| p.xy())))
     });
     let choice = Choice {
         from,
@@ -389,7 +403,7 @@ fn choose(
             stay_down.is_some(),
             choice.floor.is_some(),
             from.map(|from| from.z_chart_depth == depth),
-            choice.floor.as_ref().map(|(route, ..)| seconds(route)),
+            choice.floor.as_deref().map(seconds),
             choice.retract_seconds(heights.rates),
         );
     }
@@ -402,9 +416,8 @@ struct Choice {
     /// Lifts over the stock, the first `retracts` of them full retracts.
     lifts: Vec<Vec<PathPoint>>,
     retracts: usize,
-    /// The route along the floor and whether it is short
-    /// enough to go first whatever it takes.
-    floor: Option<(Vec<PathPoint>, bool)>,
+    /// The requested floor route, when the policy permits it.
+    floor: Option<Vec<PathPoint>>,
     /// Stay low: the floor route, then hops, go first whatever they take.
     stay_low: bool,
     /// Lifts whose turn onto or off the crossing might dip into stock.
@@ -448,7 +461,7 @@ impl Choice {
     fn candidate(&self, index: usize) -> &[PathPoint] {
         match self.lifts.get(index) {
             Some(lift) => lift,
-            None => &self.floor.as_ref().expect("the floor route").0,
+            None => self.floor.as_deref().expect("the floor route"),
         }
     }
 
@@ -460,8 +473,8 @@ impl Choice {
     }
 
     /// Rank all alternatives together. A refused fast way must not push
-    /// the next best floor route behind every lift. A short floor hop
-    /// always goes first. Stay low prefers the floor, then the lowest
+    /// the next best floor route behind every lift.
+    /// Stay low prefers the floor, then the lowest
     /// proven crossing. Break time ties in favour of less vertical travel.
     fn order(&self, rates: Rates<'_>) -> Vec<usize> {
         let floor = self.lifts.len();
@@ -474,8 +487,7 @@ impl Choice {
                     .iter()
                     .map(|pt| pt.z_chart_depth)
                     .fold(f64::NEG_INFINITY, f64::max);
-                let preferred = index == floor
-                    && (self.stay_low || self.floor.as_ref().is_some_and(|(_, short)| *short));
+                let preferred = index == floor && self.stay_low;
                 let seconds = if preferred {
                     0.
                 } else {
@@ -996,11 +1008,14 @@ mod tests {
                     frame: plane(0.),
                     axis: Unit3::Z,
                 },
-                feeds: super::super::prepared::Feeds {
+                feeds: MoveFeeds {
                     cut: 1000.,
-                    entry: 300.,
+                    lead: 1000.,
+                    plunge: 300.,
                     ramp: 500.,
-                    travel: 3000.,
+                    link: 3000.,
+                    retract: 1000.,
+                    rapid: None,
                 },
             },
         }
@@ -1083,7 +1098,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(checked, [MoveKind::Link, MoveKind::Retract]);
+        assert_eq!(checked, [MoveKind::StayDown, MoveKind::Retract]);
         assert_eq!(result.passes, 2);
         assert!(result.missed.is_empty());
     }
@@ -1100,8 +1115,9 @@ mod tests {
             ..heights().rates
         };
         let path = [[1., 0.], [1., 8.], [13., 8.]];
-        let seconds = |link| rates.level_seconds(-5., &path, link);
-        for (link, feed) in [(0..0, rates.feeds.cut), (0..2, rates.feeds.travel)] {
+        let h = Heights { rates, ..heights() };
+        let seconds = |link| h.level_seconds(&level(), &path, link);
+        for (link, feed) in [(0..0, rates.feeds.cut), (0..2, rates.feeds.link)] {
             let rate = chipwise_toolpath::Feed::PerMinute(feed);
             let legs = [
                 ([-5., 1., 0.], [-5., 1., 8.], rate),
@@ -1109,7 +1125,7 @@ mod tests {
             ];
             assert_eq!(
                 seconds(link.clone()),
-                rates.timing.seconds(&legs, rates.feeds.travel)
+                rates.timing.seconds(&legs, rates.feeds.link)
             );
             assert!(seconds(link) > 60. * 20. / feed);
         }
@@ -1123,12 +1139,12 @@ mod tests {
             (
                 [-5., 1., 8.],
                 [-5., 13., 8.],
-                chipwise_toolpath::Feed::PerMinute(rates.feeds.travel),
+                chipwise_toolpath::Feed::PerMinute(rates.feeds.link),
             ),
         ];
         assert_eq!(
             seconds(1..2),
-            rates.timing.seconds(&mixed, rates.feeds.travel)
+            rates.timing.seconds(&mixed, rates.feeds.link)
         );
     }
 
@@ -1356,9 +1372,9 @@ mod tests {
         assert_eq!(
             &offers[..3],
             &[
-                (0.75, MoveKind::Link),
-                (2., MoveKind::Link),
-                (9.75, MoveKind::Link)
+                (0.75, MoveKind::Crossing),
+                (2., MoveKind::Crossing),
+                (9.75, MoveKind::Crossing)
             ]
         );
         assert!(offers[3..].iter().all(|&(z, _)| z >= 16.));
@@ -1373,8 +1389,8 @@ mod tests {
             ..low
         };
         let offers = crossings(raised);
-        assert!(offers.contains(&(11., MoveKind::Link)));
-        assert!(offers.contains(&(18., MoveKind::Link)));
+        assert!(offers.contains(&(11., MoveKind::Crossing)));
+        assert!(offers.contains(&(18., MoveKind::Crossing)));
         assert!(offers.contains(&(20., MoveKind::Rapid)));
         assert!(offers.iter().all(|&(z, kind)| {
             z >= 11. && (kind == MoveKind::Rapid) == (z >= raised.rapid_floor)
@@ -1390,7 +1406,7 @@ mod tests {
     #[test]
     fn each_bend_in_a_floor_transfer_counts_and_an_unavailable_start_costs_no_leg() {
         let rates = heights().rates;
-        let line = |x, y| at([x, y], -3., MoveKind::Link);
+        let line = |x, y| at([x, y], -3., MoveKind::StayDown);
         let start = line(0., 0.);
         let turn = line(10., 0.);
         let end = line(10., 10.);
@@ -1430,8 +1446,44 @@ mod tests {
         }
     }
 
-    /// #283: a hop stays down. A floor route longer than a hop goes first
-    /// only when it is no slower than the quickest retract: one between
+    #[test]
+    fn an_ineligible_return_feed_cannot_change_the_bridge_score() {
+        // Price two cutting anchors around a 10 mm detour whose ends
+        // are only 4 mm apart. The cap applies only to the return.
+        let path = [[-1., 0.], [0., 0.], [3., 0.], [3., 4.], [0., 4.], [-1., 4.]];
+        let seconds = |policy, limit, speed| {
+            let mut h = heights();
+            h.retraction = policy;
+            h.stay_down_limit = limit;
+            h.rates.feeds.link = speed;
+            h.level_seconds(&level(), &path, 1..4)
+        };
+        for (policy, limit) in [(None, Some(9.99)), (Some(Retraction::Full), None)] {
+            assert_eq!(seconds(policy, limit, 60.), seconds(policy, limit, 2400.));
+        }
+        assert!(seconds(None, Some(10.), 60.) > seconds(None, Some(10.), 2400.));
+    }
+
+    #[test]
+    fn even_a_short_return_obeys_the_requested_rate_and_policy() {
+        let mut h = heights();
+        h.rates.feeds.link = 10.;
+        let end = [6., 0.];
+        let from = Some(at([0., 0.], -5., MoveKind::Cut));
+        let lifted = |policy| {
+            let h = Heights {
+                retraction: policy,
+                ..h
+            };
+            let paths = arrivals(from, end, -5., &level(), h, Some(&[end]));
+            paths[0].iter().any(|point| point.z_chart_depth > -5.)
+        };
+        assert!(lifted(None));
+        assert!(!lifted(Some(Retraction::Minimum)));
+        assert!(lifted(Some(Retraction::Full)));
+    }
+
+    /// #283: a short direct hop wins at normal rates. A detour between
     /// one and two times a retract's seconds, which the old bias of 2 kept
     /// down, now retracts.
     #[test]
@@ -1448,7 +1500,7 @@ mod tests {
         let ratio = |out: f64| {
             let route = route(out);
             let choice = choose(from, [0.0, 0.5], -5.0, &level(), heights(), Some(&route));
-            let floor = rates.path_seconds(from, &choice.floor.as_ref().unwrap().0);
+            let floor = rates.path_seconds(from, choice.floor.as_deref().unwrap());
             let arrived = arrivals(from, [0.0, 0.5], -5.0, &level(), heights(), Some(&route));
             (floor / choice.retract_seconds(rates), arrived)
         };
@@ -1488,30 +1540,33 @@ mod tests {
     }
 
     /// A pass ends at the origin, 5 mm deep, and the next
-    /// starts 77.5 mm along X. At 1000 mm/s² the floor route takes
-    /// 77.5/50 + 50/1000 = 1.6 s at 3000 mm/min. The quickest retract
-    /// lifts 8 mm at the cut feed, v mm/s, crosses at 6000 mm/min, drops
-    /// 7.5 mm at the travel feed and lands 0.5 mm at 300 mm/min:
-    /// 8/v + v/1000 + 0.875 + 0.2 + 0.105 s. The two meet at v = 20, a cut
+    /// starts 94.5 mm along X. At 1000 mm/s² the floor route takes
+    /// 94.5/50 + 50/1000 = 1.94 s at 3000 mm/min. The quickest retract
+    /// lifts 8 mm at the cut feed, v mm/s, crosses at 6000 mm/min, rapids
+    /// down 2.5 mm, feeds down 5 mm at v, and lands 0.5 mm at 300 mm/min.
+    /// 13/v + 2v/1000 + 1.045 + 0.1 + 0.105 s. The two meet at v = 20, a cut
     /// feed of 1200 mm/min, below which the floor route goes first.
     #[test]
     fn a_feed_edit_changes_the_fastest_checked_arrival() {
         let clock = timer(6000.);
-        // Vary the cut feed alone for the analytical crossover above.
-        let rates = |cut| Rates {
+        // Vary either feed alone around the analytical crossover above.
+        let rates = |cut, link| Rates {
             timing: &clock,
-            feeds: super::super::prepared::Feeds {
+            feeds: MoveFeeds {
                 cut,
+                link,
+                retract: cut,
                 ..heights().rates.feeds
             },
             ..heights().rates
         };
-        let start = [77.5, 0.0];
+        let start = [94.5, 0.0];
         // The arrival at the second pass as the judge decided it, and
         // whether each way it was offered ran along the floor.
-        let arrive = |cut: f64, refuse_floor: bool| {
+        let arrive = |cut: f64, link: f64, refuse_floor: bool| {
             let heights = Heights {
-                rates: rates(cut),
+                rates: rates(cut, link),
+                stay_down_limit: Some(100.),
                 ..heights()
             };
             let mut offered = Vec::new();
@@ -1522,7 +1577,7 @@ mod tests {
                 |_, _, _| true,
                 |_, _, _, [_, top]| top,
                 |_| None,
-                vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [80.0, 0.0]]],
+                vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [100.0, 0.0]]],
                 vec![],
                 vec![None, Some(vec![start])],
                 &mut None,
@@ -1543,9 +1598,13 @@ mod tests {
             assert_eq!(driven.passes, 2);
             offered
         };
-        assert_eq!(arrive(1199.0, false), [true]);
-        assert_eq!(arrive(1201.0, false), [false]);
-        assert_eq!(arrive(1199.0, true), [true, false]);
+        assert_eq!(arrive(1199.0, 3000., false), [true]);
+        assert_eq!(arrive(1201.0, 3000., false), [false]);
+        assert_eq!(arrive(1199.0, 3000., true), [true, false]);
+        // Editing only the no-engagement rate also changes the choice.
+        assert_eq!(arrive(1200., 2999., false), [false]);
+        assert_eq!(arrive(1200., 3001., false), [true]);
+        assert_eq!(arrive(1200., 3001., true), [true, false]);
     }
 
     /// #531: a helix entry starts just above its level where the levels
@@ -1644,7 +1703,7 @@ mod tests {
 
     /// #250: a helix whose sweep the live stock proves empty above some
     /// depth starts just above that depth; the arrival drops to it at the
-    /// travel feed and the helix keeps its slope. Where the stock proves
+    /// cutting feed and the helix keeps its slope. Where the stock proves
     /// nothing, or the judge refuses the way down to the lower start, it
     /// starts at the level top as before. A malformed orbit is still
     /// refused.
@@ -1787,7 +1846,9 @@ mod tests {
                             point.kind,
                             MoveKind::Rapid
                                 | MoveKind::Retract
-                                | MoveKind::Link
+                                | MoveKind::StayDown
+                                | MoveKind::Crossing
+                                | MoveKind::Landing
                                 | MoveKind::Descent
                         );
                         if travel {
@@ -1934,23 +1995,23 @@ mod tests {
         }
     }
 
-    /// A lift drops through what the level cut at the travel feed and only
+    /// A lift drops through what the level cut at the cutting feed and only
     /// the last of the drop at the entry feed.
     #[test]
-    fn a_lift_drops_through_cleared_air_at_the_travel_feed() {
+    fn a_lift_drops_through_cleared_air_at_the_cutting_feed() {
         let from = Some(at([0.0, 0.0], -5.0, MoveKind::Cut));
         let arrived = arrivals(from, [40.0, 0.0], -5.0, &level(), heights(), None);
         let lift = &arrived[0];
         let n = lift.len();
         assert_eq!(lift[n - 2].kind, MoveKind::Descent, "{lift:?}");
         assert_eq!(lift[n - 2].z_chart_depth, -5.0 + LAND_MM);
-        assert_eq!(lift[n - 1].kind, MoveKind::Link);
+        assert_eq!(lift[n - 1].kind, MoveKind::Landing);
         assert_eq!(lift[n - 1].z_chart_depth, -5.0);
-        // The descent is timed at the travel feed, not the entry feed.
+        // The descent is timed at the cutting feed, not the entry feed.
         let rates = heights().rates;
         let descent = rates.path_seconds(Some(lift[n - 3]), &lift[n - 2..n - 1]);
         let drop = lift[n - 3].z_chart_depth - lift[n - 2].z_chart_depth;
-        assert!(descent < drop / (rates.feeds.entry / 60.0) / 2.0);
+        assert!(descent < drop / (rates.feeds.plunge / 60.0) / 2.0);
     }
 
     #[test]

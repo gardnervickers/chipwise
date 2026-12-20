@@ -19,6 +19,23 @@ pub const RESERVE_HOLES: &str = "reserve_holes";
 /// Off unless set to `true`; off, the planner chooses each entry.
 pub const OUTSIDE_ONLY: &str = "outside_only";
 
+/// Rate for an unretracted, clear return in mm/min. Adaptive currently
+/// rolls into and out of each cut at cutting feed. In particular, neither
+/// the plunge nor the ramp rate is a lead rate.
+pub fn default_no_engagement_feed(cutting: f64, lead_in: f64, lead_out: f64) -> f64 {
+    cutting.max(lead_in).max(lead_out)
+}
+
+/// Maximum length along a low route, in mm. Automatic limits detours to
+/// five cutter diameters. The explicit policies either seek all low
+/// returns or require a lift, so neither needs an inferred length.
+pub fn default_stay_down_distance(
+    diameter: f64,
+    policy: Option<super::heights::Retraction>,
+) -> Option<f64> {
+    policy.is_none().then_some(5.0 * diameter)
+}
+
 /// Order of roughing levels.
 pub const TRAVERSAL: &str = "traversal";
 
@@ -145,6 +162,20 @@ impl NextPlanner for Unavailable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_return_uses_the_fastest_stroke_and_five_diameters() {
+        use crate::engine::spec::heights::Retraction;
+        for (cut, enter, exit) in [(900., 60., 400.), (400., 900., 60.), (60., 400., 900.)] {
+            assert_eq!(default_no_engagement_feed(cut, enter, exit), 900.);
+        }
+        for (diameter, limit) in [(6., 30.), (3.175, 15.875)] {
+            assert_eq!(default_stay_down_distance(diameter, None), Some(limit));
+            for policy in [Retraction::Minimum, Retraction::Full] {
+                assert_eq!(default_stay_down_distance(diameter, Some(policy)), None);
+            }
+        }
+    }
 
     #[test]
     fn traversal_reads_the_three_exact_wire_values() {

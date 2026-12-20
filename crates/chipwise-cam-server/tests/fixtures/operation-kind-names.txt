@@ -198,6 +198,8 @@ setting multipleDepths
 setting multiple_depths
 setting nearRuledTolerance
 setting near_ruled_tolerance_mm
+setting noEngagementFeed
+setting no_engagement_feed_mm_min
 setting offsetPasses
 setting offset_passes
 setting openingMode

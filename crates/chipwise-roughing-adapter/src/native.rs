@@ -16,9 +16,7 @@ use chipwise_cam::spec::adaptive::{self, Traversal, TraversalUse};
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking, TransferTiming},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
-    pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
-    },
+    pipeline::{CollisionResponse, OpInput, PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_ops_prismatic::adaptive::link_options;
 use chipwise_toolpath::{OpId, ToolId};
@@ -124,15 +122,7 @@ impl NativeAdapter {
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
             depth: recipe.goal.params.floor,
-            feeds: MoveFeeds {
-                cut: recipe.cutting.cut_feed,
-                lead: recipe.cutting.cut_feed,
-                plunge: recipe.cutting.entry_feed,
-                ramp: recipe.cutting.ramp_feed,
-                link: recipe.cutting.cut_feed,
-                retract: recipe.cutting.cut_feed,
-                rapid: None,
-            },
+            feeds: recipe.cutting.feeds,
             clearance_margin,
             parameters: Default::default(),
         };
@@ -414,17 +404,12 @@ enum KeptOrder {
 }
 
 impl LivePattern<'_> {
-    /// Choose links with the actual cutting, entry and ramp rates.
+    /// Price links with the same feed schedule used to publish them.
     fn rates(&self) -> drive::Rates<'_> {
         drive::Rates {
             timing: self.timing,
             frame: self.recipe.goal.frame,
-            feeds: prepared::Feeds {
-                cut: self.recipe.cutting.cut_feed,
-                entry: self.recipe.cutting.entry_feed,
-                ramp: self.recipe.cutting.ramp_feed,
-                travel: self.recipe.cutting.cut_feed,
-            },
+            feeds: self.recipe.cutting.feeds,
         }
     }
 
@@ -487,7 +472,12 @@ impl LivePattern<'_> {
             retract: self.heights.retract,
             feed: self.heights.feed,
             retraction: self.heights.retraction,
-            stay_down_limit: self.stay_down_limit,
+            stay_down_limit: self.stay_down_limit.or_else(|| {
+                adaptive::default_stay_down_distance(
+                    2.0 * ctx.cutter.profile().max_radius(),
+                    self.heights.retraction,
+                )
+            }),
             outside_only: self.recipe.goal.outside_only,
             ramp_angle: self.recipe.goal.ramp_angle,
             entry_error: {
@@ -1301,7 +1291,7 @@ impl LivePattern<'_> {
                 wall,
                 heights.entry_error,
                 &|| ctx.cancellation.is_cancelled(),
-                &|points, link| heights.rates.level_seconds(level.depth, points, link),
+                &|points, link| heights.level_seconds(&level, points, link),
             )
         })?;
         let LevelPlan {

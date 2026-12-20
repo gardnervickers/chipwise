@@ -947,13 +947,23 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
             "help":CENTERED_TAB_HEIGHT.value(),
         });
     }
-    if kind == adaptive::KIND && key == STAY_DOWN.client {
-        field["help"] = Card(
-            "Stay down within",
-            "lowTransfer",
-            "Limit the distance the tool travels along a low return, including bends. Longer crossings lift clear of the blank. Leave blank for no distance limit. Up to retract always lifts.",
-        ).value();
-        return;
+    if kind == adaptive::KIND {
+        if key == STAY_DOWN.client {
+            field["help"] = Card(
+                "Stay down within",
+                "sameDepthReturn",
+                "Limit travel below a full retract. Bends count along the route. Clear the field to use five tool diameters in Automatic or no distance limit in Stay low.",
+            ).value();
+            return;
+        }
+        if key == NO_ENGAGEMENT_FEED.client {
+            field["help"] = Card(
+                "No-engagement feed",
+                "sameDepthReturn",
+                "Feed for a return that clears stock and stays at cutting depth. Clear the field to follow the fastest of the cutting, lead-in and lead-out feeds. Cuts, ramps, plunges and retracts keep their own feeds.",
+            ).value();
+            return;
+        }
     }
     if key == DEPTH.client
         && field["editable"] != true
@@ -1024,8 +1034,8 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         if key == HEIGHTS.client && kind == adaptive::KIND {
             field["partHelp"]["retraction"] = Card(
                 "Between passes",
-                "lowTransfer",
-                "Stay low prefers a clear path at cutting depth, even on a long detour. Use Stay down within on Linking to limit that distance. Automatic compares travel times. Up to retract always lifts.",
+                "sameDepthOrRetract",
+                "Automatic compares the time for a clear return, a short lift and a full retract. Stay low prefers a clear return at cutting depth. Both respect Stay down within on Linking. Up to retract always lifts between passes.",
             ).value();
         }
         return;

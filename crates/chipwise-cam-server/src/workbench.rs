@@ -850,7 +850,8 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
         ALLOW_FINISH_RAMPS, ENTRY, FINISH_END, FINISH_LEADS, FINISH_START, FLOOR_ENTRY, LEADS,
-        LINK_ORDER, LINKING, OUTSIDE_ONLY, PATTERN, RAMP, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        LINK_ORDER, LINKING, NO_ENGAGEMENT_FEED, OUTSIDE_ONLY, PATTERN, RAMP, RAMP_ANGLE,
+        START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -860,6 +861,7 @@ fn linking_rows(fields: &mut Vec<Value>) {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
             || [
                 &STAY_DOWN,
+                &NO_ENGAGEMENT_FEED,
                 &ENTRY,
                 &FLOOR_ENTRY,
                 &OUTSIDE_ONLY,
@@ -972,12 +974,6 @@ fn with_picker(mut kinds: Value) -> Value {
             "maturity": info.maturity.as_str(),
             "keywords": info.keywords,
         });
-        // The picker seeds this editable choice. A library or API caller
-        // that omits heights still gets automatic transfers and no pin.
-        if kind["nativeKind"] == chipwise_cam::spec::targets::ROUGHING {
-            kind["picker"]["initialParams"][chipwise_cam::spec::settings::HEIGHTS.client] =
-                json!({"retraction": chipwise_cam::spec::heights::Retraction::Minimum});
-        }
     }
     if let Some(list) = kinds.as_array_mut() {
         list.sort_by_key(|kind| picker::picker_order(kind["id"].as_str().unwrap_or_default()));
@@ -1158,10 +1154,19 @@ mod tests {
         );
         let between = |kind| &field(kind, HEIGHTS.client)["partHelp"]["retraction"];
         let limit = field("adaptive", chipwise_cam::spec::settings::STAY_DOWN.client);
+        let feed = field(
+            "adaptive",
+            chipwise_cam::spec::settings::NO_ENGAGEMENT_FEED.client,
+        );
         assert_eq!(limit["step"], "linking");
         assert_eq!(limit["editable"], true);
-        assert_eq!(limit["help"]["figure"], "lowTransfer");
-        assert_eq!(between("adaptive")["figure"], "lowTransfer");
+        assert_eq!(limit["help"]["figure"], "sameDepthReturn");
+        assert_eq!(feed["step"], "linking");
+        assert_eq!(feed["editable"], true);
+        assert_eq!(feed["unit"], "mm/min");
+        assert!(feed["default"].is_null());
+        assert_eq!(feed["help"]["figure"], "sameDepthReturn");
+        assert_eq!(between("adaptive")["figure"], "sameDepthOrRetract");
         assert_ne!(between("adaptive")["text"], between("flatFinish")["text"]);
         assert_eq!(
             field("drill", HEIGHTS.client)["partHelp"]["tip"]["figure"],
@@ -1605,20 +1610,19 @@ mod tests {
         assert_eq!(marked(OpKind::Tap), ["rpm"]);
     }
 
-    /// Linking shows at most stay down within, entry, outside entry only,
-    /// ramp angle and order, and on a toolpath that leads in and out along
-    /// its cut, the lead block and the start point. All are always shown;
-    /// the other links are automatic.
+    /// Only explicit, supported linking controls belong on the tab.
     #[test]
-    fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
+    fn linking_shows_supported_controls() {
         use chipwise_cam::spec::settings::{
             ALLOW_FINISH_RAMPS, ENTRY, FINISH_END, FINISH_LEADS, FINISH_START, FLOOR_ENTRY, LEADS,
-            LINK_ORDER, OUTSIDE_ONLY, RAMP, RAMP_ANGLE, START_POINT, STAY_DOWN,
+            LINK_ORDER, NO_ENGAGEMENT_FEED, OUTSIDE_ONLY, RAMP, RAMP_ANGLE, START_POINT, STAY_DOWN,
         };
         let manifest = manifest();
         let mut seen = 0;
         let mut leads = 0;
+        let mut no_engagement_feeds = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let mut previous = None;
             for field in kind["schema"]["fields"].as_array().unwrap() {
                 if field["step"] != "linking" || field["tier"] == "hidden" {
                     continue;
@@ -1628,6 +1632,7 @@ mod tests {
                 assert!(
                     lead || [
                         STAY_DOWN.client,
+                        NO_ENGAGEMENT_FEED.client,
                         ENTRY.client,
                         FLOOR_ENTRY.client,
                         OUTSIDE_ONLY.client,
@@ -1645,6 +1650,12 @@ mod tests {
                     kind["id"],
                     field["key"]
                 );
+                if key == NO_ENGAGEMENT_FEED.client {
+                    assert_eq!(kind["id"], chipwise_cam::spec::adaptive::KIND);
+                    assert_eq!(previous, Some(STAY_DOWN.client));
+                    no_engagement_feeds += 1;
+                }
+                previous = Some(key);
                 leads += usize::from(lead);
                 assert_eq!(field["core"], true, "{} {}", kind["id"], field["key"]);
                 seen += 1;
@@ -1652,6 +1663,7 @@ mod tests {
         }
         assert!(seen > 0);
         assert!(leads > 0);
+        assert_eq!(no_engagement_feeds, 1);
     }
 
     #[test]
@@ -1714,14 +1726,10 @@ mod tests {
     }
 
     #[test]
-    fn the_roughing_picker_starts_low_without_pinning_other_operations() {
+    fn toolpath_picker_leaves_retraction_automatic() {
         for kind in manifest()["toolpathKinds"].as_array().unwrap() {
-            let heights = &kind["picker"]["initialParams"]["heights"];
-            if kind["nativeKind"] == chipwise_cam::spec::targets::ROUGHING {
-                assert_eq!(heights, &json!({"retraction": "minimum"}));
-            } else {
-                assert!(heights.is_null(), "{kind}");
-            }
+            let retraction = &kind["picker"]["initialParams"]["heights"]["retraction"];
+            assert!(retraction.is_null(), "{kind}");
         }
     }
 

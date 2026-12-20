@@ -128,6 +128,7 @@ pub const FINISH_START: Param<Value> = Param::new(&settings::FINISH_START);
 pub const FINISH_END: Param<Value> = Param::new(&settings::FINISH_END);
 pub const WHEN_BLOCKED: Param<str> = Param::new(&settings::WHEN_BLOCKED);
 pub const STAY_DOWN: Param<f64> = Param::new(&settings::STAY_DOWN);
+pub const NO_ENGAGEMENT_FEED: Param<f64> = Param::new(&settings::NO_ENGAGEMENT_FEED);
 pub const RAMP_ANGLE: Param<f64> = Param::new(&settings::RAMP_ANGLE);
 pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
 pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);

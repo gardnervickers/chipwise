@@ -128,6 +128,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &STEPOVER,
     &ADAPTIVE_TRAVERSAL,
     &STAY_DOWN,
+    &NO_ENGAGEMENT_FEED,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &BOUNDARY,

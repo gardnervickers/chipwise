@@ -5,6 +5,7 @@ use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
 use chipwise_camcore::{
     link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream, PreparedTurn},
     pattern::PreparedJudge,
+    pipeline::MoveFeeds,
 };
 use chipwise_geom::{Aabb2, Point3, PointIn, Unit3};
 use chipwise_stockview::CuttingBand;
@@ -362,13 +363,7 @@ impl Schedule {
         let Some((a, b)) = segment(frame, from, to) else {
             return;
         };
-        let (kind, feed, intent) = Feeds {
-            cut: model.cut_feed_mm_min,
-            entry: model.entry_feed_mm_min,
-            ramp: model.ramp_feed_mm_min,
-            travel: model.cut_feed_mm_min,
-        }
-        .motion(from, to);
+        let (kind, feed, intent) = motion(model.feeds, to.kind);
         self.stream.legs.push(PreparedLeg {
             from: a,
             to: b,
@@ -408,35 +403,20 @@ pub(super) fn segment(
     Some((a, b))
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Feeds {
-    pub(super) cut: f64,
-    pub(super) entry: f64,
-    pub(super) ramp: f64,
-    pub(super) travel: f64,
-}
-
-impl Feeds {
-    pub(super) fn motion(self, from: PathPoint, to: PathPoint) -> (Kind, Feed, PreparedIntent) {
-        let cut_feed = Feed::PerMinute(self.cut);
-        let entry_feed = Feed::PerMinute(self.entry);
-        let ramp_feed = Feed::PerMinute(self.ramp);
-        match to.kind {
-            MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
-            MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
-            MoveKind::Link if uses_entry_feed(from, to) => {
-                (Kind::Plunge, entry_feed, PreparedIntent::Travel)
-            }
-            // Cleared links follow the cut and lead feed. Actual rapids
-            // are separate moves and keep the machine's rapid timing.
-            MoveKind::Link | MoveKind::Descent => (
-                Kind::Link,
-                Feed::PerMinute(self.travel),
-                PreparedIntent::Travel,
-            ),
-            MoveKind::Cut => (Kind::Cut, cut_feed, PreparedIntent::Remove),
-            MoveKind::Ramp => (Kind::Ramp, ramp_feed, PreparedIntent::Remove),
-        }
+/// Price and publish by the proposed leg's role in the cutting chart.
+/// Several roles share a published Link. Only a stay-down return can use
+/// the no-engagement rate. The judge must accept every travel leg against
+/// the stock preceding it before any of these moves can be published.
+pub(super) fn motion(feeds: MoveFeeds, role: MoveKind) -> (Kind, Feed, PreparedIntent) {
+    use PreparedIntent::{Remove, Travel};
+    match role {
+        MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, Travel),
+        MoveKind::Retract => (Kind::Retract, Feed::PerMinute(feeds.retract), Travel),
+        MoveKind::Landing => (Kind::Plunge, Feed::PerMinute(feeds.plunge), Travel),
+        MoveKind::StayDown => (Kind::Link, Feed::PerMinute(feeds.link), Travel),
+        MoveKind::Crossing | MoveKind::Descent => (Kind::Link, Feed::PerMinute(feeds.cut), Travel),
+        MoveKind::Cut => (Kind::Cut, Feed::PerMinute(feeds.cut), Remove),
+        MoveKind::Ramp => (Kind::Ramp, Feed::PerMinute(feeds.ramp), Remove),
     }
 }
 
@@ -466,11 +446,6 @@ fn sweep_bounds(leg: &PreparedLeg, frame: &OperationFrame, reserve: f64) -> Aabb
     };
     let (a, b, extra) = envelope(leg);
     Aabb2::from_points([chart(a), chart(b)]).expanded(reserve + extra)
-}
-
-/// Whether the move from `a` to `b` descends into stock at the entry feed.
-fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
-    a.xy() == b.xy() && b.z_chart_depth < a.z_chart_depth
 }
 
 /// Shorter than this, two poses are one. The toolpath's own continuity
@@ -674,9 +649,15 @@ mod tests {
         };
         let mut schedule = Schedule::new(OpId("bore".into()), ToolId("mill".into()), frame.axis);
         let model = PostedModel {
-            cut_feed_mm_min: 1000.,
-            entry_feed_mm_min: 300.,
-            ramp_feed_mm_min: 425.,
+            feeds: MoveFeeds {
+                cut: 1000.,
+                lead: 1000.,
+                plunge: 300.,
+                ramp: 425.,
+                link: 1700.,
+                retract: 1000.,
+                rapid: None,
+            },
             flute_length_mm: 12.,
             blank_max: [10.; 3],
         };

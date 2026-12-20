@@ -275,8 +275,17 @@ fn incoming_stock_controls_the_start_and_the_return() {
         }
     })
     .unwrap();
-    let travel = |out: &Output| out.motions.iter().filter(|m| m.kind == Kind::Link).count();
-    assert!(travel(&with_links) > travel(&slow));
+    // This channel has a single straight return at each step. Making
+    // travel expensive cannot turn those same clear chords into cuts.
+    let returns = |out: &Output| {
+        out.motions
+            .iter()
+            .filter(|m| m.kind == Kind::Link)
+            .map(|m| m.points.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(!returns(&with_links).is_empty());
+    assert_eq!(returns(&with_links), returns(&slow));
     for out in [&with_links, &slow] {
         assert!(out.motions.iter().all(|m| m.kind != Kind::Helix));
         assert!(out.left_area < 5., "left {}", out.left_area);

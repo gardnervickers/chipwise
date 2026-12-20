@@ -295,9 +295,24 @@ lower peak contact with more short moves, longer planning time and a little
 more material left. Compare at the same allowances and depth. A lower
 contact peak alone cannot predict the cycle time.
 
-Adaptive Roughing uses the cutting feed for leads and cleared feed links,
-including the rate used to compare possible connections. The final descent
-keeps its entry feed. Rapid moves retain separate machine timing.
+**Linking → No-engagement feed** sets the speed of a clear return at cutting
+depth. Leaving it blank follows the fastest of cutting, lead-in and lead-out.
+Adaptive rolls into and out of the cut at cutting feed, so the default follows
+cutting feed today. Pin a value in mm/min to change only those returns.
+A ramp, a lift, the approach and the final plunge keep their own rates.
+Rapid moves retain separate machine timing.
+
+**Heights → Between passes** defaults to **Automatic**. It compares the
+estimated times of a clear return, a local lift and a full retract. By
+default a low return can travel up to five cutter diameters, measured
+along the route including bends. **Stay low** prefers the cleared route
+and has no default distance limit. Set **Linking → Stay down within**
+to limit either policy, or choose **Up to retract** to require a lift.
+Each alternative still needs clearance against stock at that point in the job.
+
+A native job can set `no_engagement_feed_mm_min` and `max_stay_down_mm` in
+the operation overrides. Omit them to follow the current feeds, tool and
+retraction policy.
 
 Stepover sets the maximum distance between passes. By default radial
 engagement follows that width as a percentage of cutter diameter. A 1.2 mm

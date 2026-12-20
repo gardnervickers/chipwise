@@ -66,7 +66,7 @@ fn worst_turn(path: &[P]) -> f64 {
 
 struct Transition {
     path: Vec<P>,
-    fast: Option<(usize, usize)>,
+    travel: Option<(usize, usize)>,
     cost: f64,
     resume: usize,
 }
@@ -74,7 +74,7 @@ struct Transition {
 impl Transition {
     fn into_motions(mut self, head: &[P]) -> Vec<Motion> {
         self.path.extend_from_slice(&head[self.resume + 1..]);
-        if let Some((a, b)) = self.fast {
+        if let Some((a, b)) = self.travel {
             vec![
                 motion(Kind::Cut, self.path[..=a].to_vec()),
                 motion(Kind::Link, self.path[a..=b].to_vec()),
@@ -115,7 +115,7 @@ impl Planner {
         })
     }
 
-    /// A free middle may travel faster. Keep the roll off and the approach
+    /// A free middle can use the return feed. Keep the roll off and approach
     /// at cutting feed until the travel clearance holds on the entire chord.
     fn crossing(&self, path: &[P], margin: f64) -> Option<(usize, usize)> {
         let mut start = 0;
@@ -205,23 +205,16 @@ impl Planner {
                 {
                     return;
                 }
-                let mut seconds = (control.seconds)(&priced, 0..0);
-                let fast = crossing
-                    .or_else(|| self.crossing(&path, guard))
-                    .filter(|&(i, j)| {
-                        let alternative = (control.seconds)(&priced, i + 1..j + 1);
-                        if alternative < seconds {
-                            seconds = alternative;
-                            true
-                        } else {
-                            false
-                        }
-                    });
+                // Clearance defines the leg's role before timing ranks the
+                // paths. A slower return feed cannot turn travel into a cut.
+                let travel = crossing.or_else(|| self.crossing(&path, guard));
+                let legs = travel.map_or(0..0, |(i, j)| i + 1..j + 1);
+                let seconds = (control.seconds)(&priced, legs);
                 let cost = seconds * (1. + (1. - worst) * 0.35);
                 if cost.is_finite() && best.as_ref().is_none_or(|old| cost < old.cost) {
                     best = Some(Transition {
                         path,
-                        fast,
+                        travel,
                         cost,
                         resume,
                     });
@@ -307,6 +300,47 @@ impl Planner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unloaded_return_is_travel_even_when_requested_slower_than_cutting() {
+        let input = Input {
+            radius: 1.,
+            width_of_cut: 0.3,
+            domain: vec![vec![[0., 0.], [9., 0.], [9., 7.], [0., 7.]]],
+            material: vec![vec![[6.5, 1.], [8., 1.], [8., 4.], [6.5, 4.]]],
+            cell: Some(0.05),
+            min_clearing_width: None,
+            link_clearance: Some(0.2),
+        };
+        let planner = prepare(&input, window(&input).unwrap(), 0.);
+        let mut trial = Trial::new(&planner.material);
+        let tail = [[1., 3.], [2., 3.]];
+        let head = [[5., 3.], [6., 3.]];
+        for factor in [0.5, 1., 2.] {
+            let control = Control {
+                cancelled: &|| false,
+                seconds: &|points, link| {
+                    points
+                        .windows(2)
+                        .enumerate()
+                        .map(|(i, p)| {
+                            dist(p[0], p[1]) * if link.contains(&i) { factor } else { 1. }
+                        })
+                        .sum()
+                },
+            };
+            let join = planner
+                .nearby(&tail, &head, 0, &control, &mut trial)
+                .unwrap();
+            let motions = join.into_motions(&head);
+            let link = motions
+                .iter()
+                .find(|m| m.kind == Kind::Link)
+                .unwrap_or_else(|| panic!("missing travel at cost factor {factor}"));
+            assert!(planner.available(&link.points, planner.guard()));
+            assert_eq!(motions.last().unwrap().points.last(), head.last());
+        }
+    }
 
     #[test]
     fn a_lift_preserves_the_checked_approach_to_the_first_bite() {

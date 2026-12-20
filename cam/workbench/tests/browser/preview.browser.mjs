@@ -437,6 +437,10 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
       return op?.kind === 'adaptive' && op.toolId === 'em6' && op.enabled === false && !S.job.planning;
     });
     const id = await page.evaluate(() => window.__workbench.S.selected);
+    await page.getByRole('tab', {name:'Heights', exact:true}).click();
+    const retraction = page.getByLabel('Between passes', {exact:true});
+    assert.equal(await retraction.inputValue(), '');
+    assert.equal(await retraction.locator('option:checked').textContent(), 'Automatic');
     const geometry = page.getByRole('tab', {name:'Geometry', exact:true});
     await geometry.click();
     const scope = page.getByRole('button', {name:'Setup model', exact:true});
@@ -463,6 +467,7 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
         return S.job.planning && op?.status === 'planning' && op.targets?.whole && !S.pending.has(id);
       }, id);
       assert.ok(await reserve.isVisible(), 'the first plan keeps Reserve holes editable');
+      await page.getByText('Boundary settings', {exact:true}).click();
       await page.getByLabel('Limit', {exact:true}).click({trial:true});
       const avoid = page.getByRole('button', {name:'Pick on the part', exact:true});
       await avoid.click();
@@ -484,12 +489,98 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
     assert.deepEqual(rough.targets, {whole:true});
     assert.equal(find(await assertBaseUntouched(page, url, preview)), undefined);
     await applyPreview(page, url, preview);
-    assert.equal(settingsOf(await documentOf(page, url, jobId), id).reserveHoles, true);
+    const saved = settingsOf(await documentOf(page, url, jobId), id);
+    assert.equal(saved.reserveHoles, true);
+    assert.equal(saved.heights?.retraction, undefined);
     await page.reload();
     await page.locator('.orow').filter({hasText:rough.name}).click();
     await geometry.click();
     assert.equal(await scope.getAttribute('aria-pressed'), 'true');
     assert.ok(await reserve.isChecked());
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Adaptive return feed inherits cutting feed, persists a pin, and clears back to inheritance', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await sample(page, {
+      kind:'adaptive', name:'Rough pocket', toolId:'em6', targets:{whole:true},
+    }, '../../../fixtures/coupons/pocket.step');
+    const key = 'noEngagementFeed', native = 'no_engagement_feed_mm_min';
+    const params = job => job.setups[0].ops.find(row => row.id === op.id).params;
+    const savedOp = async () => {
+      const saved = await (await expectOk(await page.request.get(new URL(`/api/jobs/${jobId}/file`, url).href))).json();
+      return saved.engine.operations.find(row => row.id === op.id);
+    };
+    const originalFeed = op.params.feed.value;
+    const recipe = (await savedOp()).recipe;
+    assert.ok(recipe?.feed > 0);
+    assert.equal(op.params[key].value, originalFeed);
+    assert.equal(op.params[key].source, 'calc');
+    assert.equal(op.params.stayDown.value, 30);
+
+    const linking = page.getByRole('tab', {name:'Linking', exact:true});
+    const feed = page.getByLabel('No-engagement feed', {exact:true});
+    const field = page.locator('.fld').filter({has:feed});
+    const open = async () => {
+      await page.getByRole('button', {name:/Rough pocket/}).click();
+      await linking.click();
+    };
+    await page.goto(`${url}#job=${jobId}`);
+    await open();
+    await shows(page, feed, String(originalFeed));
+    await field.getByText('mm/min · auto', {exact:true}).waitFor();
+    await field.hover();
+    const help = page.getByRole('tooltip').filter({hasText:'fastest of the cutting, lead-in and lead-out feeds'});
+    await help.locator('svg').waitFor();
+    assert.equal(await feed.getAttribute('aria-describedby'), await help.getAttribute('id'));
+    const pin = Math.round(originalFeed * 0.8);
+    await set(feed, pin);
+    const first = await previewStarted(page);
+    await jobWhen(page, url, first.jobId, job => params(job)[key]?.value === pin);
+    await applyPreview(page, url, first);
+    assert.equal(settingsOf(await documentOf(page, url, jobId), op.id)[key], pin);
+    assert.deepEqual((await savedOp()).recipe, recipe);
+
+    await page.reload();
+    await open();
+    await shows(page, feed, String(pin));
+    await page.getByRole('tab', {name:'Tool', exact:true}).click();
+    const cutting = Math.round(originalFeed * 0.9);
+    await set(page.getByLabel('Cutting', {exact:true}), cutting);
+    const second = await previewStarted(page);
+    const pinned = params(await jobWhen(page, url, second.jobId, job => params(job).feed?.value === cutting))[key];
+    assert.equal(pinned.value, pin);
+    assert.equal(pinned.calc, cutting);
+    await linking.click();
+    await shows(page, feed, String(pin));
+    await set(feed, '');
+    await jobWhen(page, url, second.jobId, job => params(job)[key]?.source === 'calc');
+    await shows(page, feed, String(cutting));
+    await set(feed, pin);
+    await jobWhen(page, url, second.jobId, job => params(job)[key]?.source === 'override');
+    await field.getByRole('button', {name:`Back to ${cutting} mm/min`}).click();
+    await jobWhen(page, url, second.jobId, job => params(job)[key]?.source === 'calc');
+    await page.getByRole('tab', {name:'Heights', exact:true}).click();
+    const retraction = page.getByLabel('Between passes', {exact:true});
+    await retraction.selectOption('minimum');
+    await jobWhen(page, url, second.jobId, job => params(job).heights?.value?.retraction === 'minimum');
+    await linking.click();
+    await shows(page, page.getByLabel('Stay down within', {exact:true}), '');
+    const applied = await applyPreview(page, url, second);
+    assert.equal(params(applied)[key].value, cutting);
+    const saved = settingsOf(await documentOf(page, url, jobId), op.id);
+    assert.equal(saved[key], undefined);
+    assert.equal(saved.heights?.retraction, 'minimum');
+    const reset = await savedOp();
+    assert.equal(reset.overrides?.[native], undefined);
+    assert.deepEqual(reset.recipe, recipe);
+    await page.reload();
+    await open();
+    await page.getByRole('tab', {name:'Heights', exact:true}).click();
+    assert.equal(await retraction.inputValue(), 'minimum');
   } finally {
     await browser.close();
   }

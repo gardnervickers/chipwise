@@ -49,12 +49,31 @@ fn continuous_replans_a_feed_edit_and_matches_independent_planning() {
     authoring::stamp_job(&mut job);
     assert_eq!(job.operations[0].method.as_deref(), Some(adaptive::KIND));
     assert_eq!(source(&plan(&mut planner, &job)), Reused);
+    const RETURN: &str = "no_engagement_feed_mm_min";
     for (key, rate) in [
-        ("feed_mm_min", 660.),
-        ("ramp_mm_min", 173.),
-        ("plunge_mm_min", 127.),
+        ("feed_mm_min", Some(660.)),
+        ("ramp_mm_min", Some(173.)),
+        ("plunge_mm_min", Some(127.)),
+        (RETURN, Some(1250.)),
+        ("feed_mm_min", Some(720.)),
+        (RETURN, Some(480.)),
+        (RETURN, None),
     ] {
-        job.operations[0].overrides.insert(key.into(), json!(rate));
+        let settings = &mut job.operations[0].overrides;
+        if let Some(rate) = rate {
+            settings.insert(key.into(), json!(rate));
+        } else {
+            settings.remove(RETURN);
+        }
+        let cutting = settings["feed_mm_min"].as_f64().unwrap();
+        let returning = settings
+            .get(RETURN)
+            .and_then(|v| v.as_f64())
+            .unwrap_or(cutting);
+        let plunge = settings
+            .get("plunge_mm_min")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(150.);
         let edited = plan(&mut planner, &job);
         assert_eq!(source(&edited), Computed, "{key}");
         let path = edited
@@ -74,22 +93,27 @@ fn continuous_replans_a_feed_edit_and_matches_independent_planning() {
         let mut cut = false;
         let mut level_link = false;
         let mut landing = false;
-        let plunge = if key == "plunge_mm_min" { 127. } else { 150. };
         for m in moves {
             match m.kind {
                 MoveKind::Cut => cut = true,
+                MoveKind::Retract => {}
                 MoveKind::Link if m.curve.end().z < m.curve.start().z => {
-                    // The cleared portion of the descent uses the link rate.
+                    // The cleared portion of the descent keeps the cutting rate.
                     // The final approach keeps the independently edited plunge.
                     if m.feed == Feed::PerMinute(plunge) {
                         landing = true;
                         continue;
                     }
                 }
-                MoveKind::Link => level_link = true,
+                MoveKind::Link if m.feed == Feed::PerMinute(returning) => {
+                    assert_eq!(m.curve.start().z, m.curve.end().z);
+                    level_link = true;
+                    continue;
+                }
+                MoveKind::Link => {}
                 _ => continue,
             }
-            assert_eq!(m.feed, Feed::PerMinute(660.), "{m:?}");
+            assert_eq!(m.feed, Feed::PerMinute(cutting), "{m:?}");
         }
         assert!(cut && level_link && landing, "{cut} {level_link} {landing}");
         let repeat = plan(&mut planner, &job);

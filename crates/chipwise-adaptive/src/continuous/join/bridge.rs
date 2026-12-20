@@ -160,7 +160,7 @@ impl Planner {
         // the interior from the previous cut end to the next start.
         cost.is_finite().then(|| Transition {
             path: path[1..path.len() - 1].to_vec(),
-            fast: Some((first - 1, last - 1)),
+            travel: Some((first - 1, last - 1)),
             cost,
             resume: 0,
         })

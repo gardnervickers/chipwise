@@ -38,6 +38,19 @@ export const linkSketches = {
     {line('M76 80V60H210V80')}{dot(76,80)}{dot(210,80)}
     {note(144,35,'Retract',grey)}{note(144,77,'Stay low',blue)}
   </>),
+  sameDepthReturn: () => sketch(<>
+    {arrow(26,31,91,31,grey)}{arrow(198,85,261,85,grey)}
+    {line('M84 31H139Q160 31 160 51V65Q160 85 181 85H201')}
+    {arrow(182,85,201,85)}
+    {note(49,53,'Cut',grey)}{note(230,108,'Next cut',grey)}
+    {note(146,15,'Return at cutting depth',blue)}
+  </>),
+  sameDepthOrRetract: () => sketch(<>
+    {stock('M19 48H59V84H229V48H267V101H19Z')}
+    {line('M76 80V18H210V80',grey,1.5,'5 4')}
+    {arrow(76,80,210,80)}{dot(76,80)}
+    {note(144,35,'Retract',grey)}{note(144,68,'Same-depth return',blue)}
+  </>),
   openEntry: () => sketch(<>
     {stock('M104 35H261V101H104Z')}
     {line('M44 12V79H196')}{arrow(165,79,196,79)}

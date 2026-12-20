@@ -1927,8 +1927,22 @@ fn calculated_params(
         tool,
         |field, value, source| add(field.client, value, source),
     );
+    // Keep the inherited link values available for the automatic number
+    // inputs and for resetting an override carried by the engine tags.
+    if op.kind == spec::OpKind::Roughing {
+        for field in [&fields::STAY_DOWN, &fields::NO_ENGAGEMENT_FEED] {
+            if let Some(param) = params.get_mut(field.client) {
+                param["calc"] = param["value"].clone();
+            }
+        }
+    }
     if let Some(engine_params) = op.params.as_object() {
-        params.extend(client_params(engine_params));
+        for (key, mut tag) in client_params(engine_params) {
+            if let Some(calc) = params.get(&key).and_then(|param| param.get("calc")) {
+                tag["calc"] = calc.clone();
+            }
+            params.insert(key, tag);
+        }
     }
     let openings = &fields::MACHINE_OVER_OPENINGS;
     if native_param(op.kind.as_str(), openings.client).is_some() {
@@ -2969,6 +2983,42 @@ mod tests {
             assert_eq!(params["machineOverOpenings"]["calc"], true);
         }
         assert!(!read(&Operation::new(OpKind::FlatFinish)).contains_key("machineOverOpenings"));
+    }
+
+    #[test]
+    fn adaptive_return_feed_keeps_the_inherited_value_when_pinned() {
+        let field = &fields::NO_ENGAGEMENT_FEED;
+        let mut op = Operation {
+            calculated: Some(json!({"feed_mm_min":600.})),
+            ..Operation::new(OpKind::Roughing)
+        };
+        let read = |op: &Operation| {
+            calculated_params(
+                op,
+                &Value::Null,
+                &Value::Null,
+                op.calculated.as_ref().unwrap(),
+                &Value::Null,
+                None,
+            )
+            .remove(field.client)
+            .unwrap()
+        };
+        assert_eq!(read(&op)["value"], 600.);
+        assert_eq!(read(&op)["source"], "calc");
+        op.overrides.insert(field.native.into(), json!(1400.));
+        op.params = json!({(field.native):{"value":1400., "source":"override","valid":true}});
+        op.calculated.as_mut().unwrap()["feed_mm_min"] = json!(720.);
+        let pinned = read(&op);
+        assert_eq!(pinned["value"], 1400.);
+        assert_eq!(pinned["source"], "override");
+        assert_eq!(pinned["calc"], 720.);
+        op.overrides.remove(field.native);
+        op.params = Value::Null;
+        let inherited = read(&op);
+        assert_eq!(inherited["value"], 720.);
+        assert_eq!(inherited["source"], "calc");
+        assert_eq!(inherited["unit"], "mm/min");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use chipwise_cam::{
 };
 use chipwise_camcore::{
     pattern::{PatternCtx, PreparedJudge},
-    pipeline::{PlanError, PlanErrorKind, Stage},
+    pipeline::{MoveFeeds, PlanError, PlanErrorKind, Stage},
     select::{AvoidGeometry, ToolContainment},
 };
 use chipwise_cutter::CutterShape;
@@ -76,9 +76,7 @@ const FINE_STEPDOWN_RATIO: f64 = 0.35;
 
 /// Only per-run dependencies. No path or timing data is stored in the objective.
 pub(super) struct Cutting<'a> {
-    pub cut_feed: f64,
-    pub entry_feed: f64,
-    pub ramp_feed: f64,
+    pub feeds: MoveFeeds,
     part: &'a chipwise_geom::TriMesh,
     projection: Option<(&'a chipwise_geom::TriMesh, f64)>,
     /// Non-cutting components as height above the tip and radius.
@@ -276,35 +274,17 @@ pub(super) fn resolve<'a>(
                 .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
         })
         .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
-    // Feeds affect both cutting geometry and the cost of travel.
+    // These rates choose geometry. A change needs a new plan, even if
+    // two roles shared a rate or were both published as Link. Retain a
+    // plan only while the whole resolved schedule is unchanged.
     let operation = input.operation;
     let machine_feed = input.machine.max_feed_mm_min;
-    if !operation.ask(Arc::new(move |operation| {
-        feeds(operation, machine_feed).is_ok()
-    })) {
-        return Err(feeds(operation, machine_feed).expect_err("the feeds were refused"));
+    let planned = feeds(operation.read_for_questions(), machine_feed);
+    if operation.stamping() {
+        let expected = planned.clone();
+        operation.ask(Arc::new(move |op| feeds(op, machine_feed) == expected));
     }
-    use chipwise_toolpath::MoveKind as Kind;
-    let stamp = |index: usize, kinds: &'static [Kind]| {
-        operation
-            .stamp(
-                kinds,
-                Arc::new(move |operation| {
-                    feeds(operation, machine_feed)
-                        .ok()
-                        .map(|feeds| feeds[index])
-                }),
-            )
-            .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
-    };
-    let cut_feed = stamp(0, &[Kind::Cut, Kind::Retract, Kind::Link])?;
-    // A plunge through cleared space is published as a Link.
-    let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
-    let ramp_feed = stamp(2, &[Kind::Ramp])?;
-    let planned = [cut_feed, entry_feed, ramp_feed];
-    operation.ask(Arc::new(move |operation| {
-        feeds(operation, machine_feed).is_ok_and(|feeds| feeds == planned)
-    }));
+    let planned = planned?;
     // Protect all upward flats in the cutting chart, including the top
     // of the part under excess stock and islands inside a boundary.
     // The picks and setup independently determine which depths to visit.
@@ -485,9 +465,7 @@ pub(super) fn resolve<'a>(
             projection: (params.bottom_allowance > 0.0)
                 .then(|| input.part.roughing_projection_mesh())
                 .flatten(),
-            cut_feed,
-            entry_feed,
-            ramp_feed,
+            feeds: planned,
             collars: input.tool.map(collars).unwrap_or_default(),
         },
     ))
@@ -877,9 +855,7 @@ impl Recipe<'_> {
         // are never assumed clear on the strength of a bounding box.
         Ok(PostedModel {
             blank_max,
-            cut_feed_mm_min: self.cutting.cut_feed,
-            entry_feed_mm_min: self.cutting.entry_feed,
-            ramp_feed_mm_min: self.cutting.ramp_feed,
+            feeds: self.cutting.feeds,
             flute_length_mm: ctx.cutter.flute_length(),
         })
     }
@@ -1711,8 +1687,7 @@ fn section_frame(
     Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())
 }
 
-// The last segment of a lift is fed down as a Link. The column at
-// its destination covers the faster descent leading into it as well.
+// The column at the landing covers the faster descent leading into it.
 fn check_drops(
     axis: f64,
     mut previous: Option<PathPoint>,
@@ -1723,7 +1698,7 @@ fn check_drops(
         if matches!(point.kind, MoveKind::Cut | MoveKind::Ramp) {
             break;
         }
-        if point.kind == MoveKind::Link
+        if point.kind == MoveKind::Landing
             && point.z_chart_depth < axis
             && previous
                 .is_some_and(|p| p.xy() == point.xy() && p.z_chart_depth > point.z_chart_depth)
@@ -1878,10 +1853,8 @@ fn ramp_angle_deg(operation: PlanOperation<'_>) -> Result<Option<f64>, String> {
     params::ramp_angle_deg(operation.resolved(params::RAMP_ANGLE.key()))
 }
 
-/// The cut, entry and ramp feeds a roughing operation's settings ask for,
-/// mm/min. A ramp feed not set on the toolpath is the entry ramp feed every
-/// strategy takes from the cutting data's slot feed, within `machine_feed`.
-pub(super) fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<[f64; 3], String> {
+/// One resolved schedule for pricing, auditing and publishing the operation.
+fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<MoveFeeds, String> {
     let number = |key| {
         super::resolved(operation, key)
             .as_f64()
@@ -1907,7 +1880,29 @@ pub(super) fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<[
                 angle,
             )
         });
-    Ok([cut, entry, ramp])
+    // The adaptive kernel keeps both rolls in the loaded cutting stroke.
+    let lead = cut;
+    let link = match super::resolved(operation, params::NO_ENGAGEMENT_FEED.key()) {
+        Value::Null => chipwise_cam::spec::adaptive::default_no_engagement_feed(cut, lead, lead),
+        value => params::NO_ENGAGEMENT_FEED
+            .decode(Some(value))
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or("No-engagement feed must be positive.")?,
+    };
+    if link > machine_feed {
+        return Err(format!(
+            "No-engagement feed of {link} mm/min exceeds the machine limit of {machine_feed} mm/min."
+        ));
+    }
+    Ok(MoveFeeds {
+        cut,
+        lead,
+        plunge: entry,
+        ramp,
+        link,
+        retract: cut,
+        rapid: None,
+    })
 }
 
 /// Bound the division count before converting it to an allocation size.
@@ -2169,7 +2164,7 @@ mod tests {
         let lift = [
             at(1., MoveKind::Rapid),
             at(-2.5, MoveKind::Descent),
-            at(-3., MoveKind::Link),
+            at(-3., MoveKind::Landing),
             at(-3., MoveKind::Cut),
         ];
         let check = |width| {

@@ -12,10 +12,14 @@ pub enum MoveKind {
     Rapid,
     Ramp,
     Cut,
-    Link,
-    /// Fed straight down through air the tool has cleared, at the travel
-    /// feed. It stops short of the floor: the last of the drop is a Link.
+    /// The unloaded middle of a same-depth return, subject to the live audit.
+    StayDown,
+    /// Lateral feed after lifting, below the certified rapid plane.
+    Crossing,
+    /// Fed straight down through air the tool has cleared, stopping short
+    /// of the floor. The final approach uses the plunge feed.
     Descent,
+    Landing,
     Retract,
 }
 
@@ -96,10 +100,7 @@ impl Level {
 /// Feeds and blank extent of the operation being planned, in its chart.
 #[derive(Clone, Copy)]
 pub struct PostedModel {
-    pub cut_feed_mm_min: f64,
-    pub entry_feed_mm_min: f64,
-    /// Feed for helical and ramped descents.
-    pub ramp_feed_mm_min: f64,
+    pub feeds: chipwise_camcore::pipeline::MoveFeeds,
     pub flute_length_mm: f64,
     pub blank_max: [f64; 3],
 }

@@ -167,6 +167,30 @@ pub fn derived_parameters(
         }
     }
     if op.kind == spec::targets::ROUGHING {
+        let cutting = fields::FEED.native;
+        if let Some(feed) = op
+            .overrides
+            .get(cutting)
+            .or_else(|| op.params[cutting].get("value"))
+            .or_else(|| calculated.get(cutting))
+            .and_then(Value::as_f64)
+            .or_else(|| op.recipe.map(|recipe| recipe.feed))
+        {
+            add(
+                &fields::NO_ENGAGEMENT_FEED,
+                &json!(spec::adaptive::default_no_engagement_feed(feed, feed, feed)),
+                "calc",
+            );
+        }
+        if let Some(diameter) = tool["diameter"].as_f64()
+            && let Ok(heights) = spec::heights::Heights::from_overrides(&op.overrides)
+            && let Some(distance) = spec::adaptive::default_stay_down_distance(
+                diameter,
+                heights.and_then(|h| h.retraction),
+            )
+        {
+            add(&fields::STAY_DOWN, &json!(distance), "auto");
+        }
         add(
             &fields::ADAPTIVE_TRAVERSAL,
             &json!(spec::adaptive::Traversal::default().as_str()),
