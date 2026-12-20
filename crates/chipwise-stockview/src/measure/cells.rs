@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_geom::{Aabb3, Point3, PointIn, Vec3, VecIn};
+use chipwise_trig::hypot;
 
 use crate::{Occupancy, PlaneFrame, Result, StockError, StockView};
 
@@ -531,7 +532,7 @@ impl Geometry {
         let offsets = (self.centre - self.hull.min)
             .abs()
             .max((self.hull.max - self.centre).abs());
-        let reach = offsets.x.hypot(offsets.y).hypot(offsets.z);
+        let reach = hypot(hypot(offsets.x, offsets.y), offsets.z);
         let reserve = 64.0 * f64::EPSILON * reach.max(self.centre.abs().max_element()).max(1.0);
         radius > reach + reserve
     }

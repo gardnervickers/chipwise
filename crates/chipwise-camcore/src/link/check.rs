@@ -3071,7 +3071,8 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
-    /// A fed join inside one pass: only the fixed scene needs clearance.
+    /// A fed cut inside one pass may engage stock. Check the machine and
+    /// sweep the whole assembly against the fixed scene and avoid zones.
     pub(super) fn join_clear(&self, from: ToolPose, to: ToolPose) -> Result<bool, PlanError> {
         if from.axis.angle_to(&to.axis) >= std::f64::consts::PI - ANGULAR_EPS {
             return Ok(false);

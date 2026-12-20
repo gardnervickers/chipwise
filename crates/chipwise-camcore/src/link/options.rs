@@ -618,8 +618,9 @@ pub struct TransferOptions {
     /// Feed a join across consecutive contact breaks between adjacent cuts
     /// from one directed guide in the current resolution. Consecutive breaks
     /// may share an accepted pose with no cutting chord. An omitted cutting
-    /// piece or rejected pose breaks the sequence. The join checks the fixed scene and stays
-    /// within the stay-down limit. Default is false.
+    /// piece or rejected pose breaks the sequence. The join may cut stock.
+    /// It checks the fixed scene and stays within the stay-down limit.
+    /// Default is false.
     pub join_contact_transitions: bool,
 }
 

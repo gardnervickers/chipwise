@@ -1257,6 +1257,7 @@ impl State {
         let from = previous.pose();
         let to = lead.outer;
         let d = from.tip.distance(to.tip);
+        let chord_fits = transfer::within_stay_down(checks.options, || d);
         let corner = previous.pass == pass.info.id
             && previous.split == Some(SplitReason::AxisCorner)
             && pass.split_before == Some(SplitReason::AxisCorner)
@@ -1270,9 +1271,8 @@ impl State {
                         .and_then(|s| s.first().copied()),
                 )
                 .is_none_or(|(a, b)| (a - b).abs() <= CURVE_EPS));
-        // This prepared cut may continue only to the original piece on the
-        // other side of its own contact interval. The accepted cut accounts
-        // for stock and the join checks the fixed scene.
+        // This is a cutting move across a contact change. Only the live
+        // resolver can identify the adjacent piece on the same guide.
         if checks.options.transfers.join_contact_transitions
             && previous.cut_here
             && checks
@@ -1280,7 +1280,7 @@ impl State {
                 .is_next(previous.prepared_next, pass)
             && previous.lead.outermost().is_none()
             && lead.outermost().is_none()
-            && d <= checks.options.stay_down_reach()
+            && chord_fits
         {
             stats::link_candidate();
             if d <= CURVE_EPS && from.axis == to.axis {
@@ -1301,7 +1301,6 @@ impl State {
                 return Ok(Some(connection));
             }
         }
-        let chord_fits = transfer::within_stay_down(checks.options, || d);
         if corner && d <= CURVE_EPS && chord_fits && from.axis.angle_to(&to.axis) > ANGULAR_EPS {
             stats::link_candidate();
             if checks.pivot(from, to)? {
