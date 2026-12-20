@@ -1,4 +1,7 @@
+mod band;
 mod columns;
+
+pub use band::{BandObservation, CuttingBand};
 
 use std::{
     collections::HashMap,
@@ -441,7 +444,8 @@ fn swept_clear(
     margin: f64,
     excludes: impl Fn(Aabb3) -> bool,
 ) -> bool {
-    let Some(mut sweep) = Sweep::new(stock, bounds, path, margin, excludes) else {
+    let tips = path.fixed_axis_bounds().map(|(bounds, _)| bounds);
+    let Some(mut sweep) = Sweep::new(stock, bounds, path, tips, margin, excludes) else {
         return false;
     };
     let bands = tool.bounding_cylinders();
@@ -577,25 +581,51 @@ fn swept_above(
     let Some((tips, axis)) = path.fixed_axis_bounds() else {
         return StockAbove::Unresolved;
     };
-    let Some(mut sweep) = Sweep::new(stock, bounds, path, 0.0, excludes) else {
+    let Some(sweep) = Sweep::new(stock, bounds, path, Some(tips), 0.0, excludes) else {
         return StockAbove::Unresolved;
     };
-    let axis = axis.get();
-    let top = (bounds.max - tips.min).dot(axis.max(Vec3::ZERO))
-        + (bounds.min - tips.max).dot(axis.min(Vec3::ZERO));
+    let up = axis.get();
+    let top = (bounds.max - tips.min).dot(up.max(Vec3::ZERO))
+        + (bounds.min - tips.max).dot(up.min(Vec3::ZERO));
     if !top.is_finite() || !height.is_finite() || !radius.is_finite() || radius <= 0.0 {
         return StockAbove::Unresolved;
     }
     if top <= height {
         return StockAbove::Clear { top_bound_mm: top };
     }
-    let band = BoundingCylinder {
-        z_low: height,
-        z_high: top,
-        r_max: radius,
+    let band = cutting_cylinder(height, top, radius);
+    match band_sweep(sweep, band, axis.get()) {
+        Cell::Clear => StockAbove::Clear { top_bound_mm: top },
+        Cell::Occupied { tip, point } => StockAbove::Occupied { tip, point },
+        // An inconclusive subdivision can still have a direct material
+        // witness, including along an inclined move with a cardinal tool.
+        // Keep the existing witness policy here. A finishing caller can
+        // retry an unresolved sweep at its permitted inset radius.
+        Cell::Unresolved => match sampled_stock_above(stock, path, height, top, radius) {
+            Some((tip, point)) => StockAbove::Occupied { tip, point },
+            None => StockAbove::Unresolved,
+        },
+    }
+}
+
+fn cutting_cylinder(z_low: f64, z_high: f64, r_max: f64) -> BoundingCylinder {
+    BoundingCylinder {
+        z_low,
+        z_high,
+        r_max,
         role: SegmentRole::Cutting,
-    };
-    sweep.planar = PlanarSweep::new(path);
+    }
+}
+
+/// Whole-volume certificates and the existing cell witness, for either a
+/// finite cutter band or a band ending at the stock enclosure.
+fn band_sweep(
+    mut sweep: Sweep<'_, impl Fn(Aabb3) -> bool>,
+    band: BoundingCylinder,
+    axis: Vec3,
+) -> Cell {
+    let radius = band.r_max;
+    sweep.planar = PlanarSweep::new(sweep.path);
     sweep.check_cutting_history = true;
     let mut result = sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius));
     if matches!(result, Cell::Unresolved)
@@ -609,25 +639,21 @@ fn swept_above(
         sweep.column_axis = Some(axis.abs().max_position());
         result = sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius));
     }
-    // Part-frame boxes can run out of budget beside an inclined wall or
-    // along a ramp. Try proving the same volume from the actual cuts, in
-    // the cutter's frame. Never override a material witness.
+    // This certificate extends up to the stock enclosure. It can also
+    // certify a shorter finite band, without changing the positive search.
     if matches!(result, Cell::Unresolved)
-        && columns::cleared(stock, bounds, path, axis, height, radius)
+        && columns::cleared(
+            sweep.stock,
+            sweep.bounds,
+            sweep.path,
+            axis,
+            band.z_low,
+            radius,
+        )
     {
-        result = Cell::Clear;
+        return Cell::Clear;
     }
-    match result {
-        Cell::Clear => StockAbove::Clear { top_bound_mm: top },
-        Cell::Occupied { tip, point } => StockAbove::Occupied { tip, point },
-        // An inconclusive subdivision can still have a direct material
-        // witness, including along an inclined move with a cardinal tool.
-        // No number of missed samples proves absence.
-        Cell::Unresolved => match sampled_stock_above(stock, path, height, top, radius) {
-            Some((tip, point)) => StockAbove::Occupied { tip, point },
-            None => StockAbove::Unresolved,
-        },
-    }
+    result
 }
 
 fn is_cardinal(axis: Vec3) -> bool {
@@ -921,6 +947,7 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         stock: &'a dyn StockView,
         bounds: Aabb3,
         path: &'a dyn PoseCurve,
+        tip_bounds: Option<Aabb3>,
         margin: f64,
         excludes: F,
     ) -> Option<Self> {
@@ -937,7 +964,7 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
             bounds,
             excludes,
             path,
-            tip_bounds: path.fixed_axis_bounds().map(|(bounds, _)| bounds),
+            tip_bounds,
             planar: None,
             column_axis: None,
             check_cutting_history: false,

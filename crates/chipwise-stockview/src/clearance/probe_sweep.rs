@@ -22,7 +22,7 @@ use crate::{Presence, Region, StockView};
 /// How far stock may reach into the widened tool and be ignored: a
 /// nanometre. It has to exceed the rounding of the test, so that a tool
 /// resting exactly on a plane it cut is clear of that plane.
-const PROBE_TOLERANCE_MM: f64 = 1e-6;
+pub(super) const PROBE_TOLERANCE_MM: f64 = 1e-6;
 /// Whether the swept assembly stays clear of stock, with the meaning of
 /// [swept_stock_clear]: every band is widened by `margin` in all directions,
 /// and with `cutting` only the non-cutting bands have to clear.

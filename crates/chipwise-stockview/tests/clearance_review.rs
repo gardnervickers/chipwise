@@ -1645,3 +1645,46 @@ fn level_arc_certifies_columns_beside_earlier_cut() {
         }
     }
 }
+
+#[test]
+fn native_cutting_band_samples_stock_and_proves_a_committed_slot() {
+    use chipwise_stockview::{BandObservation, CuttingBand};
+
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds(p(-3.0, -3.0, -1.0), p(3.0, 3.0, 2.0))),
+        settings(0.1),
+    )
+    .unwrap();
+    let tools = table(&[("flat", flat(0.65, 3.0))]);
+    let cut = path(
+        "slot",
+        "flat",
+        vec![lines(Unit3::Z, &[p(-2.0, 0.0, 0.0), p(2.0, 0.0, 0.0)])],
+    );
+    let slotted = commit(&stock, &cut, &tools);
+    let band = CuttingBand {
+        from: p(-1.5, 0.0, 0.0),
+        to: p(1.5, 0.0, 0.0),
+        axis: Unit3::Z,
+        radius_mm: 0.35,
+        low_mm: 0.2,
+        high_mm: 1.0,
+    };
+    assert!(!band.proves_clear(&stock, 0.01));
+    assert!(matches!(
+        band.observe(&stock),
+        BandObservation::Sampled { .. }
+    ));
+    assert!(band.proves_clear(&slotted, 0.01));
+    assert_eq!(band.observe(&slotted), BandObservation::Clear);
+
+    let beside = CuttingBand {
+        from: band.from + p(0.0, 1.3, 0.0),
+        to: band.to + p(0.0, 1.3, 0.0),
+        ..band
+    };
+    assert!(matches!(
+        beside.observe(&slotted),
+        BandObservation::Sampled { .. }
+    ));
+}

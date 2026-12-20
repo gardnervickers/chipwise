@@ -7,7 +7,7 @@ use chipwise_camcore::{
     pattern::PreparedJudge,
 };
 use chipwise_geom::{Aabb2, Point3, PointIn, Unit3};
-use chipwise_stockview::Region;
+use chipwise_stockview::CuttingBand;
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
 use crate::section::{LevelGap, MoveKind, PathPoint, PostedModel};
@@ -35,23 +35,26 @@ impl AxialLimit {
         to: Point3,
     ) -> bool {
         if self.flute <= self.stepdown {
-            return true;
+            // No part of a valid flute extends above the allowed depth.
+            return from.is_finite()
+                && to.is_finite()
+                && self.stepdown.is_finite()
+                && self.flute.is_finite()
+                && self.flute > 0.0
+                && self.radius.is_finite()
+                && self.radius > 0.0
+                && self.tolerance.is_finite()
+                && self.tolerance > 0.0;
         }
-        // Cover the upper band even when the stock probe insets its
-        // cylinder by tolerance and the band is thinner than that.
-        let rounding = 64.0
-            * f64::EPSILON
-            * (1.0 + from.abs().max(to.abs()).max_element() + self.flute + self.radius);
-        let pad = self.tolerance + rounding;
-        let up = (self.stepdown - pad) * axis.get();
-        let region = Region::FlatCutterSweep {
-            from: from + up,
-            to: to + up,
+        CuttingBand {
+            from,
+            to,
             axis,
-            radius: self.radius + pad,
-            flute: self.flute - self.stepdown + 2.0 * pad,
-        };
-        stock.proves_clear(&region, self.tolerance)
+            radius_mm: self.radius,
+            low_mm: self.stepdown,
+            high_mm: self.flute,
+        }
+        .proves_clear(stock, self.tolerance)
     }
 }
 

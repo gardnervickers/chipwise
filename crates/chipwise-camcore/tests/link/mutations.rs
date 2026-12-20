@@ -1588,3 +1588,54 @@ fn a_round_bar_links_the_same_in_any_part_frame() {
         }
     }
 }
+
+#[test]
+fn finish_wall_retries_inside_the_tangent_stock_band() {
+    use chipwise_geom::Curve3;
+    use chipwise_stockview::{StockAbove, swept_stock_above};
+
+    let from = Point3::new(-1.0, 0.0, 0.0);
+    let to = Point3::new(1.0, 0.0, 0.0);
+    let tolerance = audit::BUDGET.total();
+    let mut policy = finish_options(0.1);
+    policy.stock.finish_wall = true;
+    let limits = policy.stock.finish.as_mut().unwrap();
+    limits.skin_mm = 0.1;
+    limits.max_width_mm = 0.01;
+    let radius = 0.25 - (0.01 + tolerance);
+    let stock_at = |wall| {
+        let blank = StockBlank::Box(Aabb3 {
+            min: Point3::new(-0.3, wall, -0.25),
+            max: Point3::new(0.3, 0.7, 0.6),
+        });
+        AnalyticStock::new(blank, tolerance).unwrap()
+    };
+    let motion = crate::pipeline::FixedAxisCurve::new(Curve3::Line { from, to }, Unit3::Z);
+    let tangent = stock_at(radius);
+    let above =
+        |stock: &dyn StockView, rad| swept_stock_above(stock, &motion, 0.1 + tolerance, rad);
+    assert_eq!(above(&tangent, radius), StockAbove::Unresolved);
+    assert!(matches!(
+        above(&tangent, radius - tolerance),
+        StockAbove::Clear { .. }
+    ));
+
+    let coupon = Coupon::new(Aabb3::from_points([Point3::ZERO]), vec![row(0, from, to)]);
+    let intrusive = stock_at(radius - 2.0 * tolerance);
+    assert!(matches!(
+        above(&intrusive, radius),
+        StockAbove::Occupied { .. }
+    ));
+    for scoped in [false, true] {
+        policy.stock.local_clearance = scoped;
+        coupon.try_plan(&tangent, policy.clone(), None).unwrap();
+        let error = coupon
+            .try_plan(&intrusive, policy.clone(), None)
+            .unwrap_err();
+        assert_eq!(error.kind, PlanErrorKind::ExcessFinishStock);
+        assert_eq!(
+            error.finish_stock.unwrap().dimension,
+            FinishStockLimit::Width
+        );
+    }
+}
