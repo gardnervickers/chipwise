@@ -73,29 +73,6 @@ export function inWork(item, setup) {
 
 const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
 
-// Whether two work-frame boxes share any volume or touch, as a clamp
-// resting on the stock top does.
-const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] <= b.max[i] && b.min[i] <= a.max[i]);
-
-// A block that touches neither the stock nor the workholding: right for a
-// clamp beside the part, but a block meant to sit on the part has likely been
-// entered in the wrong coordinates (#50).
-export function clearOfEverything(item, setup, auto = [], authored = []) {
-  const work = inWork(item, setup);
-  if (!work.center || !work.size) return false;
-  const box = boxOf(work);
-  const stock = setup.stockBounds;
-  if (stock && overlaps(box, stock)) return false;
-  // A plate can touch a separate spacer even when it is below the stock.
-  // This is only a placement hint. The kernel assesses support contact.
-  if (item.stockBottomGap > 0 && authored.some((other) => {
-    if (other.id === item.id || other.kind !== 'box' || !forSetup(other, setup.id)) return false;
-    const spacer = inWork(other, setup);
-    return spacer.center && spacer.size && overlaps(box, boxOf(spacer));
-  })) return false;
-  return !auto.some((other) => other.center && other.size && overlaps(box, boxOf({...other, zMin:other.zMin ?? -Infinity, zMax:other.zMax ?? Infinity})));
-}
-
 // The job's item list after one change in this setup's control, or an error.
 export function itemsAfter(jobItems, setup, change) {
   const items = structuredClone(jobItems ?? []);

@@ -1,13 +1,13 @@
 //! Keep each readiness warning attached to its targets even when the
 //! printed checks combine lines or the warning appears beside an operation.
 use super::{
-    covered_operation_target, place, plan_leftover, readiness_target_text, repeats_problem,
-    setup_of, skipped_feature, Operation,
+    Operation, covered_operation_target, place, plan_leftover, readiness_target_text,
+    repeats_problem, setup_of, skipped_feature,
 };
-use crate::format::sentence;
+use crate::format::{compact, sentence};
 use crate::input::{Job, Note, NoteDetails, NoteTarget, Problem, WarningTool};
 use crate::model::{check_tag, first, problem_text};
-use chipwise_finding::Code;
+use chipwise_finding::{Code, Frame};
 use serde::Serialize;
 
 /// A warning the sheet shows, by its cause and what it is about, apart from
@@ -25,10 +25,10 @@ pub struct Warning {
     /// The planner's code for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning_code: Option<String>,
-    /// The replay finding's code.
+    /// The underlying finding's code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finding_code: Option<Code>,
-    /// Identity of the finding of the current verification, as in
+    /// Identity of the planning or current verification finding, as in
     /// `findings` where that lists its evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finding: Option<String>,
@@ -59,9 +59,9 @@ pub struct Warning {
     /// Where it is, as the sheet numbers it.
     #[serde(skip)]
     place: String,
-    /// It is a verification row, which always says where it is.
+    /// A verification or located planning row always says where it is.
     #[serde(skip)]
-    verified: bool,
+    show_place: bool,
 }
 
 impl Warning {
@@ -155,8 +155,9 @@ fn target_warning(
         .flatten();
     // Some hosts send just the local problem number. Recover any missing
     // entities from that revision, keeping more specific readiness targets.
-    let finding = problem
-        .and_then(|p| p.finding_evidence.as_ref())
+    let planning_evidence = target.finding_evidence();
+    let finding = planning_evidence
+        .or_else(|| problem.and_then(|p| p.finding_evidence.as_ref()))
         .map(|e| &e.finding);
     let op_id = first(
         &target.op,
@@ -181,6 +182,17 @@ fn target_warning(
     };
     let listed =
         check_tag(&note.status, "Note") != "Note" || !covered_operation_target(job, note, target);
+    let site = planning_evidence
+        .and_then(|evidence| evidence.finding.at)
+        .filter(|at| at.frame == Frame::Setup);
+    let mut place = place(job, setup, op, fixture);
+    if let Some(at) = site {
+        let [x, y, z] = at.xyz.map(compact);
+        if !place.is_empty() {
+            place.push_str(", ");
+        }
+        place.push_str(&format!("work X{x} Y{y} Z{z} mm"));
+    }
     Warning {
         kind: note.kind.clone(),
         tool: target.tool.clone(),
@@ -189,8 +201,11 @@ fn target_warning(
         finding_code: target
             .finding_code
             .clone()
+            .or_else(|| planning_evidence.map(|evidence| evidence.finding.code.clone()))
             .or_else(|| problem.and_then(|p| p.code().cloned())),
-        finding: problem.and_then(|p| given(p.finding_id())),
+        finding: planning_evidence
+            .map(|evidence| evidence.id.clone())
+            .or_else(|| problem.and_then(|p| given(p.finding_id()))),
         setup: setup.map(str::to_owned),
         op: given(op_id),
         fixture: given(fixture),
@@ -201,8 +216,8 @@ fn target_warning(
         text: words(&text),
         note: index,
         listed,
-        place: place(job, setup, op, fixture),
-        verified: problem.is_some(),
+        place,
+        show_place: problem.is_some() || site.is_some(),
     }
 }
 
@@ -254,7 +269,7 @@ pub(super) fn collect(job: &Job, problems: &[Problem]) -> Vec<Warning> {
     }
     for warning in &mut warnings {
         let repeated = counts[&warning.text] > 1;
-        if !warning.place.is_empty() && (warning.verified || repeated) {
+        if !warning.place.is_empty() && (warning.show_place || repeated) {
             warning.text = sentence(&format!(
                 "{} ({})",
                 warning.text.trim_end_matches('.'),

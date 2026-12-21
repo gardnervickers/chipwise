@@ -340,7 +340,9 @@ export function syncMark() {
   if (m.op && !op) { S.mark = null; viewport.setMarker(null); return; }
   if (op?.enabled === false) { viewport.setMarker(null); return; }
   if (S.issues?.asked !== S.job!.rev || S.issues.loading) { viewport.setMarker(null); return; }
-  const issue = S.issues.issues?.find((i: any) => (i.target?.op ?? i.op?.id ?? null) === m.op && i.title === m.title);
+  const issue = S.issues.issues?.find((i: any) => m.fixture
+    ? i.code === m.code && i.target?.fixture === m.fixture && i.target?.setup === m.setup
+    : (i.target?.op ?? i.op?.id ?? null) === m.op && i.title === m.title);
   const at = m.item == null ? issue?.at : issue?.items?.find((x: any) => x.text === m.item)?.at;
   if (!at?.xyz) S.mark = null;
   viewport.setMarker(at?.xyz ?? null);
@@ -350,10 +352,12 @@ export function syncMark() {
 // `item` names the one place of the issue that was picked.
 export function showIssue(issue: any, item: any = null) {
   closeMenu();
-  S.mark = {kind:'issue', op:issue.target?.op ?? issue.op?.id ?? null, title:issue.title, item:item?.text ?? null};
   const t = {...(issue.target ?? {})};
   if (!t.op && issue.op?.id) t.op = issue.op.id;
   if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
+  const keepOut = issue.code === 'plan.detached_keep_out';
+  S.mark = {kind:'issue', op:t.op ?? null, title:issue.title, item:item?.text ?? null,
+    fixture:keepOut ? t.fixture : null, setup:t.setup, code:issue.code};
   // An issue a setup step fixes opens that setup's panel.
   if (t.setup && t.step && S.manifest!.setupRoute.some((s: any) => s.id === t.step)) {
     S.mark = null;
@@ -361,7 +365,8 @@ export function showIssue(issue: any, item: any = null) {
     openPanel({kind:'setup', id:t.setup, tab:'wcs'});
     return;
   }
-  if (t.op && S.doc.ops.has(t.op)) select(t.op);
+  if (keepOut && t.setup) openPanel({kind:'setup', id:t.setup, tab:'hold'});
+  else if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);
   // Problem IDs belong to one verification. A previous plan can still be

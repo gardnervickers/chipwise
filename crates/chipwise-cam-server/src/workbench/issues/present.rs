@@ -353,6 +353,9 @@ fn rewrite(job: &Job, row: Value) -> Value {
     if row["workholdingFindings"].is_array() {
         issue["workholdingFindings"] = row["workholdingFindings"].clone();
     }
+    if let Some(evidence) = row.pointer("/diagnostic/findingEvidence") {
+        issue["findingEvidence"] = evidence.clone();
+    }
     // The typed findings behind this row, kept while rows merge.
     issue["findings"] = json!(row["finding"].as_str().into_iter().collect::<Vec<_>>());
     issue["setup"] = setup_id.map_or(
@@ -659,6 +662,9 @@ fn explain(
     }
     if row["kind"] == "vise_grip" {
         return ("Check the vise grip".into(), text.to_owned());
+    }
+    if row["code"] == chipwise_finding::code::DETACHED_KEEP_OUT.as_str() {
+        return ("Check keep-out placement".into(), text.to_owned());
     }
     if matches!(
         row["kind"].as_str(),

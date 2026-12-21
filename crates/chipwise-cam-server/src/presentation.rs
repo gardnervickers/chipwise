@@ -755,7 +755,8 @@ fn listed_plan_note(note: &Value, verified: bool) -> bool {
             | "workholding_adequacy_warning"
             | "vise_grip"
             | "chip_evacuation"
-            | "finish_engagement",
+            | "finish_engagement"
+            | "detached_keep_out",
         ) => true,
         Some("rubbing") => serde_json::from_value::<chipwise_feeds::Cause>(note["cause"].clone())
             .is_ok_and(|cause| calculator_notes::is_problem(cause.code)),
@@ -854,7 +855,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         let scope = match kind.as_str() {
             "chip_evacuation" | "leftOut" | "rubbing" | "finish_engagement"
             | "incomplete_chamfer" => note["target"]["op"].as_str(),
-            "workholding_adequacy_warning" | "vise_grip" | "machine_fit" => {
+            "workholding_adequacy_warning" | "vise_grip" | "machine_fit" | "detached_keep_out" => {
                 note["target"]["setup"].as_str()
             }
             _ => None,

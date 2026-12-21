@@ -2875,7 +2875,7 @@ fn plan_job(
         }
     }
     for blocker in fixtures::rotary_blockers(&job.setups, bar_blank)
-        .chain(fixtures::plan_blockers(&geometry, &job.stock))
+        .chain(fixtures::plan_blockers(&geometry, &job.stock, bar_blank))
     {
         blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
         blockers.push(blocker);
@@ -2924,6 +2924,12 @@ fn plan_job(
         .map(|warning| json!(warning.to_string()))
         .collect();
     notes.extend(adequacy_notes);
+    notes.extend(fixtures::detached_keep_out_notes(
+        &geometry,
+        &job.fixtures,
+        &job.stock,
+        bar_blank,
+    ));
     notes.extend(engagement_notes);
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
         && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");

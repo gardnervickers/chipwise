@@ -7,7 +7,7 @@ import { CornerBlend } from '../CornerBlend.tsx';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { axisMap, barSize, boxRows, lineAxis, minimumExtra, needsPartBody, orientPlacement, reimportLines, rotaryWords, stockKind, stockRotation } from '../../../contracts/setuppanel.js';
-import { PLACES, PRESETS, clearOfEverything, fixtureSeat, forSetup, inWork } from '../../../contracts/items.js';
+import { PLACES, PRESETS, fixtureSeat, forSetup, inWork } from '../../../contracts/items.js';
 import { originWords } from '../../../contracts/snaps.js';
 import { stateOf, widgetOf } from '../../../contracts/fields.js';
 import { S, toast, version } from '../../app/state.ts';
@@ -543,6 +543,9 @@ function Items({setup, editable}: {setup: any, editable: boolean}) {
   const mine = (S.items ?? S.job?.fixtures?.items ?? []).filter((item: any) => forSetup(item, setup.id));
   const ids = new Set(mine.map((item: any) => item.id));
   const auto = (setup.fixtures?.items ?? []).filter((item: any) => !ids.has(item.id));
+  const detached = new Map<string, string>((S.job?.readiness?.notes ?? [])
+    .filter((note: any) => note.diagnostic?.findingEvidence?.code === 'plan.detached_keep_out' && note.target?.setup === setup.id)
+    .map((note: any) => [note.target.fixture, String(note.text)] as const));
   const change = (c: any) => changeItems(setup, c);
   return <div class="jp-items">
     {mine.length > 0 && <p class="note jp-small">{setup.wcs ?? 'Work'} work coordinates</p>}
@@ -577,7 +580,7 @@ function Items({setup, editable}: {setup: any, editable: boolean}) {
         {fixed && <p class="note jp-small">{fixed === 'z1'
           ? 'Z to follows the stock bottom minus the gap to the hard fixture. Spacers and clamps are separate fixtures. Backing is not simulated.'
           : 'Z from follows the stock top. Use a keep-out block for independent Z limits.'}</p>}
-        {clearOfEverything(item, setup, auto, mine) && <p class="note warn jp-small">Touches neither the stock nor the workholding.</p>}
+        {detached.has(item.id) && <p class="note warn jp-small">{detached.get(item.id)}</p>}
         {!item.setup && <p class="note jp-small">Applies to every setup.</p>}
       </div>;
     })}

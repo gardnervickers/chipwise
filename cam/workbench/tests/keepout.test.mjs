@@ -1,9 +1,8 @@
-// The keep-out editor says which coordinates it uses, flags a block that
-// touches nothing, and quick edits build on each other (#50).
+// Keep-out editor placement, seating and overlapping quick edits.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clearOfEverything, inWork, itemsAfter } from '../contracts/items.js';
+import { inWork, itemsAfter } from '../contracts/items.js';
 
 const setup = {id:'top', wcs:'G54', stockBounds:{min:[0, 0, -20], max:[100, 60, 0]},
   fixtures:{items:[{id:'jaw', name:'Parallel', kind:'box', center:[50, -10], size:[100, 8], zMin:-25, zMax:-18}]}};
@@ -42,7 +41,6 @@ test('a seated plate follows the incoming stock, including after a flip and a qu
   const saved = {...plate, zMin:42, zMax:47};
   const shown = inWork(saved, side);
   assert.deepEqual([shown.zMin, shown.zMax], [-37, -32]);
-  assert.equal(clearOfEverything(saved, side), false);
   const edited = itemsAfter([saved], side, {id:plate.id, part:'z0', value:'-40'}).items[0];
   assert.deepEqual([edited.zMin, edited.zMax], [32, 40]);
   assert.equal(edited.seat, 'stockBottom');
@@ -60,7 +58,6 @@ test('clamps follow stock top while a free keep-out keeps both Z limits', () => 
   const [moved] = itemsAfter(lower, taller, {id:free.id, part:'z1', value:'-42'}).items;
   const box = inWork(moved, taller);
   assert.deepEqual([box.zMin, box.zMax], [-47, -42]);
-  assert.equal(clearOfEverything(moved, taller), true);
 });
 
 test('a gap follows incoming stock and quick edits use the new seat without moving other fixtures', () => {
@@ -78,10 +75,6 @@ test('a gap follows incoming stock and quick edits use the new seat without movi
   const next = {...setup, stockBounds:{min:[0,0,-12], max:[100,60,0]}};
   const moved = inWork(thicker[0], next);
   assert.deepEqual([moved.zMin, moved.zMax], [-33, -14.5]);
-  assert.equal(clearOfEverything(thicker[0], next), true);
-  const spacer = block([30, 30], [8, 8], [-14.5, -12]);
-  assert.equal(clearOfEverything(thicker[0], next, [], [...thicker, spacer]), false);
-  assert.equal(clearOfEverything(thicker[0], next, [], [...thicker, {...spacer, setup:'other'}]), true);
 });
 
 test('a remounted plate uses the work-frame thickness before applying the gap', () => {

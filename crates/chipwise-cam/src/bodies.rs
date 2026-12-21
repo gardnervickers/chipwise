@@ -1039,6 +1039,7 @@ mod tests {
                     mesh: mesh.clone(),
                     authored: Box::default(),
                 },
+                None,
             )
         };
         assert!(blockers(2.).is_empty());

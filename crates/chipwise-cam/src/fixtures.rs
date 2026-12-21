@@ -1,5 +1,6 @@
 //! Workholding authored in the job, resolved in each setup's work frame.
 use crate::{Bounds, SetupFixture, Workholding, plan};
+use chipwise_finding::{At, Body, Class, Finding, FindingEvidence, Frame, Severity, code};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -1461,12 +1462,14 @@ pub fn lowest_side_depth(setup: &Value) -> Option<f64> {
 fn bodies_clear(
     setup: &Value,
     blank: &crate::Stock,
+    bar: Option<crate::BarBlank>,
     stock: Bounds,
     item: &Value,
     fixture: Bounds,
 ) -> Result<bool, String> {
     use chipwise_contact::clearance::BodyMesh;
     use chipwise_geom::Rigid;
+    use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
     let transform = plan::setup_transform(setup)?;
     let in_work = |mut body: crate::bodies::BodyMesh| {
         for point in &mut body.positions {
@@ -1476,14 +1479,29 @@ fn bodies_clear(
     };
     let box_mesh =
         |bounds: Bounds| crate::engine::environment::box_mesh(bounds.min.into(), bounds.max.into());
-    let material = match blank {
-        crate::Stock::Mesh { mesh, .. } => in_work(mesh.clone())?,
-        _ => box_mesh(stock)?,
-    };
     let holding = if item["kind"] == "mesh" {
         in_work(serde_json::from_value(item["mesh_model"].clone()).map_err(|e| e.to_string())?)?
     } else {
         box_mesh(fixture)?
+    };
+    if let Some(bar) = bar {
+        let cylinder = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: transform(bar.start).into(),
+                end: transform(bar.end).into(),
+                radius: bar.radius,
+            },
+            0.01,
+        )
+        .map_err(|error| error.to_string())?;
+        let material = cylinder
+            .distance_source()
+            .map_err(|error| error.to_string())?;
+        return Ok(BodyMesh::new(&holding).clear_of(&material, &Rigid::identity(), 0.));
+    }
+    let material = match blank {
+        crate::Stock::Mesh { mesh, .. } => in_work(mesh.clone())?,
+        _ => box_mesh(stock)?,
     };
     Ok(BodyMesh::new(&holding).clear_of(BodyMesh::new(&material).source(), &Rigid::identity(), 0.))
 }
@@ -1499,8 +1517,111 @@ pub(crate) fn rotary_blockers(
         .filter_map(move |s| s.chuck.as_ref()?.fit_blocker(&s.id, bar?))
 }
 
+/// A free block can be intentional. Report a placement warning only when the
+/// resolved block is definitely clear of stock and modeled workholding.
+pub(crate) fn detached_keep_out_notes(
+    geometry: &Value,
+    fixtures: &Fixtures,
+    blank: &crate::Stock,
+    bar: Option<crate::BarBlank>,
+) -> Vec<Value> {
+    let (_, _, authored) = fixtures.parts();
+    let mut notes = Vec::new();
+    if authored.is_empty() {
+        return notes;
+    }
+    for setup in geometry["setups"].as_array().into_iter().flatten() {
+        let (Some(setup_id), Ok(stock), Ok(blank_bounds), Some(items), Ok(vise_base)) = (
+            setup["id"].as_str(),
+            held_stock(setup),
+            Bounds::deserialize(&setup["stock"]),
+            setup["fixtures"].as_array(),
+            crate::engine::environment::vise_base(setup),
+        ) else {
+            continue;
+        };
+        let vise_base = vise_base.map(|base| Bounds {
+            min: base.min.to_array(),
+            max: base.max.to_array(),
+        });
+        for item in authored.iter().filter(|item| {
+            matches!(item.kind, FixtureKind::Keepout | FixtureKind::Box)
+                && item.seat.is_none()
+                && item.in_setup(setup_id)
+        }) {
+            let Some(resolved) = items
+                .iter()
+                .find(|resolved| resolved["id"] == item.id && resolved["source"] == "job")
+            else {
+                continue;
+            };
+            let Ok(bounds) = Bounds::deserialize(resolved) else {
+                continue;
+            };
+            // Carrying stock can shrink the envelope. A gap from the original
+            // solid also certifies a gap from any material carried from it.
+            let outside_envelopes = separate(bounds, stock) && separate(bounds, blank_bounds);
+            if !outside_envelopes
+                && !((bar.is_some() || matches!(blank, crate::Stock::Mesh { .. }))
+                    && bodies_clear(setup, blank, bar, blank_bounds, resolved, bounds)
+                        .unwrap_or(false))
+            {
+                continue;
+            }
+            // Another keep-out alone supplies no evidence of workholding.
+            // Other resolved boxes can represent real fixtures, even in a
+            // setup with no automatic holding. Treat uncertain overlap as contact.
+            if vise_base.is_some_and(|base| !separate(bounds, base))
+                || items.iter().any(|fixture| {
+                    fixture["id"] != item.id
+                        && fixture["kind"] != "keepout"
+                        && !Bounds::deserialize(fixture).is_ok_and(|other| separate(bounds, other))
+                })
+            {
+                continue;
+            }
+            let finding = Finding {
+                setup: Some(setup_id.to_owned()),
+                at: Some(At {
+                    frame: Frame::Setup,
+                    xyz: std::array::from_fn(|i| bounds.min[i].midpoint(bounds.max[i])),
+                }),
+                bounds: Some(chipwise_finding::Bounds {
+                    min: bounds.min,
+                    max: bounds.max,
+                }),
+                body: Some(Body::Fixture(item.id.clone())),
+                ..Finding::new(
+                    code::DETACHED_KEEP_OUT,
+                    Class::Inconclusive,
+                    Severity::Warning,
+                )
+            };
+            let name = item.name.as_deref().unwrap_or(&item.id);
+            notes.push(json!({
+                "kind":"detached_keep_out", "severity":finding.severity,
+                "text":format!("Keep-out “{name}”. {}", finding.text()),
+                "target":{"setup":setup_id, "fixture":item.id, "name":name},
+                "diagnostic":{"at":finding.at, "findingEvidence":FindingEvidence::from(&finding)},
+            }));
+        }
+    }
+    notes
+}
+
+fn separate(a: Bounds, b: Bounds) -> bool {
+    // Work-frame stock bounds are rounded in the plan document. Keep a
+    // margin for contact at a face, edge or point before reporting a miss.
+    const CONTACT_MM: f64 = 1e-3;
+    (0..3).any(|i| a.min[i] - b.max[i] > CONTACT_MM || b.min[i] - a.max[i] > CONTACT_MM)
+}
+
 /// Readiness blockers for authored fixtures that overlap a setup's stock.
-pub(crate) fn plan_blockers(geometry: &Value, blank: &crate::Stock) -> Vec<Value> {
+pub(crate) fn plan_blockers(
+    geometry: &Value,
+    blank: &crate::Stock,
+    bar: Option<crate::BarBlank>,
+) -> Vec<Value> {
     let mut blockers = Vec::new();
     for setup in geometry["setups"].as_array().into_iter().flatten() {
         let Ok(stock) = serde_json::from_value::<Bounds>(setup["stock"].clone()) else {
@@ -1517,8 +1638,11 @@ pub(crate) fn plan_blockers(geometry: &Value, blank: &crate::Stock) -> Vec<Value
             let inside = (0..3)
                 .all(|axis| min[axis].max(stock.min[axis]) + 1e-3 < max[axis].min(stock.max[axis]));
             if item["source"] == "job" && item["kind"] != "vise" && inside {
-                if (item["kind"] == "mesh" || matches!(blank, crate::Stock::Mesh { .. }))
-                    && bodies_clear(setup, blank, stock, item, Bounds { min, max }).unwrap_or(false)
+                if (bar.is_some()
+                    || item["kind"] == "mesh"
+                    || matches!(blank, crate::Stock::Mesh { .. }))
+                    && bodies_clear(setup, blank, bar, stock, item, Bounds { min, max })
+                        .unwrap_or(false)
                 {
                     continue;
                 }
@@ -1538,6 +1662,120 @@ pub(crate) fn plan_blockers(geometry: &Value, blank: &crate::Stock) -> Vec<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_out_placement_distinguishes_round_stock_and_fixture_contact() {
+        let stock = Bounds {
+            min: [-10., -5., -5.],
+            max: [10., 5., 5.],
+        };
+        let mut setup = json!({"id":"top", "origin_model":[0.,0.,0.],
+            "rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]], "stock":stock, "incoming_stock":stock});
+        let fixtures = serde_json::from_value(json!({"items":[
+            {"id":"corner","kind":"box","center":[0.,4.6],"size":[1.,0.4],"zMin":4.2,"zMax":4.8},
+            {"id":"tangent","kind":"keepout","center":[0.,3.5],"size":[1.,1.],"zMin":4.,"zMax":4.5},
+            {"id":"inside","kind":"keepout","center":[0.,1.],"size":[1.,1.],"zMin":1.,"zMax":2.},
+            {"id":"fixture-contact","kind":"keepout","center":[11.5,0.],"size":[1.,1.],"zMin":0.,"zMax":1.}
+        ]})).unwrap();
+        let (_, _, items) = Fixtures::parts(&fixtures);
+        let mut resolved =
+            authored_items(&setup, items, stock, stock, std::convert::identity).unwrap();
+        // In this isolated geometry, the modeled fixture touches only the
+        // end of the test block at X12. Stock ends at X10.
+        resolved.push(resolved_box(
+            "holding",
+            "Fixture",
+            FixtureKind::Box,
+            Bounds {
+                min: [12., -1., -1.],
+                max: [13., 1., 1.],
+            },
+            &AppliesTo::default(),
+        ));
+        setup["fixtures"] = json!(resolved);
+        let bar = crate::BarBlank {
+            start: [-10., 0., 0.],
+            end: [10., 0., 0.],
+            radius: 5.,
+        };
+        let round = crate::Stock::Round {
+            axis: crate::BarAxis::X,
+            diameter: crate::Size::Fixed(10.),
+            length: crate::Size::Fixed(20.),
+            stick_out: [0.; 2],
+            place: None,
+        };
+        let geometry = json!({"setups":[setup]});
+        // Without a certificate the envelope remains authoritative.
+        assert!(detached_keep_out_notes(&geometry, &fixtures, &round, None).is_empty());
+        assert_eq!(plan_blockers(&geometry, &round, None).len(), 3);
+        let notes = detached_keep_out_notes(&geometry, &fixtures, &round, Some(bar));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0]["target"]["fixture"], "corner");
+        let blockers = plan_blockers(&geometry, &round, Some(bar));
+        assert_eq!(blockers.len(), 2, "{blockers:?}");
+        assert_eq!(blockers[0]["target"]["fixture"], "tangent");
+        assert_eq!(blockers[1]["target"]["fixture"], "inside");
+
+        // Tilt the bar 30° to the setup box, preserving the same work boxes.
+        let mut tilted = geometry;
+        let c = 3_f64.sqrt() * 0.5;
+        let setup = &mut tilted["setups"][0];
+        setup["rotation"] = json!([[c, 0., 0.5], [0., 1., 0.], [-0.5, 0., c]]);
+        let [x, z] = [10. * c + 2.5, 5. + 5. * c];
+        setup["stock"] = json!({"min":[-x,-5.,-z],"max":[x,5.,z]});
+        setup["incoming_stock"] = setup["stock"].clone();
+        let notes = detached_keep_out_notes(&tilted, &fixtures, &round, Some(bar));
+        let blockers = plan_blockers(&tilted, &round, Some(bar));
+        assert!(notes.iter().any(|row| row["target"]["fixture"] == "corner"));
+        assert!(
+            blockers
+                .iter()
+                .all(|row| row["target"]["fixture"] != "corner")
+        );
+        assert!(
+            blockers
+                .iter()
+                .any(|row| row["target"]["fixture"] == "inside")
+        );
+    }
+
+    #[test]
+    fn keep_out_placement_uses_the_modeled_vise_base() {
+        let stock = Bounds {
+            min: [-100., -10., -20.],
+            max: [100., 10., 0.],
+        };
+        let mut setup = json!({"id":"top", "origin_model":[0.,0.,0.],
+            "rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]], "stock":stock,
+            "incoming_stock":stock,"gripped_stock":stock});
+        let fixtures = serde_json::from_value(json!({"items":[
+            {"id":"base-contact","kind":"keepout","center":[95.,0.],"size":[4.,4.],"zMin":-35.,"zMax":-30.},
+            {"id":"gap","kind":"keepout","center":[110.,0.],"size":[4.,4.],"zMin":-35.,"zMax":-30.}
+        ]})).unwrap();
+        resolve_in(
+            &mut setup,
+            &fixtures,
+            Some(SetupFixture::Vise),
+            stock,
+            &Value::Null,
+        )
+        .unwrap();
+        let body = setup["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "vise-body")
+            .unwrap();
+        assert!(body["max"][0].as_f64().unwrap() < 93., "{body}");
+        let blank = crate::Stock::Bounds {
+            min: stock.min,
+            max: stock.max,
+        };
+        let notes = detached_keep_out_notes(&json!({"setups":[setup]}), &fixtures, &blank, None);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0]["target"]["fixture"], "gap");
+    }
 
     /// A later setup's authored blocks follow the stock it starts from, not
     /// the blank: a first side that took 2 mm off this side's top puts a

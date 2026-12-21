@@ -756,6 +756,99 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_cube() {
     check_model_frame_fixtures(job, initial).await;
 }
 
+#[tokio::test]
+async fn detached_datum_pad_survives_saved_job_import_and_setup_sheet() {
+    const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
+    let part = chipwise_cam::analyse_step(BRACKET).unwrap();
+    let mut draft = chipwise::config::Draft::new("bracket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    // Enter the model-space corner as work coordinates, as in the bracket
+    // trial. G54 starts at the blank's lower XY corner and top Z face.
+    let misplaced = json!({"id":"datum-pad","name":"Datum pad","kind":"box",
+        "center":[-50,-30],"size":[20,20],"zMin":25,"zMax":35,"setup":"top"});
+    draft.fixtures = json!({"items":[misplaced]});
+    let job = Job::upload(
+        "bracket.step",
+        BRACKET,
+        Some(serde_json::to_value(draft).unwrap()),
+    )
+    .await;
+    let plan = job.planned(1).await;
+    let code = "plan.detached_keep_out";
+    let ready = &plan["readiness"];
+    let expected_target = json!({"setup":"top", "fixture":"datum-pad", "name":"Datum pad"});
+    let report = get(&job.path("/issues")).await;
+    let items: Vec<_> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["code"] == code)
+        .collect();
+    assert_eq!(items.len(), 1, "{ready}");
+    let issue = items[0];
+    let evidence = &issue["findingEvidence"];
+    assert_eq!(issue["severity"], "warn");
+    assert_eq!(issue["target"], expected_target);
+    assert_eq!(issue["at"], json!({"setup":"top", "xyz":[-50.,-30.,30.]}));
+    assert_eq!(
+        evidence["body"],
+        json!({"kind":"fixture", "name":"datum-pad"})
+    );
+    assert_eq!(
+        evidence["bounds"],
+        json!({"min":[-60.,-40.,25.], "max":[-40.,-20.,35.]})
+    );
+    assert!(
+        !ready["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["target"]["fixture"] == "datum-pad")
+    );
+    let sheet = get(&job.path("/setup-sheet.json")).await;
+    assert!(
+        sheet["findings"].as_array().unwrap().contains(evidence),
+        "{sheet}"
+    );
+    let warnings: Vec<_> = sheet["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|warning| warning["finding"] == evidence["id"])
+        .collect();
+    assert_eq!(warnings.len(), 1, "{sheet}");
+    assert_eq!(warnings[0]["setup"], "top");
+    assert_eq!(warnings[0]["fixture"], "datum-pad");
+    let wording = warnings[0]["text"].as_str().unwrap();
+    assert!(wording.contains("setup 1"), "{wording}");
+    assert!(wording.contains("work X−50 Y−30 Z30 mm"), "{wording}");
+
+    // Make the pad just touch the blank face at the intended XY corner.
+    // Touching is neither a detached warning nor a stock-overlap blocker.
+    let mut fixed = misplaced;
+    fixed["center"] = json!([12, 12]);
+    fixed["zMin"] = json!(0);
+    fixed["zMax"] = json!(10);
+    let edit = job
+        .edit("PUT", "/fixtures", json!({"items":[fixed]}), rev(&plan))
+        .await;
+    let plan = job.planned(rev(&edit)).await;
+    assert!(
+        plan["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|note| note["diagnostic"]["findingEvidence"]["code"] != code)
+    );
+    assert!(
+        plan["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|blocker| blocker["target"]["fixture"] != "datum-pad")
+    );
+}
+
 /// Put a keep-out beside the stock in each of the job's two setups, given
 /// in model coordinates, and check each resolves to the work box it was
 /// made from and stays with the part when the first setup's origin moves.
@@ -811,7 +904,7 @@ async fn check_model_frame_fixtures(job: Job, initial: Value) {
     for (index, id) in [(0, "a"), (1, "b")] {
         let setup = &initial["setups"][index];
         let stock = &setup["stockBounds"];
-        let x = stock["max"][0].as_f64().unwrap() + 10.;
+        let x = stock["max"][0].as_f64().unwrap() + 100.;
         let y = stock["min"][1].as_f64().unwrap();
         let (lo, hi) = ([x, y, -5.0], [x + 6.0, y + 4.0, 3.0]);
         let mut item = model_box(setup, lo, hi);
@@ -832,6 +925,20 @@ async fn check_model_frame_fixtures(job: Job, initial: Value) {
             close(&actual, &expected[index]),
             "{actual} vs {}",
             expected[index]
+        );
+        let setup = &planned["setups"][index];
+        let notes = planned["readiness"]["notes"].as_array().unwrap();
+        let note = notes
+            .iter()
+            .find(|note| note["target"]["fixture"] == id && note["kind"] == "detached_keep_out")
+            .unwrap_or_else(|| panic!("{notes:?}"));
+        assert_eq!(note["target"]["setup"], setup["id"]);
+        let expected = &expected[index];
+        let at = &note["diagnostic"]["findingEvidence"]["at"];
+        assert_eq!(at["frame"], "setup");
+        assert_eq!(
+            at["xyz"],
+            json!([expected["center"][0], expected["center"][1], -1.])
         );
     }
     let bad = json!({"items":[{"id":"c","kind":"keepout","frame":"model","center":[0,0],"size":[1,1],"height":3}]});
@@ -937,6 +1044,13 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels_on_a_drilled_plate() 
         "{}",
         clear["readiness"]
     );
+    let warning = clear["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["kind"] == "detached_keep_out")
+        .expect("detached keep-out placement");
+    assert_eq!(warning["target"]["fixture"], "k1");
 }
 
 /// A block over a datum pad at the stock corner: Adaptive Roughing roughs

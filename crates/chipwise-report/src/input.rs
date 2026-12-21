@@ -403,12 +403,25 @@ pub struct NoteTarget {
     /// The replay finding referred to when only the snapshot is available.
     #[serde(rename = "findingCode", deserialize_with = "lenient")]
     pub finding_code: Option<chipwise_finding::Code>,
+    /// Measurement and location carried by a structured planning note.
+    #[serde(deserialize_with = "lenient")]
+    pub diagnostic: Option<NoteDiagnostic>,
     pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteDiagnostic {
+    pub finding_evidence: Option<chipwise_finding::FindingEvidence>,
 }
 
 impl NoteTarget {
     /// The planner made no toolpath for the feature: stock left on it.
     pub const FEATURE_SKIPPED: &str = "feature_skipped";
+
+    pub(crate) fn finding_evidence(&self) -> Option<&chipwise_finding::FindingEvidence> {
+        self.diagnostic.as_ref()?.finding_evidence.as_ref()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

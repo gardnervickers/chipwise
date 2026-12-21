@@ -340,7 +340,7 @@ impl ResolvedFixture {
 
 /// The vise base below the verified gap, across the stock footprint and as
 /// deep as the stock is thick, in work coordinates. `None` without a vise.
-fn vise_base(setup: &Value) -> Result<Option<Aabb3>, String> {
+pub(crate) fn vise_base(setup: &Value) -> Result<Option<Aabb3>, String> {
     let Some(gap) = setup["vise"]["underStockClearance"].as_f64() else {
         return Ok(None);
     };

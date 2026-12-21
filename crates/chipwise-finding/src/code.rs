@@ -74,6 +74,9 @@ pub const VERIFICATION_PENDING: Code = Code::new("release.verification_pending")
 /// The program about to leave differs from the one the replay decoded.
 pub const PROGRAM_DIFFERS: Code = Code::new("release.program_differs");
 
+/// An authored keep-out is clear of both the setup's stock and its workholding.
+pub const DETACHED_KEEP_OUT: Code = Code::new("plan.detached_keep_out");
+
 /// The height above the vise jaws exceeds the supported ratio to grip depth.
 pub const GRIP_HEIGHT: Code = Code::new("workholding.grip_height");
 

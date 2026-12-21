@@ -2753,6 +2753,17 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
         .flat_map(|verify| &verify.problems)
         .filter(|problem| !readiness::leaves_stock(problem))
         .filter_map(|problem| problem.finding_evidence.as_ref())
+        .chain(
+            job.readiness
+                .notes
+                .iter()
+                .filter_map(|note| match note {
+                    crate::input::Note::Details(note) => Some(note.targets()),
+                    crate::input::Note::Text(_) => None,
+                })
+                .flatten()
+                .filter_map(crate::input::NoteTarget::finding_evidence),
+        )
         .filter(|evidence| listed.insert(evidence.id.as_str()))
         .cloned()
         .collect();

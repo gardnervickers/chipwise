@@ -22,6 +22,9 @@ pub(crate) fn line(finding: &Finding) -> String {
             Some(ToolPart::Cutter) | None => "Tool contacts remaining stock",
         },
         known if *known == code::EXCESS => "Excess stock remains",
+        known if *known == code::DETACHED_KEEP_OUT => {
+            "Touches neither the stock nor the workholding. Check the location in setup work coordinates."
+        }
         known if *known == code::THREAD_NOT_CUT => {
             return match detail {
                 Some(thread) => format!("{thread} hole is not threaded"),
