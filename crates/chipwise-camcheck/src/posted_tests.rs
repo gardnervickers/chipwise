@@ -15,7 +15,7 @@ use chipwise_toolpath::{
 
 use super::{PostedCase, post_case, post_with_machine};
 use crate::{
-    Case, L4Options, Operation, RunOptions, cases,
+    Case, L4Options, Operation, RunOptions, cases, check_case_with_l4,
     coupon::blade::{BLADE_CASE_ID, reference_operation},
     run_case_with_l4,
     sweep::{Level, motion},
@@ -322,7 +322,7 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
                     && reposition.expanded.iter().any(|m| m.from[3..] != m.to[3..]))
             ));
         }
-        let report = run_case_with_l4(case, &RunOptions::default(), options)
+        let report = check_case_with_l4(case, &RunOptions::default(), options)
             .unwrap_or_else(|err| panic!("{profile}/{}: {err}", case.id));
         assert!(
             report.passed,
@@ -689,7 +689,7 @@ fn l4_collision_witness_maps_to_its_physical_nc_line_and_canonical_sample() {
         .unwrap();
     let edited = mutation.apply(&groove).unwrap();
     let options = selected_machine("xyza-table-tcp", None);
-    let report = run_case_with_l4(&edited, &RunOptions::default(), options).unwrap();
+    let report = check_case_with_l4(&edited, &RunOptions::default(), options).unwrap();
     assert!(!report.passed);
     let posted = post_case(&edited, options).unwrap();
     let metrics = report.metrics.unwrap();
@@ -834,6 +834,24 @@ fn full_l4_reports_an_unreachable_mounting_and_keeps_following_mountings() {
     );
     assert_eq!(passed.name, "reachable-after-failure");
     assert!(passed.passed, "{:?}", passed.gates);
+
+    let checked = check_case_with_l4(&case, &options, L4Options::new("xyz")).unwrap();
+    let mut baseline = report;
+    // A reference and a reachable transformed replay both collect engagement
+    // in a full report. Every other field must agree with the focused check.
+    for metrics in baseline.metrics.iter_mut().chain(
+        baseline
+            .transforms
+            .iter_mut()
+            .filter_map(|t| t.metrics.as_mut()),
+    ) {
+        assert!(metrics.engagement_max_deg.take().unwrap() > 0.0);
+        assert!(metrics.engagement_p95_deg.take().unwrap() > 0.0);
+        assert!(metrics.axial_engagement_max_mm.take().unwrap() > 0.0);
+        assert!(metrics.air_cut_fraction.take().is_some());
+        assert!(metrics.engagement_evidence.take().is_some());
+    }
+    assert_eq!(checked, baseline);
 }
 
 #[test]

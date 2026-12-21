@@ -107,7 +107,7 @@ impl PostedReplay {
 
     /// Measure the swept stock and attribute findings to physical NC lines.
     pub fn measure(&self, case: &Case, spacing_mm: f64) -> Result<Metrics, Error> {
-        crate::sweep::posted::measure(case, self, spacing_mm, None)
+        crate::sweep::posted::measure(case, self, spacing_mm, None, true)
     }
 }
 

@@ -317,9 +317,14 @@ impl Sweep {
         RayIntersection {
             sweep: self,
             e,
+            axis: direction,
+            center: self.min[direction].midpoint(self.max[direction]),
             terms: match self.path {
-                Path::Translation => DirectionTerms::new(self, e),
-                _ => None,
+                Path::Translation => DirectionTerms::new(self, e).map(Prepared::Translation),
+                Path::Tilt(tilt) => {
+                    tilt::endpoint::Bounds::prepare(tilt, self, e).map(Prepared::Tilt)
+                }
+                Path::Turn(_) => None,
             },
         }
     }
@@ -365,12 +370,8 @@ impl Sweep {
                 .next();
         }
         let mut result: Option<Range> = None;
-        let mut consider = |first, slope| {
-            for interval in polynomial
-                .on_ray(first, slope, limits)
-                .into_iter()
-                .flatten()
-            {
+        let mut consider = |intervals: [Option<Range>; 2]| {
+            for interval in intervals.into_iter().flatten() {
                 result = Some(match result {
                     Some(bounds) => {
                         Range::new(bounds.low.min(interval.low), bounds.high.max(interval.high))
@@ -379,21 +380,19 @@ impl Sweep {
                 });
             }
         };
-        consider(0.0, 0.0);
-        consider(1.0, 0.0);
+        consider(polynomial.on_ray(0.0, 0.0, limits));
+        consider(polynomial.on_ray(1.0, 0.0, limits));
         if polynomial.hf.abs() > EPSILON {
             for face in [polynomial.slab.low, polynomial.slab.high] {
-                consider(
-                    (face - polynomial.h0) / polynomial.hf,
-                    -polynomial.hs / polynomial.hf,
-                );
+                consider(polynomial.on_cap(face, limits));
             }
         }
         if polynomial.iff > EPSILON {
-            consider(
+            consider(polynomial.on_ray(
                 -polynomial.if0 / polynomial.iff,
                 -polynomial.isf / polynomial.iff,
-            );
+                limits,
+            ));
         }
         // The linear frustum and clipped sphere layers are convex, as is their
         // Minkowski sum with a segment. Their union on the ray is one interval.
@@ -499,15 +498,65 @@ impl Sweep {
     }
 }
 
-/// The polynomial terms shared by all parallel rays through a sweep.
+/// Direction-dependent data shared by all parallel rays through a sweep.
 pub(crate) struct RayIntersection<'a> {
     sweep: &'a Sweep,
     e: Point,
-    /// Absent for circular-segment sweeps, which intersect rays directly.
-    terms: Option<DirectionTerms>,
+    axis: usize,
+    center: f64,
+    terms: Option<Prepared>,
+}
+
+// A shortcut must distinguish a proven miss from an inconclusive bound.
+enum RayCut {
+    Miss,
+    Hit(Range),
+    Refine,
+}
+
+enum Prepared {
+    Translation(DirectionTerms),
+    Tilt(tilt::endpoint::Bounds),
+}
+
+// Use one origin near the cut for all intersections on the ray. At a
+// grazing edge, a quadratic in absolute coordinates can lose a whole
+// chord to cancellation far from zero. The stock archive and callbacks
+// still use the original coordinates, including exact clipped endpoints.
+struct RayFrame {
+    origin: f64,
+    local: Range,
+    original: Range,
+}
+
+impl RayFrame {
+    fn restore(&self, r: Range) -> Range {
+        Range::new(
+            if r.low == self.local.low {
+                self.original.low
+            } else {
+                r.low + self.origin
+            },
+            if r.high == self.local.high {
+                self.original.high
+            } else {
+                r.high + self.origin
+            },
+        )
+    }
 }
 
 impl RayIntersection<'_> {
+    fn frame(&self, point: &mut Point, limits: Range) -> RayFrame {
+        let origin = self.center - point[self.axis];
+        point[self.axis] = self.center;
+        RayFrame {
+            origin,
+            local: Range::new(limits.low - origin, limits.high - origin),
+            original: limits,
+        }
+    }
+
     pub(crate) fn ranges(
         &self,
         point: Point,
@@ -516,10 +565,30 @@ impl RayIntersection<'_> {
         has_stock: impl Fn(Range) -> bool,
     ) {
         runs.clear();
-        if let Path::Tilt(tilt) = self.sweep.path {
-            tilt.ranges(self.sweep, point, self.e, limits, runs, has_stock);
-        } else {
+        let Path::Tilt(tilt) = self.sweep.path else {
             runs.extend(self.at(point, limits));
+            return;
+        };
+        let mut point = point;
+        let frame = self.frame(&mut point, limits);
+        if let Some(Prepared::Tilt(bounds)) = &self.terms {
+            match bounds.cut(tilt, self.sweep, point, frame.local) {
+                RayCut::Miss => return,
+                RayCut::Hit(hit) => {
+                    let hit = frame.restore(hit);
+                    if has_stock(hit) {
+                        runs.push(hit);
+                    }
+                    return;
+                }
+                RayCut::Refine => {}
+            }
+        }
+        tilt.ranges(self.sweep, point, self.e, frame.local, runs, |r| {
+            has_stock(frame.restore(r))
+        });
+        for r in runs {
+            *r = frame.restore(*r);
         }
     }
 
@@ -528,82 +597,110 @@ impl RayIntersection<'_> {
             !self.sweep.is_tilting(),
             "a tilting layer can have multiple runs"
         );
-        if let Path::Turn(turn) = self.sweep.path {
-            return turn.ray(point, self.e, limits);
-        }
-        match (&self.terms, self.sweep.radius) {
-            (Some(terms), _) => self
+        let mut point = point;
+        let frame = self.frame(&mut point, limits);
+        let hit = match (&self.terms, self.sweep.path, self.sweep.radius) {
+            (_, Path::Turn(turn), _) => turn.ray(point, self.e, frame.local),
+            (Some(Prepared::Translation(terms)), _, _) => self
                 .sweep
-                .intersect_ray(terms.at(self.sweep, point), limits),
-            (None, Radius::Circular(arc)) => circular::ray(self.sweep, arc, point, self.e, limits),
-            (None, _) => None,
+                .intersect_ray(terms.at(self.sweep, point), frame.local),
+            (_, Path::Translation, Radius::Circular(arc)) => {
+                circular::ray(self.sweep, arc, point, self.e, frame.local)
+            }
+            _ => None,
+        }?;
+        Some(frame.restore(hit))
+    }
+}
+
+// A point on a quadratic profile satisfies |offset|² - radius² <= 0.
+// Both terms vary linearly with distance along the ray and time during a
+// translation. A tilted sweep uses the same coordinates at its end poses.
+struct ProfileTerm {
+    offset: Point,
+    radius: f64,
+}
+
+impl ProfileTerm {
+    fn at(sweep: &Sweep, axis: Point, p: Point, height: f64) -> Self {
+        match sweep.radius {
+            Radius::Linear { at_low, slope } => Self {
+                offset: sub(p, scale(axis, height)),
+                radius: at_low + slope * (height - sweep.slab.low),
+            },
+            Radius::Sphere { radius, center } => Self {
+                offset: sub(p, scale(axis, center)),
+                radius,
+            },
+            Radius::Circular(_) => unreachable!("circular sweeps have no polynomial terms"),
         }
+    }
+
+    fn product(&self, other: &Self) -> f64 {
+        dot(self.offset, other.offset) - self.radius * other.radius
+    }
+}
+
+struct Projection {
+    height: f64,
+    term: ProfileTerm,
+    squared: f64,
+}
+
+impl Projection {
+    fn new(axis: Point, vector: Point, radius: Radius) -> Option<Self> {
+        let height = dot(vector, axis);
+        let term = match radius {
+            Radius::Linear { slope, .. } => ProfileTerm {
+                offset: sub(vector, scale(axis, height)),
+                radius: slope * height,
+            },
+            Radius::Sphere { .. } => ProfileTerm {
+                offset: vector,
+                radius: 0.0,
+            },
+            Radius::Circular(_) => return None,
+        };
+        Some(Self {
+            height,
+            squared: term.product(&term),
+            term,
+        })
     }
 }
 
 struct DirectionTerms {
-    hs: f64,
-    hf: f64,
-    e: Point,
-    d: Point,
-    rs: f64,
-    rf: f64,
-    iss: f64,
+    ray: Projection,
+    travel: Projection,
     isf: f64,
-    iff: f64,
 }
 
 impl DirectionTerms {
     fn new(sweep: &Sweep, direction: Point) -> Option<Self> {
-        let n = sweep.axis;
-        let d = scale(sweep.delta, -1.0);
-        let hs = dot(direction, n);
-        let hf = dot(d, n);
-        let (e, d, rs, rf) = match sweep.radius {
-            Radius::Linear { slope, .. } => (
-                sub(direction, scale(n, hs)),
-                sub(d, scale(n, hf)),
-                slope * hs,
-                slope * hf,
-            ),
-            Radius::Sphere { .. } => (direction, d, 0.0, 0.0),
-            Radius::Circular(_) => return None,
-        };
+        let ray = Projection::new(sweep.axis, direction, sweep.radius)?;
+        let travel = Projection::new(sweep.axis, scale(sweep.delta, -1.0), sweep.radius)?;
         Some(Self {
-            hs,
-            hf,
-            e,
-            d,
-            rs,
-            rf,
-            iss: dot(e, e) - rs * rs,
-            isf: dot(e, d) - rs * rf,
-            iff: dot(d, d) - rf * rf,
+            isf: ray.term.product(&travel.term),
+            ray,
+            travel,
         })
     }
 
     fn at(&self, sweep: &Sweep, point: Point) -> Polynomial {
-        let n = sweep.axis;
         let p = sub(point, sweep.start);
-        let h0 = dot(p, n);
-        let (p, r0) = match sweep.radius {
-            Radius::Linear { at_low, slope } => {
-                (sub(p, scale(n, h0)), at_low + slope * (h0 - sweep.slab.low))
-            }
-            Radius::Sphere { radius, center } => (sub(p, scale(n, center)), radius),
-            Radius::Circular(_) => unreachable!("circular sweeps have no polynomial terms"),
-        };
+        let h0 = dot(p, sweep.axis);
+        let offset = ProfileTerm::at(sweep, sweep.axis, p, h0);
         Polynomial {
             slab: sweep.slab,
             h0,
-            hs: self.hs,
-            hf: self.hf,
-            i00: dot(p, p) - r0 * r0,
-            is0: dot(self.e, p) - self.rs * r0,
-            if0: dot(self.d, p) - self.rf * r0,
-            iss: self.iss,
+            hs: self.ray.height,
+            hf: self.travel.height,
+            i00: offset.product(&offset),
+            is0: self.ray.term.product(&offset),
+            if0: self.travel.term.product(&offset),
+            iss: self.ray.squared,
             isf: self.isf,
-            iff: self.iff,
+            iff: self.travel.squared,
         }
     }
 }
@@ -622,6 +719,34 @@ struct Polynomial {
 }
 
 impl Polynomial {
+    // A cap satisfies hs*s + hf*f = face - h0. Solve for f only if
+    // axial travel exceeds the largest axial contribution of the ray.
+    // For nearly transverse travel, dividing by a tiny hf and squaring
+    // the resulting slope can turn a radial miss into a spurious interval
+    // that extends the entire convex hull to the cap.
+    fn on_cap(&self, face: f64, limits: Range) -> [Option<Range>; 2] {
+        let offset = face - self.h0;
+        if self.hs == 0.0 || self.hs.abs() * limits.high.abs().max(limits.low.abs()) < self.hf.abs()
+        {
+            return self.on_ray(offset / self.hf, -self.hs / self.hf, limits);
+        }
+        let first = offset / self.hs;
+        let slope = -self.hf / self.hs;
+        let last = first + slope;
+        if first.min(last) > limits.high || first.max(last) < limits.low {
+            return [None, None];
+        }
+        let a = self.iff + slope * (2.0 * self.isf + slope * self.iss);
+        let b = 2.0 * (self.if0 + slope * self.is0 + first * (self.isf + slope * self.iss));
+        let c = self.i00 + first * (2.0 * self.is0 + first * self.iss);
+        Range::new(0.0, 1.0).quadratic(a, b, c).map(|hit| {
+            let span = hit?;
+            let start = first + slope * span.low;
+            let end = first + slope * span.high;
+            limits.intersect(Range::new(start.min(end), start.max(end)))
+        })
+    }
+
     fn on_ray(&self, first: f64, slope: f64, limits: Range) -> [Option<Range>; 2] {
         let Some(limits) = limits
             .affine(first, slope, Range::new(0.0, 1.0))
@@ -726,5 +851,62 @@ mod tests {
             .unwrap();
         assert!((range.low - (2.4 - 1.0 / 0.6)).abs() < 1e-10);
         assert!((range.high - (2.4 + 1.0 / 0.6)).abs() < 1e-10);
+    }
+
+    #[test]
+    fn nearly_transverse_cap_motion_cannot_bridge_a_radial_miss() {
+        // In this section the radial coordinate is .8*x - .6*y - .1*t.
+        // Neither cap clips the true chord. Solving the cap for time by
+        // dividing by tiny axial travel used to extend the cut to x=2.32.
+        let layer = Layer {
+            low: 0.0,
+            high: 3.0,
+            radius: Radius::Linear {
+                at_low: 1.0,
+                slope: 0.0,
+            },
+            max_radius: 1.0,
+            component: Component::Cutter,
+        };
+        for dz in [-2e-10, 3e-10, -2e-8, 0.0] {
+            let delta = [0.08 + dz * 0.6, -0.06 + dz * 0.8, 0.0];
+            for (y, z) in [(2.01, 0.95_f64), (2.12, 0.95)] {
+                let chord = (1.0 - z * z).sqrt();
+                let low = (0.6 * y - chord) / 0.8;
+                let high = (0.6 * y + 0.1 + chord) / 0.8;
+                let axis = [0.6, 0.8, 0.0];
+                for index in 0..3 {
+                    let rotate = |mut p: Point| {
+                        p.rotate_right(index);
+                        p
+                    };
+                    let sweep = Sweep::translated([[0.0; 3], rotate(delta), rotate(axis)], layer);
+                    let limits = Range::new(sweep.min[index], sweep.max[index]);
+                    let actual = sweep.ray(rotate([0.0, y, z]), index, limits).unwrap();
+                    assert!((actual.low - low).abs() < 1e-10, "{actual:?} vs {low}");
+                    assert!((actual.high - high).abs() < 1e-10, "{actual:?} vs {high}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn moving_cap_can_set_the_extreme_between_poses() {
+        // At y=z=0 the upper cap is x<=1+.5*t and the wall is x<=1.25-.5*t.
+        // They meet at t=1/4, beyond either end pose.
+        let layer = Layer {
+            low: 0.0,
+            high: 0.6,
+            radius: Radius::Linear {
+                at_low: 1.0,
+                slope: 0.0,
+            },
+            max_radius: 1.0,
+            component: Component::Cutter,
+        };
+        let sweep = Sweep::translated([[0.0; 3], [-0.14, 0.48, 0.0], [0.6, 0.8, 0.0]], layer);
+        let cut = sweep.ray([0.0; 3], 0, Range::new(-2.0, 2.0)).unwrap();
+        assert!(cut.low.abs() < 1e-10);
+        assert!((cut.high - 1.125).abs() < 1e-10, "{cut:?}");
     }
 }

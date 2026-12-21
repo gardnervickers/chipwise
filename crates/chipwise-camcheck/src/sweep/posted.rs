@@ -396,14 +396,18 @@ pub(crate) fn measure(
     replay: &PostedReplay,
     spacing: f64,
     point_count: Option<usize>,
+    include_engagement: bool,
 ) -> Result<Metrics, Error> {
     let mut metrics = metrics::measure(case, &replay.sweep, spacing, point_count)?;
-    let engagement = replay.engagement(case, replay.sweep.simulation.resolution_mm().max(0.25))?;
-    metrics.engagement_max_deg = engagement.max_angle_deg;
-    metrics.engagement_p95_deg = engagement.p95_angle_deg;
-    metrics.axial_engagement_max_mm = engagement.max_axial_mm;
-    metrics.air_cut_fraction = engagement.air_fraction;
-    metrics.engagement_evidence = Some(engagement.evidence);
+    if include_engagement {
+        let engagement =
+            replay.engagement(case, replay.sweep.simulation.resolution_mm().max(0.25))?;
+        metrics.engagement_max_deg = engagement.max_angle_deg;
+        metrics.engagement_p95_deg = engagement.p95_angle_deg;
+        metrics.axial_engagement_max_mm = engagement.max_axial_mm;
+        metrics.air_cut_fraction = engagement.air_fraction;
+        metrics.engagement_evidence = Some(engagement.evidence);
+    }
     let physical = |line: usize| {
         line.checked_sub(1)
             .and_then(|i| replay.physical_lines.get(i).copied())

@@ -4,7 +4,7 @@ use std::{
 };
 
 use chipwise_camcheck::{
-    Case, CaseReport, L4Options, NamedTransform, Operation, RunOptions, Tier,
+    Case, CaseReport, L4Options, NamedTransform, Operation, RunOptions, Tier, check_case_with_l4,
     gate::Gate,
     posted::{PostedCase, post_case},
     run_case_with_l4,
@@ -271,7 +271,13 @@ pub fn assign(case: &mut Case, path: Toolpath, targets: &[&str]) {
     }];
 }
 
-fn evaluate(case: &Case, run: &Run, tier: Tier, plan_time: Option<Duration>) -> CaseReport {
+fn evaluate(
+    case: &Case,
+    run: &Run,
+    tier: Tier,
+    plan_time: Option<Duration>,
+    export_baseline: bool,
+) -> CaseReport {
     let point_count = case.operations[0]
         .path
         .spans
@@ -283,7 +289,12 @@ fn evaluate(case: &Case, run: &Run, tier: Tier, plan_time: Option<Duration>) -> 
         })
         .sum();
     let case = run.mounted_case(case);
-    let mut report = run_case_with_l4(
+    let run_posted = if export_baseline {
+        run_case_with_l4
+    } else {
+        check_case_with_l4
+    };
+    let mut report = run_posted(
         &case,
         &RunOptions {
             tier,
@@ -327,7 +338,13 @@ pub fn verify(
     plan_time: Duration,
 ) -> CaseReport {
     assign(case, path, targets);
-    let report = evaluate(case, run, tier, Some(plan_time));
+    let report = evaluate(
+        case,
+        run,
+        tier,
+        Some(plan_time),
+        baseline_directory().is_some(),
+    );
     let failures: Vec<_> = report.gates.iter().filter(|gate| !gate.pass).collect();
     assert!(report.passed, "{}: {failures:#?}", case.id);
     report
@@ -336,7 +353,7 @@ pub fn verify(
 pub fn fails(case: &Case, path: Toolpath, run: &Run, gate_name: &str) {
     let mut mutated = case.clone();
     mutated.operations[0].path = path;
-    let report = evaluate(&mutated, run, Tier::Fast, None);
+    let report = evaluate(&mutated, run, Tier::Fast, None, false);
     let failed = report
         .gates
         .iter()
@@ -396,11 +413,14 @@ pub fn arc_gate(case: &Case, run: &Run, minimum: usize) -> Result<(), String> {
         })
 }
 
+fn baseline_directory() -> Option<PathBuf> {
+    std::env::var_os("CHIPWISE_CONTOUR_METRICS_DIR").map(PathBuf::from)
+}
+
 pub fn baseline(name: &str, report: &CaseReport) {
-    let Some(directory) = std::env::var_os("CHIPWISE_CONTOUR_METRICS_DIR") else {
+    let Some(directory) = baseline_directory() else {
         return;
     };
-    let directory = PathBuf::from(directory);
     std::fs::create_dir_all(&directory).unwrap();
     let tier = match report.tier {
         Tier::Fast => "fast",

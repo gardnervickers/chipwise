@@ -68,6 +68,12 @@ impl Default for RunOptions {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PostedRun<'a> {
+    l4: L4Options<'a>,
+    include_engagement: bool,
+}
+
 struct Evaluation {
     metrics: Option<Metrics>,
     validation: Vec<ValidationFinding>,
@@ -86,20 +92,48 @@ pub fn run_case(case: &Case, options: &RunOptions) -> Result<CaseReport, Error> 
     run(case, options, None)
 }
 
-/// Run posted L4 verification with a borrowed machine, dialect, and mounting selection.
+/// Run posted L4 verification and collect detailed engagement evidence.
 pub fn run_case_with_l4(
     case: &Case,
     options: &RunOptions,
     l4: L4Options<'_>,
 ) -> Result<CaseReport, Error> {
+    run_posted(case, options, l4, true)
+}
+
+/// Run posted L4 verification with all gates and configured proofs.
+///
+/// Engagement statistics and witnesses are left absent. Call
+/// [`run_case_with_l4`] when the consumer needs a full report.
+pub fn check_case_with_l4(
+    case: &Case,
+    options: &RunOptions,
+    l4: L4Options<'_>,
+) -> Result<CaseReport, Error> {
+    run_posted(case, options, l4, false)
+}
+
+fn run_posted(
+    case: &Case,
+    options: &RunOptions,
+    l4: L4Options<'_>,
+    include_engagement: bool,
+) -> Result<CaseReport, Error> {
     let options = RunOptions {
         level: Level::L4,
         ..*options
     };
-    run(case, &options, Some(l4))
+    run(
+        case,
+        &options,
+        Some(PostedRun {
+            l4,
+            include_engagement,
+        }),
+    )
 }
 
-fn run(case: &Case, options: &RunOptions, l4: Option<L4Options<'_>>) -> Result<CaseReport, Error> {
+fn run(case: &Case, options: &RunOptions, l4: Option<PostedRun<'_>>) -> Result<CaseReport, Error> {
     let default_spacing = options.tier.spacing_mm();
     let spacing = options.spacing_mm.unwrap_or(match options.tier {
         Tier::Fast => case.fast_replay_spacing_mm.unwrap_or(default_spacing),
@@ -225,7 +259,7 @@ fn evaluate(
     case: &Case,
     options: &RunOptions,
     spacing: f64,
-    l4: Option<L4Options<'_>>,
+    l4: Option<PostedRun<'_>>,
     mounting: Option<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Part>>,
     cross_check: bool,
 ) -> Result<Evaluation, Error> {
@@ -239,13 +273,25 @@ fn evaluate(
         });
     }
     let sim_start = Instant::now();
-    if let Some(l4) = l4 {
+    if let Some(PostedRun {
+        l4,
+        include_engagement,
+    }) = l4
+    {
         let posted = if let Some(mounting) = mounting {
             posted::post_with_setup(case, l4, mounting)?
         } else {
             posted::post_case(case, l4)?
         };
-        return evaluate_posted(case, options, spacing, cross_check, sim_start, &posted);
+        return evaluate_posted(
+            case,
+            options,
+            spacing,
+            cross_check,
+            sim_start,
+            &posted,
+            include_engagement,
+        );
     }
     let replay = sweep(case, options.level, spacing)?;
     let sim_time_s = Some(sim_start.elapsed().as_secs_f64());
@@ -272,10 +318,17 @@ fn evaluate_posted(
     cross_check: bool,
     start: Instant,
     posted: &PostedCase,
+    include_engagement: bool,
 ) -> Result<Evaluation, Error> {
     let replay = posted.replay(case, spacing)?;
     let sim_time_s = Some(start.elapsed().as_secs_f64());
-    let metrics = posted_sweep::measure(case, &replay, spacing, options.point_count)?;
+    let metrics = posted_sweep::measure(
+        case,
+        &replay,
+        spacing,
+        options.point_count,
+        include_engagement,
+    )?;
     let mut gates = standard_gates(case, &metrics);
     gates.extend(replay.fidelity_gates);
     if cross_check {

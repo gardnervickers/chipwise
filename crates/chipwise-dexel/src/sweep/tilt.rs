@@ -6,6 +6,8 @@
 //! the layer near the ray. The eroded layer proves removal and the expanded
 //! layer bounds possible intersections. Refine only where they disagree.
 
+pub(super) mod endpoint;
+
 use chipwise_geom::array::{cross, norm, normalize};
 
 use super::{DirectionTerms, EPSILON, Path, Point, Pose, Range, Sweep, add, circular, dot, scale};
@@ -321,8 +323,14 @@ impl Tilt {
             direction,
             runs,
             has_stock,
+            split_hits: Vec::new(),
         };
         query.visit(0.0, 1.0, limits, MAX_DEPTH);
+        // A split hit is real, but including it in the tolerance-based
+        // pruning of a sibling can hide a wider cut. Union these last.
+        for hit in std::mem::take(&mut query.split_hits) {
+            query.insert(hit);
+        }
     }
 
     fn sample_error(self, fraction: f64) -> f64 {
@@ -525,6 +533,7 @@ struct RayQuery<'a, Stock> {
     direction: Point,
     runs: &'a mut Vec<Range>,
     has_stock: Stock,
+    split_hits: Vec<Range>,
 }
 
 impl<Stock: Fn(Range) -> bool> RayQuery<'_, Stock> {
@@ -541,15 +550,30 @@ impl<Stock: Fn(Range) -> bool> RayQuery<'_, Stock> {
         }
     }
 
-    fn sample(&mut self, time: f64, limits: Range) {
+    fn witness(&self, time: f64, limits: Range) -> Option<Range> {
         let frozen = self.tilt.frozen(self.sweep, time, time);
         let terms = DirectionTerms::new(&frozen, self.direction);
-        if let Some(hit) = frozen
-            .padded(-self.tilt.sample_error(time))
-            .and_then(|sweep| sweep.frozen_ray(self.point, self.direction, limits, terms.as_ref()))
-        {
+        frozen.padded(-self.tilt.sample_error(time))?.frozen_ray(
+            self.point,
+            self.direction,
+            limits,
+            terms.as_ref(),
+        )
+    }
+
+    fn sample(&mut self, time: f64, limits: Range) {
+        if let Some(hit) = self.witness(time, limits) {
             self.insert(hit);
         }
+    }
+
+    fn covered(&self, span: Range, margin: f64) -> bool {
+        let index = self
+            .runs
+            .partition_point(|run| run.high < span.high - margin);
+        self.runs
+            .get(index)
+            .is_some_and(|run| run.low <= span.low + margin)
     }
 
     fn visit(&mut self, a: f64, b: f64, limits: Range, depth: u8) {
@@ -576,18 +600,13 @@ impl<Stock: Fn(Range) -> bool> RayQuery<'_, Stock> {
         } else {
             self.tilt.resolution
         };
-        let covered = |runs: &[Range], margin: f64| {
-            let index = runs.partition_point(|run| run.high < possible.high - margin);
-            runs.get(index)
-                .is_some_and(|run| run.low <= possible.low + margin)
-        };
         let pruning_margin = if depth == MAX_DEPTH { 0.0 } else { margin };
-        if covered(self.runs, pruning_margin) {
+        if self.covered(possible, pruning_margin) {
             return;
         }
         if let Some(proven) = frozen.padded(-pad).and_then(|sweep| hit(sweep, possible)) {
             self.insert(proven);
-            if covered(self.runs, pruning_margin) {
+            if self.covered(possible, pruning_margin) {
                 return;
             }
         }
@@ -597,7 +616,7 @@ impl<Stock: Fn(Range) -> bool> RayQuery<'_, Stock> {
             self.sample(a, possible);
             self.sample(b, possible);
             self.sample(mid, possible);
-            if covered(self.runs, margin) {
+            if self.covered(possible, margin) {
                 return;
             }
         }
@@ -610,6 +629,17 @@ impl<Stock: Fn(Range) -> bool> RayQuery<'_, Stock> {
         } else {
             self.visit(a, mid, possible, depth - 1);
             self.visit(mid, b, possible, depth - 1);
+            // Splitting a time interval makes its midpoint the common
+            // endpoint of two children. Retain that pose just once, as
+            // the point-contact query does for closed subintervals.
+            if depth != MAX_DEPTH
+                && !self.tilt.collision
+                && !self.covered(possible, 0.0)
+                && let Some(hit) = self.witness(mid, possible)
+                && !self.covered(hit, 0.0)
+            {
+                self.split_hits.push(hit);
+            }
         }
     }
 }
@@ -687,6 +717,40 @@ mod tests {
         };
         let p = add(permute([2.1595, 0.0, 60.0]), [3.0, -7.0, 5.0]);
         compare(turn(a), turn(b), p, 1, true);
+    }
+
+    #[test]
+    fn refining_a_tilt_keeps_a_graze_at_the_split_pose() {
+        // The cutter stands upright at one quarter of the move. At that
+        // instant it reaches y=2 exactly. One eighth of the move
+        // away, the 60 mm lever arm puts y=1.99999 outside the cutter.
+        let [_, a] = poses(-0.000375, 0.0);
+        let [_, b] = poses(0.001125, 0.0);
+        let mid = normalize(add(a.axis, b.axis)).unwrap();
+        let barrel = Layer {
+            low: 59.5,
+            high: 60.5,
+            radius: Radius::Circular(CircularRadius::new(60.0, 1.0, 60.0, 2.0)),
+            ..cylinder()
+        };
+        for layer in [cylinder(), barrel] {
+            for (from, to) in [(a, b), (b, a)] {
+                for pitch in [0.22, 0.14, 0.06] {
+                    let sweep = Sweep::between(from, to, mid, layer, pitch, false, 0.0).unwrap();
+                    assert!(sweep.first_contact([0.0, 1.99999, 60.0]).is_some());
+                    assert!(sweep.first_contact([0.0, 2.00001, 60.0]).is_none());
+                    let mut runs = Vec::new();
+                    sweep.along(1).ranges(
+                        [0.0, 0.0, 60.0],
+                        Range::new(1.99998, 2.00002),
+                        &mut runs,
+                        |_| true,
+                    );
+                    assert!(runs.iter().any(|r| r.contains(1.99999)), "{pitch} {runs:?}");
+                    assert!(runs.iter().all(|r| r.high <= 2.0 + EPSILON), "{runs:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -840,5 +904,184 @@ mod tests {
         let stationary_axis = Sweep::between(a, b, a.axis, cylinder(), 0.22, false, 0.0).unwrap();
         assert!(stationary_axis.same_replay_geometry(&Sweep::new(a, b, a.axis, cylinder())));
         assert!(!stationary_axis.is_tilting());
+    }
+
+    #[test]
+    fn shallow_chord_survives_a_distant_origin() {
+        // X advances and the tool tilts towards +X, so the last pose
+        // has the widest Y chord at this X and Z. The chord of a near
+        // tangent can disappear in a quadratic evaluated at large Y.
+        let theta = 0.004_f64;
+        let radius = 0.125;
+        let layer = Layer {
+            high: 8.0,
+            radius: Radius::Linear {
+                at_low: radius,
+                slope: 0.0,
+            },
+            max_radius: radius,
+            ..cylinder()
+        };
+        let z = 3.0;
+        let radial = radius - 1e-7;
+        let (sin, cos) = chipwise_trig::sin_cos(theta);
+        let x = 0.1 + (radial + z * sin) / cos;
+        let half = (radius * radius - radial * radial).sqrt();
+        for offset in [0.0, 100_000.0, -100_000.0] {
+            let [mut start, mut end] = poses(theta, 0.1);
+            start.tip[1] = offset;
+            end.tip[1] = offset;
+            let axis = normalize(add(start.axis, end.axis)).unwrap();
+            let sweep = Sweep::between(start, end, axis, layer, 0.05, false, 0.0).unwrap();
+            let limits = Range::new(offset - radius, offset + radius);
+            let still = Sweep::new(end, end, end.axis, layer);
+            for cut in [sweep, still] {
+                let mut runs = Vec::new();
+                cut.along(1)
+                    .ranges([x, 0., z], limits, &mut runs, |r| r.contains(offset));
+                assert_eq!(runs.len(), 1, "Y {offset} {runs:?}");
+                assert!((runs[0].low - (offset - half)).abs() < 1e-9, "{runs:?}");
+                assert!((runs[0].high - (offset + half)).abs() < 1e-9, "{runs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn endpoint_proofs_agree_with_subdivision_on_clipped_oblique_rays() {
+        let start = Pose {
+            tip: [-1.0, 1.0, 0.0],
+            axis: normalize([0.4, 0.3, 1.0]).unwrap(),
+        };
+        let end = Pose {
+            tip: [-0.96, 0.98, -0.03],
+            axis: normalize([0.398, 0.302, 1.0]).unwrap(),
+        };
+        let mid = normalize(add(start.axis, end.axis)).unwrap();
+        for radius in [
+            Radius::Linear {
+                at_low: 1.0,
+                slope: 0.0,
+            },
+            Radius::Linear {
+                at_low: 0.5,
+                slope: 0.25,
+            },
+            Radius::Linear {
+                at_low: 1.0,
+                slope: -0.25,
+            },
+            Radius::Sphere {
+                center: 1.0,
+                radius: 1.0,
+            },
+        ] {
+            let layer = Layer {
+                low: 0.0,
+                high: 2.0,
+                radius,
+                max_radius: 1.0,
+                component: Component::Cutter,
+            };
+            let sweep = Sweep::between(start, end, mid, layer, 0.06, false, 0.0).unwrap();
+            let Path::Tilt(tilt) = sweep.path else {
+                unreachable!()
+            };
+            let mut counts = [0; 3];
+            for axis in 0..3 {
+                let fast = sweep.along(axis);
+                let mut full = sweep.along(axis);
+                full.terms = None;
+                let Some(crate::sweep::Prepared::Tilt(bounds)) = &fast.terms else {
+                    continue;
+                };
+                let center = add(start.tip, start.axis);
+                for i in -8..=8 {
+                    for j in -8..=8 {
+                        let mut p = center;
+                        p[axis] = 0.;
+                        p[(axis + 1) % 3] += i as f64 * 0.16;
+                        p[(axis + 2) % 3] += j as f64 * 0.16;
+                        let limits = Range::new(center[axis] - 1.25, center[axis] + 0.35);
+                        let mut q = p;
+                        let frame = fast.frame(&mut q, limits);
+                        counts[match bounds.cut(tilt, &sweep, q, frame.local) {
+                            crate::sweep::RayCut::Hit(_) => 0,
+                            crate::sweep::RayCut::Miss => 1,
+                            crate::sweep::RayCut::Refine => 2,
+                        }] += 1;
+                        let solve = |solver: &crate::sweep::RayIntersection<'_>| {
+                            let mut runs = Vec::new();
+                            solver.ranges(p, limits, &mut runs, |_| true);
+                            runs.iter()
+                                .map(|r| [r.low.to_bits(), r.high.to_bits()])
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(solve(&fast), solve(&full), "{radius:?} {axis} {p:?}");
+                    }
+                }
+            }
+            assert!(counts.iter().all(|&n| n > 0), "{radius:?} {counts:?}");
+        }
+    }
+
+    #[test]
+    fn tilted_corner_has_an_analytic_end_pose_and_an_interior_control() {
+        use crate::sweep::{Prepared, RayCut};
+
+        let layer = Layer {
+            low: 0.0,
+            high: 1.0,
+            radius: Radius::Circular(CircularRadius::new(1.0, 1.0, 0.0, 2.0)),
+            max_radius: 3.0,
+            component: Component::Cutter,
+        };
+        let angle = 0.003;
+        let (sin, cos) = chipwise_trig::sin_cos(angle);
+        let [a, b] = poses(angle, 0.1);
+        let mid = normalize(add(a.axis, b.axis)).unwrap();
+        for (first, last) in [(a, b), (b, a)] {
+            let sweep = Sweep::between(first, last, mid, layer, 0.08, false, 0.0).unwrap();
+            let Path::Tilt(tilt) = sweep.path else {
+                unreachable!()
+            };
+            let fast = sweep.along(1);
+            let Some(Prepared::Tilt(bounds)) = &fast.terms else {
+                panic!("missing bounds")
+            };
+            let limits = Range::new(-4.0, 4.0);
+            // At the right-hand probe the axial height grows and the
+            // transverse distance shrinks towards b. Both widen its chord.
+            let point = [2.5, 0.0, 0.5];
+            let z = 2.4 * sin + 0.5 * cos;
+            let x = 2.4 * cos - 0.5 * sin;
+            let radius = 2.0 + (1.0 - (z - 1.0).powi(2)).sqrt();
+            let half = (radius * radius - x * x).sqrt();
+            let RayCut::Hit(hit) = bounds.cut(tilt, &sweep, point, limits) else {
+                panic!("expected the widest pose to prove the full chord");
+            };
+            assert!((hit.low + half).abs() < 1e-9 && (hit.high - half).abs() < 1e-9);
+
+            // Between the tips the widest chord can occur away from
+            // either endpoint. It must go through the continuous solver.
+            let between = [0.05, 0.0, 0.5];
+            assert!(matches!(
+                bounds.cut(tilt, &sweep, between, limits),
+                RayCut::Refine
+            ));
+            let mut runs = Vec::new();
+            fast.ranges(between, limits, &mut runs, |_| true);
+            assert_eq!(runs.len(), 1);
+            assert!(runs[0].high > 2.0 + 0.75_f64.sqrt() - 1e-5);
+        }
+    }
+
+    #[test]
+    fn uncertain_motion_and_conservative_contacts_keep_their_envelopes() {
+        let [a, b] = poses(0.001, 0.01);
+        let mid = normalize(add(a.axis, b.axis)).unwrap();
+        for (collision, error) in [(true, 0.0), (false, 0.0001)] {
+            let sweep = Sweep::between(a, b, mid, cylinder(), 0.22, collision, error).unwrap();
+            assert!(sweep.along(0).terms.is_none());
+        }
     }
 }

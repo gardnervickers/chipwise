@@ -2085,7 +2085,9 @@ fn sweep_tiles(
                     let a = a0 + bit as usize;
                     pending &= pending - 1;
                     let index = (a - a0) + (b - b0) * width;
-                    let original = match sparse_predecessor {
+                    // A changed ray already owns its live intervals. Keep the
+                    // archived predecessor lookup lazy across later sweeps.
+                    let original = || match sparse_predecessor {
                         Some(previous) => &previous[a + b * grid.dims[u]],
                         None => &rays[index],
                     };
@@ -2093,7 +2095,7 @@ fn sweep_tiles(
                     let material = ray
                         .as_deref()
                         .and_then(Option::as_ref)
-                        .map_or(original.material, |ray| ray.material);
+                        .map_or_else(|| original().material, |ray| ray.material);
                     let Some(limits) = material.and_then(|range| range.intersect(caps)) else {
                         completed |= 1 << bit;
                         continue;
@@ -2110,7 +2112,7 @@ fn sweep_tiles(
                                 check_canceled(canceled)?;
                                 intersection.ranges(point, limits, &mut tilted_runs, |range| {
                                     ray.as_deref().and_then(Option::as_ref).map_or_else(
-                                        || original.has_material(range),
+                                        || original().has_material(range),
                                         |ray| ray.has_material(range),
                                     )
                                 });
@@ -2127,7 +2129,7 @@ fn sweep_tiles(
                     };
                     for &removed in removed {
                         if !ray.as_deref().and_then(Option::as_ref).map_or_else(
-                            || original.has_material(removed),
+                            || original().has_material(removed),
                             |ray| ray.has_material(removed),
                         ) {
                             continue;
@@ -2135,7 +2137,7 @@ fn sweep_tiles(
                         let source = source + source_offset;
                         if single {
                             let ray =
-                                intern(original.after_single_removal(removed, source, compact));
+                                intern(original().after_single_removal(removed, source, compact));
                             changed_rays.push((a + b * grid.dims[u], ray));
                             break;
                         }
@@ -2146,9 +2148,9 @@ fn sweep_tiles(
                                 // Keep the archived allocation charged while a
                                 // changed ray is being rebuilt.
                                 if track_intervals {
-                                    tile_intervals += original.intervals.len();
+                                    tile_intervals += original().intervals.len();
                                 }
-                                RaySweep::from_ray(original)
+                                RaySweep::from_ray(original())
                             });
                         if track_intervals {
                             let before = updated.removed.len() + updated.live.len();

@@ -1,13 +1,18 @@
 //! Convex sweep of the outer branch of an off-axis meridian circle.
 //!
+//! First use supporting planes of the convex profile to bound a hit
+//! directly on the ray. For inconclusive bounds, search by height.
 //! At fixed axial height the ray/translation parameter rectangle clips to a
 //! chord. Its radial projection is a line segment clipped by the tool's disc
 //! at that height. The heights with a hit form an interval. The lower and
 //! upper ray coordinates on that interval are respectively convex and
 //! concave, so a bounded one-dimensional search suffices for each endpoint.
 
-use super::{EPSILON, Point, Range, Sweep, add, dot, scale, sub};
+mod support;
+
+use super::{EPSILON, Point, Range, RayCut, Sweep, add, dot, scale, sub};
 use crate::tool::{CircularRadius, Radius};
+pub(super) use support::tilted;
 
 const ROOT_TOLERANCE: f64 = 1e-10;
 
@@ -38,6 +43,11 @@ pub(super) fn ray(
             .and_then(|section| section.quadratic_ray(origin, direction, limits));
     }
 
+    match support::clip(sweep, arc, local, direction, motion, limits) {
+        RayCut::Miss => return None,
+        RayCut::Hit(span) => return Some(span),
+        RayCut::Refine => {}
+    }
     let limits = cylinder(arc.at(arc.center_z.clamp(slab.low, slab.high)))
         .quadratic_ray(origin, direction, limits)?;
     // The secant is an inner bound for the convex circular solid. Once the
@@ -363,6 +373,71 @@ mod tests {
     use chipwise_geom::array::{Pose, normalize};
 
     use crate::tool::{Component, Layer};
+
+    #[test]
+    fn nearly_cylindrical_barrel_keeps_an_outside_ray_clear() {
+        // A cutter whose curvature tends to zero should still distinguish
+        // a clear ray from one that passes through the whole axial band.
+        let layer = Layer {
+            low: -1.0,
+            high: 1.0,
+            radius: Radius::Circular(CircularRadius::new(0.0, 1.0e9, 0.0, 1.0)),
+            max_radius: 1.0,
+            component: Component::Cutter,
+        };
+        let sweep = Sweep::translated([[0.0; 3], [0.0; 3], [0.0, 0.0, 1.0]], layer);
+        let hit = |x| sweep.ray([x, 0.0, 0.0], 2, Range::new(-2.0, 2.0));
+        let inside = hit(1.0 - 1.0e-8).unwrap();
+        assert_eq!((inside.low, inside.high), (-1.0, 1.0));
+        assert!(hit(1.0 + 1.0e-8).is_none());
+    }
+
+    fn rounded_corner() -> Layer {
+        Layer {
+            low: 0.0,
+            high: 1.0,
+            radius: Radius::Circular(CircularRadius::new(1.0, 1.0, 0.0, 2.0)),
+            max_radius: 3.0,
+            component: Component::Cutter,
+        }
+    }
+
+    #[test]
+    fn contact_at_a_single_time_must_follow_the_active_cap() {
+        // At z=0 the only possible time is t=0. As z increases, t can
+        // advance along the lower cap. The tool moves inward fast enough
+        // that the final pose actually cuts deepest at x=2.6.
+        // Use an exactly representable rise so both cap times really tie.
+        let rise = 1.0 / 64.0;
+        let expected = 1.0 + rise - (1.0 - 0.4_f64.powi(2)).sqrt();
+        let start = [0.0; 3];
+        let end = [0.2, 0.0, rise];
+        for (a, b) in [(start, end), (end, start)] {
+            let sweep = Sweep::translated([a, sub(b, a), [0.0, 0.0, 1.0]], rounded_corner());
+            let hit = sweep.ray([2.6, 0.0, 0.0], 2, Range::new(0.0, 2.0)).unwrap();
+            assert!((hit.low - expected).abs() <= ROOT_TOLERANCE, "{hit:?}");
+            assert!((hit.high - (1.0 + rise)).abs() <= ROOT_TOLERANCE, "{hit:?}");
+        }
+    }
+
+    #[test]
+    fn nearly_level_travel_preserves_the_full_radial_chord() {
+        // On this transverse ray the far pose is always widest. Resolving
+        // time through a very small height change magnifies a height error.
+        for dz in [-3.0e-7, 1.0e-9, 0.0, 2.0e-6] {
+            let sweep = Sweep::translated(
+                [[0.0; 3], [0.0, 0.2, dz], [0.0, 0.0, 1.0]],
+                rounded_corner(),
+            );
+            let radius = 2.0 + (1.0 - (0.5 + dz).powi(2)).sqrt();
+            let half = (radius * radius - 2.3_f64.powi(2)).sqrt();
+            let hit = sweep
+                .ray([0.0, 2.5, 0.5], 0, Range::new(-5.0, 5.0))
+                .unwrap();
+            assert!((hit.low + half).abs() <= ROOT_TOLERANCE, "{dz} {hit:?}");
+            assert!((hit.high - half).abs() <= ROOT_TOLERANCE, "{dz} {hit:?}");
+        }
+    }
 
     #[test]
     fn a_translated_barrel_hits_at_the_interior_circle_tangent() {

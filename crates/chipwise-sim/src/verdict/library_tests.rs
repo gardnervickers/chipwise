@@ -86,9 +86,12 @@ fn repeated_cut_replay_preserves_dexel_snapshot() {
             }
         }
     }
+    // Reference with ray-local coordinates and stable axial cap clipping.
+    // Against the absolute-coordinate solver all 179,736 intervals kept
+    // their order and source. Boundaries shifted by at most 2.45e-14 mm.
     assert_eq!(
         format!("{:x}", hash.finalize()),
-        "bfc9719b6e7cced21565e1d58646fb949954f4fff1f829b6d98acad9bf3861c4"
+        "badfb85237d8ef5dd13a6bddd90ef7d3c6b3ad6eaaf29ccd5e8ef7108a6e68c5"
     );
 }
 

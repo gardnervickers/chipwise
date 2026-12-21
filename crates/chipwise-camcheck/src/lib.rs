@@ -23,7 +23,7 @@ pub use case::{Case, DisplayBundle, Fixture, NamedTransform, Operation, ToolDefi
 pub use coupon::cases;
 pub use posted::L4Options;
 pub use report::CaseReport;
-pub use run::{RunOptions, Tier, run_case, run_case_with_l4};
+pub use run::{RunOptions, Tier, check_case_with_l4, run_case, run_case_with_l4};
 
 /// Failure to configure or execute an oracle run.
 #[derive(Debug, Clone, PartialEq, Eq)]

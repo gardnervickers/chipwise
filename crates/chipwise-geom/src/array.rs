@@ -36,6 +36,7 @@ pub fn sub(a: Point, b: Point) -> Point {
 }
 
 /// Multiply every component by `factor`.
+#[inline]
 pub fn scale(p: Point, factor: f64) -> Point {
     p.map(|coordinate| coordinate * factor)
 }
