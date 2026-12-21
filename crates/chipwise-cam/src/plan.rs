@@ -2529,6 +2529,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             vec![],
             vec![],
             vec![],
+            vec![],
         ));
     }
     let setups = &options.setups;
@@ -2697,6 +2698,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
     let mut by_setup: HashMap<&str, Vec<Hole>> = HashMap::new();
     let mut slots: HashMap<&str, Vec<Value>> = HashMap::new();
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
+    let mut roughing_limits = Vec::new();
     let asked = threads(analysis, &mut warnings);
     if mesh.is_none() {
         warnings.push(PlanWarning::job(
@@ -2755,7 +2757,11 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             && feature["record"]["side"] == "convex"
             && !upright(feature, &faces, &frames[rough_from].rows)?
         {
-            skipped.push(skip(id, format!("r{} edge round: not reached from the roughing setup with its wall at size, so it stays sharp (break it by hand)", show(f(&feature["record"], "radius")?))));
+            let radius = show(f(&feature["record"], "radius")?);
+            roughing_limits.push(skip(
+                id,
+                format!("Default roughing and upright-wall planning in the primary setup do not provide a dedicated finish for this R{radius} edge round."),
+            ));
         } else if ["chamfers", "oriented_chamfers"].contains(&family) {
             skipped.push(skip(
                 id,
@@ -2774,7 +2780,11 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         } else if reachable(feature, &faces, &frames[rough_from].rows)? {
             covered.push(json!(id));
         } else {
-            skipped.push(skip(id, format!("roughing in setup {rough_from} can't reach it, so no toolpath is planned for it")));
+            roughing_limits.push(skip(
+                id,
+                "Default roughing in the primary setup does not classify this feature as reachable."
+                    .into(),
+            ));
         }
     }
 
@@ -3156,18 +3166,18 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             .flatten()
             .any(|o| o["kind"] == strategy_targets::ROUGHING && o.get("refusal").is_none())
     });
-    if !roughs && triangles.is_some() {
-        for id in covered.drain(..) {
-            let id: Value = id;
-            skipped.push(skip(
-                id.as_str().unwrap_or(""),
-                "no operation of its own, and roughing is not planned".into(),
-            ));
-        }
+    if !roughs {
+        covered.clear();
     }
 
     Ok(plan_document(
-        analysis, part, setups, covered, skipped, warnings,
+        analysis,
+        part,
+        setups,
+        covered,
+        skipped,
+        roughing_limits,
+        warnings,
     ))
 }
 
@@ -3177,6 +3187,7 @@ fn plan_document(
     setups: Vec<Value>,
     covered: Vec<Value>,
     skipped: Vec<Value>,
+    roughing_limits: Vec<Value>,
     warnings: Vec<PlanWarning>,
 ) -> Value {
     json!({
@@ -3188,6 +3199,7 @@ fn plan_document(
         "setups": setups,
         "covered_by_roughing": covered,
         "skipped": skipped,
+        "default_roughing_limits": roughing_limits,
         "warnings": warnings,
     })
 }
@@ -3339,7 +3351,15 @@ mod warning_tests {
             min: [0.; 3],
             max: [1.; 3],
         };
-        let document = plan_document(&json!({}), part, vec![], vec![], vec![], warnings.clone());
+        let document = plan_document(
+            &json!({}),
+            part,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            warnings.clone(),
+        );
         let read = Vec::<PlanWarning>::deserialize(&document["warnings"]).unwrap();
         assert_eq!(read, warnings);
         assert_eq!(read[0].to_string(), "no mesh: unchecked");

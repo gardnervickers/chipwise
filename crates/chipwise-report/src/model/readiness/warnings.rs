@@ -2,7 +2,7 @@
 //! printed checks combine lines or the warning appears beside an operation.
 use super::{
     Operation, covered_operation_target, place, plan_leftover, readiness_target_text,
-    repeats_problem, setup_of, skipped_feature,
+    repeats_problem, setup_of, unlisted_feature_note,
 };
 use crate::format::{compact, sentence};
 use crate::input::{Job, Note, NoteDetails, NoteTarget, Problem, WarningTool};
@@ -247,7 +247,7 @@ pub(super) fn collect(job: &Job, problems: &[Problem]) -> Vec<Warning> {
             targets
         };
         for target in listed {
-            if skipped_feature(target)
+            if unlisted_feature_note(target)
                 || plan_leftover(details, Some(target))
                 || repeats_problem(target, problems)
             {

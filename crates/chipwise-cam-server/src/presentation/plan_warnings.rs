@@ -30,11 +30,19 @@ pub(super) fn append(
                 let name = labels.operation(id).unwrap_or(id);
                 issue("operation", &format!("{name}: {message}"), json!({"op":id}))
             }
-            WarningTarget::Feature(id) if warning.code == PlanWarningCode::FeatureSkipped => {
-                let kind = id
-                    .split_once(':')
-                    .and_then(|(family, _)| geometry::feature_kind(family))
-                    .unwrap_or("feature");
+            WarningTarget::Feature(id)
+                if matches!(
+                    warning.code,
+                    PlanWarningCode::FeatureSkipped | PlanWarningCode::FeatureRoughingLimit
+                ) =>
+            {
+                let kind = if warning.code == PlanWarningCode::FeatureRoughingLimit {
+                    "roughing_limit"
+                } else {
+                    id.split_once(':')
+                        .and_then(|(family, _)| geometry::feature_kind(family))
+                        .unwrap_or("feature")
+                };
                 let text = warning
                     .name
                     .as_ref()
@@ -101,6 +109,27 @@ mod tests {
         assert_eq!(items[0]["target"]["feature"], "holes:1");
         assert_eq!(items[0]["target"]["warningCode"], "thread_depth_unreadable");
         assert_eq!(items[1]["target"], json!({"warningCode":"no_mesh"}));
+    }
+
+    #[test]
+    fn roughing_limit_stays_in_the_snapshot_and_out_of_issues() {
+        let draft = Draft::new("part.step", "");
+        let id = "fillets:4.6";
+        let warnings = [
+            PlanWarning::feature(FeatureSkipped, id, "An explicit template skip."),
+            PlanWarning::feature(FeatureRoughingLimit, id, "Default roughing has a limit."),
+        ];
+        let notes = project(&draft, &warnings, &[], vec![]);
+        let snapshot = json!({"readiness":{"notes":super::super::group_notes(notes)}});
+        let forecast = snapshot["readiness"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|note| note["kind"] == "roughing_limit")
+            .unwrap();
+        assert_eq!(forecast["target"]["feature"], id);
+        assert_eq!(forecast["target"]["warningCode"], "feature_roughing_limit");
+        assert!(crate::api::collect_issues(&snapshot, None).is_empty());
     }
 
     #[test]

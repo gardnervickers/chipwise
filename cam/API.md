@@ -132,6 +132,10 @@ Replay targets carry `findingCode` alongside `problem` so a standalone
 setup sheet can distinguish an uncut thread from ordinary residual stock.
 The Issues list omits feature coverage records (`feature_skipped`) while
 retaining diagnostics such as an unreadable thread depth on the same feature.
+A `feature_roughing_limit` is an informational note about default planning
+in the primary setup when that setup has roughing cuts. It can appear
+alongside a dedicated finish and says nothing about the material that
+remains after the program. Issues and the setup sheet omit this record.
 
 Every snapshot operation also includes three fields from the strategy specs for
 the final workbench choice, including draft edits and disabled operations.

@@ -416,8 +416,10 @@ pub struct NoteDiagnostic {
 }
 
 impl NoteTarget {
-    /// The planner made no toolpath for the feature: stock left on it.
+    /// The planner reports missing dedicated machining intent for the feature.
     pub const FEATURE_SKIPPED: &str = "feature_skipped";
+    /// The planner reports a default roughing limitation for the feature.
+    pub const FEATURE_ROUGHING_LIMIT: &str = "feature_roughing_limit";
 
     pub(crate) fn finding_evidence(&self) -> Option<&chipwise_finding::FindingEvidence> {
         self.diagnostic.as_ref()?.finding_evidence.as_ref()

@@ -1,4 +1,4 @@
-//! Relate recognized STEP features to the operations and their cutting intent.
+//! Relate recognized STEP features to machining intent and planned paths.
 use crate::{PlanWarning, PlanWarningCode};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -30,7 +30,8 @@ pub(crate) fn notes<'a>(
         });
     let mut covered = HashSet::new();
     let mut attempted = HashMap::new();
-    let mut finished_faces = HashSet::new();
+    let mut finish_targets = HashSet::new();
+    let mut finish_targets_with_motion = HashSet::new();
     let mut roughing = false;
     for (setup, op) in operations {
         let Some(id) = op["id"].as_str() else {
@@ -50,28 +51,32 @@ pub(crate) fn notes<'a>(
         for target in std::iter::once(op).chain(regions) {
             let target_id = target["id"].as_str().unwrap_or(id);
             let cuts = cutting.contains(target_id) || cutting.contains(id);
-            if cuts
-                && matches!(
-                    op["kind"].as_str(),
-                    Some(
-                        "flat_finish"
-                            | "outside_profile"
-                            | "parallel_finish"
-                            | "scallop_finish"
-                            | "steep_shallow_finish"
-                            | "waterline_finish"
-                    )
+            if matches!(
+                op["kind"].as_str(),
+                Some(
+                    "flat_finish"
+                        | "outside_profile"
+                        | "parallel_finish"
+                        | "scallop_finish"
+                        | "steep_shallow_finish"
+                        | "waterline_finish"
                 )
-            {
-                // Surface finishes name their faces only as targets.
-                finished_faces.extend(face_ids(target));
-                finished_faces.extend(
+            ) {
+                // These faces have a named finish with cutting motion.
+                // The path does not establish coverage of each target.
+                let faces = face_ids(target).chain(
                     target["target_faces"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(Value::as_u64),
                 );
+                for face in faces {
+                    finish_targets.insert(face);
+                    if cuts {
+                        finish_targets_with_motion.insert(face);
+                    }
+                }
             }
             for feature in target["features"]
                 .as_array()
@@ -121,13 +126,23 @@ pub(crate) fn notes<'a>(
         if covered.contains(id) || noted.contains(id) {
             continue;
         }
-        let qualifying_faces = match feature["family"].as_str() {
-            Some("hole_patterns") => Some(&done_hole_faces),
+        let surface_finish = matches!(
+            feature["family"].as_str(),
             Some(
-                "fillets" | "blends" | "freeform_surfaces" | "through_steps" | "step_levels"
-                | "risers",
-            ) => Some(&finished_faces),
-            _ => None,
+                "fillets"
+                    | "blends"
+                    | "freeform_surfaces"
+                    | "through_steps"
+                    | "step_levels"
+                    | "risers"
+            )
+        );
+        let qualifying_faces = if surface_finish {
+            Some(&finish_targets_with_motion)
+        } else if feature["family"] == "hole_patterns" {
+            Some(&done_hole_faces)
+        } else {
+            None
         };
         if let Some(qualifying_faces) = qualifying_faces {
             let mut members = face_ids(feature).peekable();
@@ -141,9 +156,19 @@ pub(crate) fn notes<'a>(
             Some("unavailable") => {
                 "A dedicated operation targets the feature. Its strategy is unavailable."
             }
-            Some(_) => "The dedicated operation has no verified cutting motions.",
+            Some(_) => "The dedicated operation has no planned cutting motions.",
+            None if surface_finish
+                && face_ids(feature).any(|face| finish_targets_with_motion.contains(&face)) =>
+            {
+                "Some faces have no dedicated finish with cutting moves."
+            }
+            None if surface_finish
+                && face_ids(feature).any(|face| finish_targets.contains(&face)) =>
+            {
+                "A finish targets this feature but has no cutting moves on record."
+            }
             None if roughing && rough_features.contains(id) => {
-                "General roughing targets this area. No verified operation explicitly targets the feature."
+                "General roughing targets this area. No operation with cutting moves explicitly targets the feature."
             }
             None => "No dedicated machining operation was generated.",
         };
@@ -155,7 +180,7 @@ pub(crate) fn notes<'a>(
         .iter()
         .filter_map(|feature| Some((feature["id"].as_str()?, label(feature))))
         .collect();
-    let messages = skipped
+    let mut messages: Vec<_> = skipped
         .iter_mut()
         .filter_map(|entry| {
             let id = entry["feature"].as_str()?.to_owned();
@@ -170,6 +195,24 @@ pub(crate) fn notes<'a>(
         })
         .collect();
     geometry["skipped"] = json!(skipped);
+    // The cached template describes roughing even when the authored program
+    // has none. Only display its limitations when primary roughing has cuts.
+    if roughing {
+        messages.extend(
+            geometry["default_roughing_limits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let id = entry["feature"].as_str()?;
+                    let reason = entry["reason"].as_str()?;
+                    Some(
+                        PlanWarning::feature(PlanWarningCode::FeatureRoughingLimit, id, reason)
+                            .named(labels.get(id).cloned()),
+                    )
+                }),
+        );
+    }
     messages
 }
 
@@ -213,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_surface_finish_covers_the_fillets_and_surfaces_it_targets() {
+    fn a_surface_finish_names_the_fillets_and_surfaces_it_targets() {
         let analysis = json!({"features":[
             {"id":"fillet", "family":"fillets", "faces":[6]},
             {"id":"surface", "family":"freeform_surfaces", "faces":[26]},
@@ -229,6 +272,84 @@ mod tests {
             lines(&messages),
             ["Fillet (untouched): No dedicated machining operation was generated."]
         );
+    }
+
+    #[test]
+    fn roughing_limits_only_describe_primary_roughing_and_never_replace_finish_findings() {
+        let analysis =
+            json!({"features":[{"id":"fillets:1.2", "family":"fillets", "faces":[1, 2]}]});
+        let limit = "The default roughing strategy does not provide a dedicated finish.";
+        for (setup, rough_cuts, face_ids, finish_cuts, expected_skip) in [
+            (
+                "primary",
+                false,
+                vec![],
+                false,
+                Some("No dedicated machining operation was generated."),
+            ),
+            ("primary", false, vec![1, 2], true, None),
+            ("other", true, vec![1, 2], true, None),
+            ("primary", true, vec![1, 2], true, None),
+            (
+                "primary",
+                true,
+                vec![1],
+                true,
+                Some("Some faces have no dedicated finish with cutting moves."),
+            ),
+            (
+                "primary",
+                true,
+                vec![1, 2],
+                false,
+                Some("A finish targets this feature but has no cutting moves on record."),
+            ),
+        ] {
+            let mut geometry = json!({
+                "skipped":[{"feature":"holes:3", "reason":"Explicit hole refusal."}],
+                "default_roughing_limits":[{"feature":"fillets:1.2", "reason":limit}],
+                "setups":[
+                    {"id":setup, "operations":[{"id":"rough", "kind":"roughing"}]},
+                    {"id":"primary", "operations":[
+                        {"id":"finish", "kind":"waterline_finish", "target_faces":face_ids}
+                    ]}
+                ]
+            });
+            let outcomes = [
+                json!({"id":"rough", "status":"planned"}),
+                json!({"id":"finish", "status":if finish_cuts {"planned"} else {"refused"}}),
+            ];
+            let mut cutting = HashSet::new();
+            if rough_cuts {
+                cutting.insert("rough".into());
+            }
+            if finish_cuts {
+                cutting.insert("finish".into());
+            }
+            let notes = notes(&analysis, &mut geometry, &outcomes, &cutting, "primary");
+            let skips: Vec<_> = notes
+                .iter()
+                .filter(|note| note.code == PlanWarningCode::FeatureSkipped)
+                .map(|note| note.message.as_str())
+                .collect();
+            assert_eq!(
+                skips,
+                std::iter::once("Explicit hole refusal.")
+                    .chain(expected_skip)
+                    .collect::<Vec<_>>()
+            );
+            let limits: Vec<_> = notes
+                .iter()
+                .filter(|note| note.code == PlanWarningCode::FeatureRoughingLimit)
+                .map(|note| note.message.as_str())
+                .collect();
+            assert_eq!(
+                limits,
+                (setup == "primary" && rough_cuts)
+                    .then_some(limit)
+                    .as_slice()
+            );
+        }
     }
 
     fn lines(warnings: &[PlanWarning]) -> Vec<String> {
@@ -313,7 +434,7 @@ mod tests {
         assert_eq!(
             lines(&messages),
             [
-                "Pocket (second): The dedicated operation has no verified cutting motions.",
+                "Pocket (second): The dedicated operation has no planned cutting motions.",
                 "Pocket (third): No dedicated machining operation was generated.",
             ]
         );

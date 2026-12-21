@@ -151,7 +151,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
         // That no toolpath names a feature is not an issue, and neither is
         // stock left on the part: the stock view shows it. A leftover the
         // planner raises as a warning names a defect and stays.
-        if crate::presentation::names_features_without_cut(note)
+        if crate::presentation::unlisted_feature_note(note)
             || note["kind"] == "left" && note["severity"] != "warning"
         {
             continue;

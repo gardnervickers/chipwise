@@ -40,9 +40,12 @@ pub enum PlanWarningCode {
     ThreadTooDeep,
     /// A toolpath uses controller wear compensation (G41/G42).
     WearCompensation,
-    /// A recognized feature is not machined. Exactly one per entry of the
-    /// plan's `skipped` list, in its order, with the same feature and reason.
+    /// Planning information about a feature without a dedicated path or a
+    /// named part of that feature the template omits. Mirrors the `skipped` list.
     FeatureSkipped,
+    /// A default strategy limitation in the primary setup, without a claim
+    /// about the remaining material or the effect of other operations.
+    FeatureRoughingLimit,
 }
 
 /// One plan-wide note for the operator.

@@ -729,20 +729,20 @@ pub(crate) fn coverage_line(cause: &str, count: u64) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// Whether a plan note only says that no toolpath names a feature. The
-/// Issues list leaves these out: the stock the program leaves on a
-/// feature's faces says whether it is cut.
-pub(crate) fn names_features_without_cut(note: &Value) -> bool {
+/// Feature planning context that belongs in the snapshot. The Issues
+/// list reports operation findings and uses stock evidence for actual cuts.
+pub(crate) fn unlisted_feature_note(note: &Value) -> bool {
     let kind = note["kind"].as_str().unwrap_or_default();
-    !matches!(kind, "switchedOff" | "leftOut" | "left" | "vise")
-        && !spec::leaves_edges_for_hand_work(kind)
-        && rows(&note["targets"]).any(|target| {
-            let feature = &target["feature"];
-            (feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty()))
-                && target.get("warningCode").is_none_or(|code| {
-                    *code == json!(chipwise_cam::PlanWarningCode::FeatureSkipped)
-                })
-        })
+    kind == "roughing_limit"
+        || !matches!(kind, "switchedOff" | "leftOut" | "left" | "vise")
+            && !spec::leaves_edges_for_hand_work(kind)
+            && rows(&note["targets"]).any(|target| {
+                let feature = &target["feature"];
+                (feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty()))
+                    && target.get("warningCode").is_none_or(|code| {
+                        *code == json!(chipwise_cam::PlanWarningCode::FeatureSkipped)
+                    })
+            })
 }
 
 /// The plan's own readiness notes the Issues list shows. A rubbing note is a

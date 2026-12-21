@@ -203,6 +203,22 @@ fn a_thread_not_cut_is_one_note_however_often_it_is_referred_to() {
     assert_eq!(findings, [&code::THREAD_NOT_CUT, &code::THREAD_NOT_CUT]);
 }
 
+#[test]
+fn a_default_roughing_limit_stays_out_of_the_sheet() {
+    let text = "Fillet: Default roughing does not provide a dedicated finish.";
+    let model = report(posted(
+        json!([{
+            "kind":"roughing_limit",
+            "text":text,
+            "targets":[{"feature":"fillets:1","warningCode":"feature_roughing_limit"}],
+        }]),
+        json!([]),
+    ));
+    assert!(model.warnings.is_empty());
+    assert!(model.findings.is_empty());
+    assert!(model.checks.iter().all(|check| check.text != text));
+}
+
 /// A feature the planner made no toolpath for is stock left and is not
 /// said. In a group it shares with real diagnostics, only it goes: each
 /// remaining target says its own words, also where they match the skipped

@@ -87,10 +87,13 @@ fn readiness_target_text<'a>(note: &'a NoteDetails, target: &'a NoteTarget) -> &
     first(&target.text, shared)
 }
 
-/// The planner made no toolpath for the target's feature. That is stock
-/// left on it, which the stock view shows, so the sheet does not say it.
-fn skipped_feature(target: &NoteTarget) -> bool {
-    target.warning_code == NoteTarget::FEATURE_SKIPPED
+/// Feature planning context from the snapshot. The sheet uses operation
+/// findings and stock evidence for the result.
+fn unlisted_feature_note(target: &NoteTarget) -> bool {
+    matches!(
+        target.warning_code.as_str(),
+        NoteTarget::FEATURE_SKIPPED | NoteTarget::FEATURE_ROUGHING_LIMIT
+    )
 }
 
 /// Stock the program leaves on the part, which the sheet does not report:
@@ -143,7 +146,7 @@ pub(super) fn targeted_operation_notes(
         };
         details.into_iter().flat_map(move |note| {
             note.targets().iter().filter_map(move |target| {
-                (!skipped_feature(target)
+                (!unlisted_feature_note(target)
                     && Operation::find(job, &target.setup, &target.op)
                         == Some(Operation::Index(setup, index)))
                 .then_some(readiness_target_text(note, target))
@@ -214,7 +217,7 @@ pub(super) fn checks(input: &ReportInput) -> (Vec<Tagged>, Vec<Warning>) {
         let listed: Vec<_> = targets
             .iter()
             .filter(|target| {
-                !skipped_feature(target)
+                !unlisted_feature_note(target)
                     && !plan_leftover(details, Some(target))
                     && !repeats_problem(target, problems)
             })
