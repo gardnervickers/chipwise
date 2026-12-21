@@ -1073,24 +1073,12 @@ pub fn resolve_for<'a>(
 /// authored in terms of Top keep their resolved reference for the whole plan.
 pub(crate) fn automatic_contour_top<'a>(
     overrides: impl super::params::SettingSource<'a>,
-    setup: &Value,
 ) -> Result<bool, String> {
     let authored = Heights::from_overrides(overrides)?.unwrap_or_default();
-    let defaults = setup
-        .get("heights")
-        .filter(|value| !value.is_null())
-        .map(Heights::parse)
-        .transpose()?
-        .unwrap_or_default();
     Ok(authored.get(Slot::Top).is_none()
         && !Slot::ALL.into_iter().any(|slot| {
-            let inherited = || match slot {
-                Slot::Clearance | Slot::Retract => defaults.get(slot),
-                _ => None,
-            };
             authored
                 .get(slot)
-                .or_else(inherited)
                 .is_some_and(|height| height.from == Some(Reference::Top))
         }))
 }
@@ -1147,28 +1135,7 @@ pub(crate) fn resolve_for_contour<'a>(
             });
         }
     }
-    // The setup's clearance and retract fill the slots the operation leaves
-    // automatic.
-    let defaults = setup
-        .get("heights")
-        .filter(|value| !value.is_null())
-        .map(Heights::parse)
-        .transpose()?;
-    let heights = match (own, defaults) {
-        (None, None) if contour.is_none() => return Ok(None),
-        (own, defaults) => {
-            let mut heights = own.unwrap_or_default();
-            if let Some(defaults) = defaults {
-                if heights.get(Slot::Clearance).is_none() {
-                    heights.clearance = defaults.clearance;
-                }
-                if heights.get(Slot::Retract).is_none() {
-                    heights.retract = defaults.retract;
-                }
-            }
-            heights
-        }
-    };
+    let heights = own.unwrap_or_default();
     if heights.is_empty() && contour.is_none() {
         return Ok(None);
     }

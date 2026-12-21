@@ -644,8 +644,7 @@ impl ProfileProcess {
                 .with_lateral_leads(lateral_leads)
                 .with_ramp_angle(ramp_angle)
         });
-        let auto_top = multiple_depths
-            && automatic_contour_top(settings, input.operation_setup).map_err(invalid)?;
+        let auto_top = multiple_depths && automatic_contour_top(settings).map_err(invalid)?;
         let local_top = if auto_top
             && compensation == Compensation::Computer
             && pattern.finishing.is_none()

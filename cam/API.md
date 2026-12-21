@@ -272,6 +272,12 @@ Selecting `toolId` copies the current tool recipe onto the operation. A shop edi
 
 ## Editing routes
 
+Height references and offsets are authored in an operation's `params.heights`.
+Automatic heights use that strategy's defaults and are resolved in the current
+operation frame. Fixture clearance remains a setup setting. To open a job
+with saved setup heights, move those references and offsets to the affected
+operations and remove the setup's `heights` field.
+
 All paths in this table are relative to `/api/jobs/{id}`, except the history routes.
 
 | Method and path | Request | Additional response fields |

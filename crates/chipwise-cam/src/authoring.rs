@@ -185,13 +185,20 @@ pub fn read_job_value(value: Value) -> Result<Job, JobFileError> {
     let mut value = value;
     // Only written operations participate in a saved program. Discard the
     // retired auto-populate bit before interpreting the setup itself.
-    for setup in value
+    for (index, setup) in value
         .get_mut("setups")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
+        .enumerate()
     {
         if let Some(fields) = setup.as_object_mut() {
+            if fields.contains_key("heights") {
+                return Err(JobFileError::Malformed(format!(
+                    "Setup {} has a heights field. Set clearance and retract in the affected operations' Heights, then remove the setup's heights field.",
+                    index + 1
+                )));
+            }
             fields.remove("suggest");
         }
     }

@@ -1279,44 +1279,49 @@ async fn deleting_the_last_saved_setup_leaves_the_job_empty() {
     assert_eq!(empty["setups"], json!([]));
 }
 
-/// A setup's heights are set, partly changed and cleared through the setup
-/// API; a reference a setup cannot measure from is refused.
 #[tokio::test]
-async fn setup_heights_are_set_and_cleared() {
+async fn setup_edits_reject_operation_heights() {
     let job = Job::cube().await;
     let planned = job.plan(1).await;
-    let edited = job
-        .edit(
-            "PATCH",
-            "/setups/top",
-            json!({"heights":{"clearance":{"from":"stockTop","offset":15},
-                "retract":{"from":"modelTop","offset":5}}}),
-            rev(&planned),
+    let revision = rev(&planned);
+    let body = json!({"heights":{"clearance":{"from":"stockTop","offset":15}}});
+    for (method, path) in [("PATCH", "/setups/top"), ("POST", "/setups")] {
+        let refused = json_request(
+            method,
+            &job.path(path),
+            body.clone(),
+            Some(revision),
+            StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown setup setting heights"),
+            "{refused}"
+        );
+    }
     let file = get(&job.path("/file")).await;
-    let saved = |file: &Value| file["engine"]["setups"][0]["heights"].clone();
-    assert_eq!(saved(&file)["retract"]["offset"], 5.0, "{}", saved(&file));
-    let edited = job
-        .edit(
-            "PATCH",
-            "/setups/top",
-            json!({"heights":{"retract":null}}),
-            rev(&edited),
-        )
-        .await;
-    let file = get(&job.path("/file")).await;
-    assert_eq!(saved(&file)["clearance"]["offset"], 15.0);
-    assert!(saved(&file)["retract"].is_null());
+    let setups = file["engine"]["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), planned["setups"].as_array().unwrap().len());
+    assert!(setups.iter().all(|setup| setup.get("heights").is_none()));
+    assert_eq!(rev(&get(&job.route).await), revision);
+    let mut invalid = file.clone();
+    invalid["engine"]["setups"][0]["heights"] = body["heights"].clone();
     let refused = json_request(
-        "PATCH",
-        &job.path("/setups/top"),
-        json!({"heights":{"retract":{"from":"holeTop"}}}),
-        Some(rev(&edited)),
+        "PUT",
+        &job.path("/file"),
+        invalid,
+        Some(revision),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
-    assert!(refused.to_string().contains("retract height"), "{refused}");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("Setup 1 has a heights field"), "{error}");
+    assert!(error.contains("affected operations' Heights"), "{error}");
+    assert_eq!(rev(&get(&job.route).await), revision);
+    assert_eq!(get(&job.path("/file")).await, file);
 }
 
 /// A STEP with a plate, a stock block and a fixture plate lists its three

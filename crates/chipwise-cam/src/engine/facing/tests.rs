@@ -27,15 +27,24 @@ fn production_facing_uses_the_bottom_mount() {
             id: "bottom".into(),
             axes: crate::SetupAxes::facing("bottom").unwrap(),
             fixture_program: true,
-            heights: serde_json::from_value(json!({
-                "clearance": {"from":"stockTop","offset":23.}
-            }))
-            .unwrap(),
             ..JobSetup::default()
         }],
         ..Job::default()
     };
     let mut planner = Planner::default();
+    let mut job = planner
+        .outline(&part, job, NextRegistry::production())
+        .unwrap()
+        .job;
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.setup == "bottom" && op.kind == OpKind::Facing)
+        .expect("bottom facing suggestion");
+    facing.overrides.insert(
+        "heights".into(),
+        json!({"clearance": {"from":"stockTop","offset":23.}}),
+    );
     let planned = planner.plan_preview(&part, job).unwrap();
     let path = &planned.programs[0]
         .toolpaths

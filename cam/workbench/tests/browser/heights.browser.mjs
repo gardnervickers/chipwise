@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { applyPreview, jobWhen, previewStarted } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -110,6 +111,132 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     await step.waitFor();
     await multiple.uncheck();
     await step.waitFor({state:'hidden'});
+  } finally {
+    await browser.close();
+  }
+});
+
+test('copied contours resolve in their current setup and keep authored height picks', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
+  try {
+    const page = await browser.newPage({viewport:{width:1400,height:850}});
+    const jobs = new URL('/api/jobs', url).href;
+    const buffer = await readFile(new URL('../../../fixtures/coupons/open-steps.step', import.meta.url));
+    const request = async (method, endpoint, options) => {
+      const response = await page.request.fetch(endpoint, {method, ...options});
+      assert.ok(response.ok(), await response.text());
+      return response.json();
+    };
+    const get = endpoint => request('GET', endpoint);
+    const upload = async saved => {
+      const {jobId} = await request('POST', jobs, {multipart:{
+        file:{name:'open-steps.step', mimeType:'application/step', buffer},
+        ...(saved ? {saved:JSON.stringify(saved)} : {}),
+      }});
+      const job = `${jobs}/${jobId}`;
+      await jobWhen(page, url, jobId, snapshot => snapshot.file?.modelBounds);
+      return job;
+    };
+    const init = job => request('POST', `${job}/commands`, {data:{commands:[
+      {action:'settings', body:{machine:{profileId:'generic-mill'}}},
+      {action:'setup', body:{side:'top', fixture:'none'}},
+    ]}});
+    const add = async (job, operation) => (await request('POST', `${job}/ops`, {data:{setup:'top', ...operation}})).op;
+    const ops = job => `${job}/ops`;
+    const edit = async (job, id, data) => (await request('PATCH', `${ops(job)}/${id}`, {data})).op;
+    const orient = (job, data) => request('PATCH', `${job}/setups/top`, {data});
+    const operation = async (job, id) => (await get(job)).setups[0].ops.find(op => op.id === id);
+    const at = (op, slot) => op?.readouts?.heights?.[slot]?.z;
+    const levels = (op, bottom, feed) => {
+      assert.equal(at(op, 'bottom'), bottom, JSON.stringify(op.readouts?.heights));
+      assert.equal(at(op, 'feed'), feed);
+    };
+    const motion = async (job, op) => {
+      const {ops} = await get(`${job}/toolpaths?ops=${op.n}`);
+      assert.equal(ops.length, 1);
+      const {segments, kinds, motions, toolAxis} = ops[0];
+      assert.ok(Buffer.from(segments, 'base64').length > 0);
+      return {segments, kinds, motions, toolAxis};
+    };
+
+    const job = await upload();
+    await init(job);
+    // Edges 13 and 10 of the open-steps coupon bound the two shelves.
+    const ledge = edge => ({chains:[{edges:[`edge-${edge}`], closed:false, side:'outside'}]});
+    const contour = {kind:'contour', toolId:'em4', name:'Upper ledge', targets:ledge(13)};
+    const upper = await add(job, contour);
+    assert.equal(upper.status, 'generated', upper.reason);
+    levels(upper, -5.3, -0.3);
+    const duplicate = await request('POST', `${ops(job)}/${upper.id}/duplicate`, {data:{}});
+    const id = duplicate.op.id;
+    await edit(job, upper.id, {enabled:false});
+    const lowerSpec = {...contour, name:'Lower ledge', targets:ledge(10)};
+    const lower = await edit(job, id, {name:lowerSpec.name, targets:lowerSpec.targets});
+    assert.equal(lower.status, 'generated', lower.reason);
+    levels(lower, -8.75, -3.75);
+
+    await orient(job, {faceUp:'bottom'});
+    const flipped = await operation(job, id);
+    levels(flipped, -7.25, -2.25);
+    assert.equal(flipped.status, 'refused');
+    assert.match(flipped.reason, /cannot be certified clear of the part/i);
+
+    const bottom = {from:'selection', point:[0,-18,6.25], offset:0.25};
+    const explicit = await edit(job, id, {params:{heights:{bottom}}});
+    levels(explicit, -7, -2.25);
+    await orient(job, {faceUp:'top', turn:1});
+    const turned = await operation(job, id);
+    assert.equal(turned.status, 'generated', turned.reason);
+    levels(turned, -8.5, -3.75);
+
+    const facingSpec = {kind:'facing', name:'Face stock', toolId:'em6'};
+    const automaticFacing = await add(job, facingSpec);
+    assert.equal(automaticFacing.status, 'generated', automaticFacing.reason);
+    const automaticFacingMotion = await motion(job, automaticFacing);
+    const heights = {clearance:{from:'stockTop', offset:15}, retract:{from:'stockTop', offset:4}};
+    const facing = await edit(job, automaticFacing.id, {params:{heights}});
+    assert.equal(facing.status, 'generated', facing.reason);
+    assert.equal(at(facing, 'clearance') - facing.readouts.heights.levels.stockTop, 15);
+    assert.equal(at(facing, 'retract') - facing.readouts.heights.levels.stockTop, 4);
+    assert.notDeepEqual(await motion(job, facing), automaticFacingMotion);
+
+    const saved = await get(`${job}/file`);
+    assert.deepEqual(saved.ops[id].params.heights, {bottom});
+    assert.deepEqual(saved.ops[facing.id].params.heights, heights);
+    assert.ok(saved.engine.setups.every(setup => !Object.hasOwn(setup, 'heights')));
+    const reopened = await upload(saved);
+    await jobWhen(page, url, reopened.split('/').at(-1), snap => snap.setups[0]?.ops.some(op => op.id === id && op.status === 'generated'));
+    const fresh = await upload();
+    await init(fresh);
+    await orient(fresh, {faceUp:'top', turn:1});
+    const fromScratch = await add(fresh, {...lowerSpec, params:{heights:{bottom}}});
+    const freshFacing = await add(fresh, {...facingSpec, params:{heights}});
+    assert.equal(fromScratch.status, 'generated', fromScratch.reason);
+    assert.equal(freshFacing.status, 'generated', freshFacing.reason);
+    for (const [actual, freshOp] of [[turned, fromScratch], [facing, freshFacing]]) {
+      const expected = await motion(job, actual);
+      assert.deepEqual(await motion(reopened, await operation(reopened, actual.id)), expected);
+      assert.deepEqual(await motion(fresh, freshOp), expected);
+    }
+
+    await page.goto(`${url}#job=${reopened.split('/').at(-1)}`);
+    await page.getByRole('button', {name:/Lower ledge/}).click();
+    await page.getByRole('tab', {name:/Heights/}).click();
+    const row = label => page.locator('.hrow').filter({has:page.locator('summary b', {hasText:label})});
+    await row('Bottom height').getByLabel('From', {exact:true}).waitFor();
+    assert.equal(await row('Bottom height').getByLabel('From', {exact:true}).inputValue(), 'selection');
+    const offset = row('Bottom height').getByLabel('Offset', {exact:true});
+    assert.equal(Number(await offset.inputValue()), 0.25);
+    assert.equal(await row('Feed height').getByLabel('From', {exact:true}).inputValue(), 'contour');
+    await offset.fill('0.5');
+    await offset.press('Enter');
+    const preview = await previewStarted(page);
+    await jobWhen(page, url, preview.jobId, snap => at(snap.setups[0]?.ops.find(op => op.id === id), 'bottom') === -8.25);
+    await applyPreview(page, url, preview);
+    const edited = await get(`${reopened}/file`);
+    assert.deepEqual(edited.ops[id].params.heights, {bottom:{...bottom, offset:0.5}});
   } finally {
     await browser.close();
   }

@@ -6,9 +6,8 @@ use serde_json::{Map, Value, json};
 
 use super::{Draft, compat, native_origin, object, string};
 
-/// Edit keys that turn the part or set its heights. The rest are the
-/// setup's settings.
-const SETUP_KEYS: [&str; 12] = [
+/// Edit keys applied directly to the setup. The rest are setup settings.
+const SETUP_KEYS: [&str; 11] = [
     "faceUp",
     "axes",
     "x",
@@ -16,31 +15,11 @@ const SETUP_KEYS: [&str; 12] = [
     "z",
     "flip",
     "turn",
-    "heights",
     "threeAxis",
     "chuck",
     "rotaryReversed",
     "stock",
 ];
-
-/// The setup's heights after an edit: each of clearance and retract is
-/// replaced when sent, and cleared by null.
-fn edited_heights(
-    heights: &chipwise_cam::SetupHeights,
-    body: &Map<String, Value>,
-) -> Result<chipwise_cam::SetupHeights, String> {
-    let Some(value) = body.get("heights") else {
-        return Ok(heights.clone());
-    };
-    let mut merged = serde_json::to_value(heights).map_err(|error| error.to_string())?;
-    for (key, height) in object(value, "heights")? {
-        merged[key.as_str()] = height.clone();
-    }
-    let merged: chipwise_cam::SetupHeights =
-        serde_json::from_value(merged).map_err(|error| format!("heights: {error}"))?;
-    merged.validate()?;
-    Ok(merged)
-}
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
@@ -204,7 +183,6 @@ impl Draft {
         let before = self.engine.setups[index].clone();
         let mut setup = before.clone();
         setup.axes = edited_axes(part, before.axes, fields)?;
-        setup.heights = edited_heights(&before.heights, fields)?;
         if let Some(value) = fields.get("threeAxis") {
             setup.three_axis = value.as_bool().ok_or("threeAxis must be true or false")?;
         }
