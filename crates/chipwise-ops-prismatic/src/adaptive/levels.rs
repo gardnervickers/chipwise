@@ -128,8 +128,8 @@ pub struct PlanarBore {
     pub top: f64,
     /// Nominal lower end in the chart.
     pub bottom: f64,
-    // Upper trim in chart coordinates, only for non-planar mouths.
-    rim: Vec<[Point3; 2]>,
+    // Only a proven continuation can lower the nominal cylinder.
+    mouth: Option<bore::Mouth>,
 }
 
 /// Upward-facing horizontal shelf in the setup.
@@ -591,7 +591,7 @@ impl PlanarLevels<'_> {
         for bore in bores {
             if bore.in_reach(level.depth, flute)
                 && !opened_bore(incoming, frame, level.depth, flute, bore, tol)
-                && !bore.close_exposed_rim(level.depth, &mut caps)
+                && !bore.close_exposed_rim(level.depth, tol, &mut caps)
             {
                 pending.push(bore);
             }

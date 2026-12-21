@@ -911,24 +911,50 @@ fn a_split_mouth_closes_only_the_wall_that_reaches_each_level() {
         let mut triangles = Vec::new();
         let mut face_of = Vec::new();
         let mut faces = Vec::new();
-        for half in 0..2 {
-            let start = vertices.len() as u32;
-            let face = FaceId(13 + half);
+        let mut plane = |id, normal: Point3, point: Point3| {
+            let normal = Unit3::new(rot * normal).unwrap();
             faces.push(FaceInfo {
-                id: face,
+                id: FaceId(id),
+                hint: SurfaceHint::Plane {
+                    normal,
+                    offset_mm: normal.get().dot(origin + rot * point),
+                },
+            });
+        };
+        plane(15, -Point3::Y, c.extend(1.));
+        plane(16, Point3::Z, c.extend(4.));
+        plane(17, Point3::Z, c.extend(1.));
+        for id in [13, 14] {
+            faces.push(FaceInfo {
+                id: FaceId(id),
                 hint: SurfaceHint::Freeform,
             });
-            for index in 0..=8 {
-                let v = c + 2.
-                    * Point2::from_angle((index + half * 8) as f64 * std::f64::consts::PI / 8.);
-                for z in [if half == 0 { 4. } else { 1. }, -3.] {
-                    vertices.push(origin + rot * v.extend(z));
-                }
-                if index != 0 {
-                    let j = start + index * 2;
-                    triangles.extend([[j - 2, j, j - 1], [j, j + 1, j - 1]]);
-                    face_of.extend([face, face]);
-                }
+        }
+        // Every sector has a lower wall. Only the +Y half continues
+        // to the upper deck. Weld the vertical seams to the riser.
+        for i in 0..16 {
+            let dir = Point2::from_angle(i as f64 * std::f64::consts::PI / 8.);
+            for (r, z) in [(2., -3.), (2., 1.), (2., 4.), (3., 1.), (3., 4.)] {
+                vertices.push(origin + rot * (c + r * dir).extend(z));
+            }
+            let a = i * 5;
+            let b = (i + 1) % 16 * 5;
+            let mut quad = |id, a, b, c, d| {
+                triangles.extend([[a, b, c], [c, d, a]]);
+                face_of.extend([FaceId(id); 2]);
+            };
+            quad(if i < 8 { 13 } else { 14 }, a + 1, b + 1, b, a);
+            if i < 8 {
+                quad(13, a + 2, b + 2, b + 1, a + 1);
+                quad(16, b + 2, a + 2, a + 4, b + 4);
+            } else {
+                quad(17, b + 1, a + 1, a + 3, b + 3);
+            }
+            if i == 0 {
+                quad(15, a + 2, a + 1, a + 3, a + 4);
+            }
+            if i == 8 {
+                quad(15, a + 1, a + 2, a + 4, a + 3);
             }
         }
         let mesh = TriMesh::new(
@@ -940,10 +966,11 @@ fn a_split_mouth_closes_only_the_wall_that_reaches_each_level() {
         )
         .unwrap();
         let bore = || PlanarBore::cylinder(c, 2., 4., -3.);
-        let wall = bore().with_wall(&mesh, frame, &[FaceId(14), FaceId(13)]);
+        let support = |id| mesh.faces().iter().find(|f| f.id == id).map(|f| f.hint);
+        let wall = bore().with_wall(&mesh, frame, &[FaceId(14), FaceId(13)], support);
         let mut caps = Vec::new();
-        assert!(!wall.close_exposed_rim(0.99, &mut caps));
-        assert!(wall.close_exposed_rim(1.01, &mut caps));
+        assert!(!wall.close_exposed_rim(0.99, 0.001, &mut caps));
+        assert!(wall.close_exposed_rim(1.01, 0.001, &mut caps));
         let plug = Region2::union_triangles(
             &caps,
             OffsetOptions {
@@ -956,13 +983,22 @@ fn a_split_mouth_closes_only_the_wall_that_reaches_each_level() {
         assert!((plug.signed_clearance(c - Point2::Y * 0.5) + 0.5).abs() < 0.002);
         assert!(
             !bore()
-                .with_wall(&mesh, frame, &[FaceId(14)])
-                .close_exposed_rim(2., &mut Vec::new())
+                .with_wall(&mesh, frame, &[FaceId(14)], support)
+                .close_exposed_rim(2., 0.001, &mut Vec::new())
         );
         assert!(
             !PlanarBore::cylinder(c, 3., 4., -3.)
-                .with_wall(&mesh, frame, &[FaceId(13), FaceId(14)])
-                .close_exposed_rim(2., &mut Vec::new())
+                .with_wall(&mesh, frame, &[FaceId(13), FaceId(14)], support)
+                .close_exposed_rim(2., 0.001, &mut Vec::new())
+        );
+        // Identical trim points alone cannot certify a planar riser.
+        assert!(
+            !bore()
+                .with_wall(&mesh, frame, &[FaceId(14), FaceId(13)], |id| (id
+                    != FaceId(15))
+                .then(|| support(id))
+                .flatten())
+                .close_exposed_rim(2., 0.001, &mut Vec::new())
         );
     }
 }

@@ -114,6 +114,19 @@ sloped-rim-slot.step - A 16 x 6 capsule with its floor at local Z5 and an
                   opening on a 15-degree slope rising toward +X from Z12
                   at X0. The entire part is rolled 27 degrees about X.
 
+round-step-hole.step - A 9 mm through hole at the origin crosses the edge
+                  of a radius 8 boss centred at X-7, rising from Z6 to Z16.
+ramp-hole.step - A 9 mm through hole at the origin in a 30 mm square block
+                  whose roof falls 20 degrees toward +X through Z12.
+
+countersink-hole.step - A 9 mm through hole with a 14 mm 90° countersink
+                  in a 12 mm thick plate. The pilot starts at Z9.5.
+
+edge-hole.step - A 9 mm hole at the origin breaks through the X2 side
+                  of a flat 24 x 30 x 12 plate.
+roof-hole.step - The same bore on a spherical roof of radius 13 centred
+                  at X-3, bounded by a 17 x 16 blank above Z0.
+
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
 writer numbers each product by its place in the run, so every run writes all
@@ -473,6 +486,34 @@ def sloped_rim_slot():
     return BRepBuilderAPI_Transform(plate, roll, True).Shape()
 
 
+def round_step_hole():
+    plate = fuse(box(0, 0, 0, 32, 30, 6), cylinder(-7, 0, 6, 8, 10))
+    return unified(cut(plate, cylinder(0, 0, -1, 4.5, 40)))
+
+
+def ramp_hole():
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 12), gp_Dir(0, 1, 0)), math.radians(20))
+    above = BRepBuilderAPI_Transform(box(0, 0, 12, 80, 80, 40), turn, True).Shape()
+    return unified(cut(box(0, 0, 0, 30, 30, 30), above, cylinder(0, 0, -1, 4.5, 40)))
+
+
+def countersink_hole():
+    axis = gp_Ax2(gp_Pnt(0, 0, 5), gp_Dir(0, 0, 1))
+    cone = BRepPrimAPI_MakeCone(axis, 0, 10, 10).Shape()
+    return unified(cut(box(0, 0, 0, 30, 30, 12), cone, cylinder(0, 0, -1, 4.5, 40)))
+
+
+def edge_hole():
+    return unified(cut(box(-10, 0, 0, 24, 30, 12), cylinder(0, 0, -1, 4.5, 40)))
+
+
+def roof_hole():
+    dome = BRepPrimAPI_MakeSphere(gp_Pnt(-3, 0, 0), 13).Shape()
+    plate = BRepAlgoAPI_Common(box(0, 0, 0, 17, 16, 18), dome).Shape()
+    return unified(cut(plate, cylinder(0, 0, -1, 4.5, 40)))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -491,7 +532,10 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "instances-assembly": instances_assembly,
            "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats,
            "tilted-pocket": tilted_pocket, "small-pocket": small_pocket,
-           "open-steps": open_steps, "sloped-rim-slot": sloped_rim_slot}
+           "open-steps": open_steps, "sloped-rim-slot": sloped_rim_slot,
+           "round-step-hole": round_step_hole, "ramp-hole": ramp_hole,
+           "countersink-hole": countersink_hole, "edge-hole": edge_hole,
+           "roof-hole": roof_hole}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid
@@ -512,7 +556,9 @@ def write(shape, path, name):
     # Keep the header free of the date and host so a rerun writes the same bytes.
     text = open(path).read()
     text = re.sub(r"FILE_NAME\(.*?\);", f"FILE_NAME('{name}','',(''),(''),'make_coupons.py','','');", text, flags=re.S)
-    open(path, "w").write(text)
+    # OpenCascade pads continuation lines. Keep generated STEP text stable across hosts.
+    text = re.sub(r"[ \t]+$", "", text, flags=re.M)
+    open(path, "w", newline="\n").write(text)
 
 
 if __name__ == "__main__":

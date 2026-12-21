@@ -736,10 +736,81 @@ impl Recipe<'_> {
         self.with_step_ups(ctx, family, base, schedule)
     }
 
+    /// A deep pass beside a plug can leave an island the height of
+    /// the whole slab. Add its upper lip as a step-up, respecting the
+    /// same floor leave as a shelf. An opening surrounded by a deck
+    /// must not turn roughing into a facing pass over that deck.
+    fn add_exposed_mouth_stops(
+        &self,
+        ctx: &PatternCtx<'_>,
+        schedule: &[Scheduled],
+        stops: &mut Vec<f64>,
+    ) -> Result<(), PlanError> {
+        if self.goal.bores.is_empty() {
+            return Ok(());
+        }
+        let levels: Vec<_> = schedule
+            .iter()
+            .filter(|s| matches!(s.source, ScheduledSource::Base { .. }))
+            .collect();
+        // Coaxial seats and pilots are sorted highest first.
+        for stack in self.goal.bores.chunk_by(|a, b| a.centre == b.centre) {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let bore = &stack[0];
+            let leave = self.goal.params.floor_allowance();
+            let index = levels.partition_point(|s| s.level.depth >= bore.top + leave);
+            let Some(below) = levels.get(index) else {
+                continue;
+            };
+            let Some((top, mut lips)) = bore.exposed_rim(below.level.depth) else {
+                continue;
+            };
+            let depth = top + leave;
+            // A cutter beside an open edge says nothing about a
+            // step across the bore. Require a lower lip on the retained
+            // part with removable stock and a legal centre nearby.
+            let reach = self.goal.params.radial_allowance + ctx.tolerance.total();
+            let cutter = reach + ctx.cutter.profile().max_radius();
+            if depth >= below.level.top
+                || !lips.any(|p| {
+                    below.section.removable.signed_clearance_within(p, reach) > -reach
+                        && below
+                            .section
+                            .centre_domain
+                            .signed_clearance_within(p, cutter)
+                            > -cutter
+                })
+            {
+                continue;
+            }
+            // A preceding drill or pass can have cleared this column.
+            let tip = self
+                .goal
+                .frame
+                .frame
+                .apply_point(PointIn::new(bore.centre.extend(depth)))
+                .into_inner();
+            let column = chipwise_stockview::Region::FlatCutterSweep {
+                from: tip,
+                to: tip,
+                axis: self.goal.frame.axis,
+                radius: bore.radius,
+                flute: below.level.top - depth,
+            };
+            if !ctx
+                .stock
+                .is_some_and(|stock| stock.proves_clear(&column, ctx.tolerance.total()))
+            {
+                stops.push(depth);
+            }
+        }
+        Ok(())
+    }
+
     /// The schedule with step-up levels after each base level that lies
-    /// more than the fine stepdown below the one above it, or above a floor
-    /// only holes end on. They run from the deeper level up, so each reads
-    /// the stock the levels before it left: on a vertical wall nothing, on
+    /// more than the fine stepdown below the one above it, or crossing a
+    /// hole floor or exposed mouth. They run from the deeper level up, so each
+    /// reads the stock the levels before it left: on a vertical wall nothing, on
     /// a slope the stair between, in a hole what stands above its floor.
     fn with_step_ups(
         &self,
@@ -748,12 +819,13 @@ impl Recipe<'_> {
         base: &[RoughingLevel],
         schedule: Vec<Scheduled>,
     ) -> Result<Vec<Scheduled>, PlanError> {
-        let floors: Vec<f64> = self
+        let mut floors: Vec<f64> = self
             .goal
             .hole_depths
             .iter()
             .map(|z| z + self.goal.params.floor_allowance())
             .collect();
+        self.add_exposed_mouth_stops(ctx, &schedule, &mut floors)?;
         if self.goal.fine_stepdown.is_none() && floors.is_empty() {
             return Ok(schedule);
         }
@@ -1783,26 +1855,75 @@ fn reserved_bores(
     mesh: &chipwise_geom::TriMesh,
     frame: OperationFrame,
 ) -> Vec<PlanarBore> {
+    // Roughing uses the ordinary welded mesh. Supply analytic surfaces
+    // only for its corresponding retained STEP face slots.
+    let surface = |id: chipwise_geom::FaceId| {
+        use chipwise_geom::SurfaceHint;
+        let face = &part.analysis["faces"][id.0 as usize];
+        if face["id"].as_u64()? != u64::from(id.0) {
+            return None;
+        }
+        let axis = Unit3::new(vector(&face["direction"])?)?;
+        match face["kind"].as_str()? {
+            "plane" => Some(SurfaceHint::Plane {
+                normal: axis,
+                offset_mm: axis.get().dot(vector(&face["centroid"])?),
+            }),
+            "cylinder" => Some(SurfaceHint::Cylinder {
+                axis_point: vector(&face["origin"])?,
+                axis,
+                radius_mm: face["radius"].as_f64()?,
+            }),
+            _ => None,
+        }
+    };
     let inverse = frame.frame.inverse();
+    let opening = |record: &Value| {
+        let direction = Unit3::new(vector(&record["axis"])?)?;
+        let axis = inverse.apply_vec(VecIn::new(direction.get())).into_inner();
+        if axis.truncate().length() > 1e-5 {
+            return None;
+        }
+        let mouth = inverse
+            .apply_point(PointIn::new(vector(&record["location"])?))
+            .into_inner();
+        Some((mouth, axis.z))
+    };
+    // A countersink has its own rim above the pilot. Reserve the
+    // widest diameter over the seat only. The retained taper already
+    // owns the annulus outside the cone on each of those levels.
+    let seat = |record: &Value| {
+        let (rim, z) = opening(record)?;
+        let diameter = record["major_diameter"].as_f64()?;
+        let depth = record["depth"].as_f64()?;
+        let end = rim.z + z * depth;
+        (diameter > 0. && depth > 0.).then(|| {
+            PlanarBore::cylinder(
+                rim.truncate(),
+                diameter / 2.,
+                rim.z.max(end),
+                rim.z.min(end),
+            )
+        })
+    };
     let mut bores = Vec::new();
     for feature in part.analysis["features"].as_array().into_iter().flatten() {
-        if feature["family"] != "holes" {
-            continue;
-        }
         let record = &feature["record"];
-        let (Some(axis), Some(location), Some(diameter), Some(depth)) = (
-            vector(&record["axis"]).and_then(Unit3::new),
-            vector(&record["location"]),
+        match feature["family"].as_str() {
+            Some("countersinks") => {
+                bores.extend(seat(record));
+                continue;
+            }
+            Some("holes") => bores.extend(seat(&record["csink"])),
+            _ => continue,
+        }
+        let (Some((mouth, z)), Some(diameter), Some(depth)) = (
+            opening(record),
             record["diameter"].as_f64(),
             record["depth"].as_f64(),
         ) else {
             continue;
         };
-        let axis = inverse.apply_vec(VecIn::new(axis.get())).into_inner();
-        if axis.truncate().length() > 1e-5 {
-            continue;
-        }
-        let mouth = inverse.apply_point(PointIn::new(location)).into_inner();
         let mut steps: Vec<_> = record["outer_steps"]
             .as_array()
             .into_iter()
@@ -1826,7 +1947,7 @@ fn reserved_bores(
             if !(diameter > 0.0 && depth > 0.0) {
                 continue;
             }
-            let next = end + axis.z * depth;
+            let next = end + z * depth;
             bores.push(
                 PlanarBore::cylinder(
                     mouth.truncate(),
@@ -1834,7 +1955,7 @@ fn reserved_bores(
                     end.max(next),
                     end.min(next),
                 )
-                .with_wall(mesh, frame.frame, &faces),
+                .with_wall(mesh, frame.frame, &faces, surface),
             );
             end = next;
         }
@@ -1846,6 +1967,8 @@ fn reserved_bores(
             .then(a.centre.y.total_cmp(&b.centre.y))
             .then(b.top.total_cmp(&a.top))
     });
+    // A seat may be reported both on the hole and as its own feature.
+    bores.dedup();
     bores
 }
 
