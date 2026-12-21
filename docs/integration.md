@@ -37,4 +37,6 @@ Run `scripts/check.sh` in the project shell on the combined source tree. It cove
 
 The default check reports Rust tests over 5 seconds and flags those over 60 seconds. Its 300-second suite budget excludes Rust test compilation. Both the 60-second limit and the suite budget are advisory by default. The [suite rules](../scripts/suite_rules.py) describe how to enforce them on a quiet host.
 
+On an isolated test host, set `CHIPWISE_TEST_JOBS` explicitly to select the number of concurrent nextest processes. Without it, the gate uses `RUST_TEST_THREADS`, which can also affect ordinary Rust test binaries. `RAYON_NUM_THREADS` controls parallel work inside each nextest process. `CARGO_BUILD_JOBS` controls compilation, and `CHIPWISE_ACCEPTANCE_THREADS` controls the separate fast CAM comparison. Size these for both CPU and available memory, and report the settings with suite timings.
+
 For remote builds, use a separate source directory and verify its commit or source manifest. An existing build cache speeds compilation. A passing test against an older checkout cannot validate pending edits. Cargo's `quick` and `ci` profiles have separate build products.

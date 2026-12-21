@@ -148,7 +148,7 @@ def doc_selection(selection):
     return [arg for name in names if name in libraries for arg in ("-p", name)]
 
 
-def commands(selection, tier, nextest, tests, oracles=()):
+def commands(selection, tier, nextest, tests, oracles=(), *, build_metadata=None):
     if not nextest:
         if tier != "gate":
             raise SystemExit("the slow tier needs cargo-nextest; run inside `nix develop`")
@@ -157,8 +157,12 @@ def commands(selection, tier, nextest, tests, oracles=()):
     jobs = os.environ.get("CHIPWISE_TEST_JOBS") or (
         "4" if tier == "slow" else os.environ.get("RUST_TEST_THREADS") or "8")
     profile = "slow" if tier == "slow" else "ci"
-    run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", profile,
-           "--test-threads", jobs, *selection]
+    run = ["cargo", "nextest", "run", "--profile", profile, "--test-threads", jobs]
+    if build_metadata is None:
+        run += ["--locked", "--cargo-profile", "ci", *selection]
+    else:
+        run += ["--cargo-metadata", str(build_metadata / "cargo.json"),
+                "--binaries-metadata", str(build_metadata / "binaries.json")]
     if os.environ.get("CHIPWISE_TEST_PARTITION"):
         # Split one tier across hosts, e.g. count:1/2 here and count:2/2 on another.
         run += ["--partition", os.environ["CHIPWISE_TEST_PARTITION"]]
@@ -200,14 +204,19 @@ def report_gate_test_times(junit):
 def main(argv):
     parser = argparse.ArgumentParser(usage=__doc__.splitlines()[2].removeprefix("usage: "))
     parser.add_argument("--tier", choices=("gate", "slow", "all"), default="gate")
+    parser.add_argument("--build-metadata", type=Path, help=argparse.SUPPRESS)
     args, selection = parser.parse_known_args(argv)
     if not selection:
         print(__doc__, file=sys.stderr)
         return 2
+    if args.build_metadata is not None and (args.tier != "gate" or selection != ["--workspace"]):
+        parser.error("prebuilt test metadata requires the workspace gate")
     env = os.environ.copy()
     # The slow tier runs fewer, heavier tests, so each gets a bigger pool.
     env.setdefault("RAYON_NUM_THREADS", "4" if args.tier == "slow" else "2")
-    for command in commands(selection, args.tier, has_nextest(), slow_tests(), release_oracles()):
+    nextest = args.build_metadata is not None or has_nextest()
+    for command in commands(selection, args.tier, nextest, slow_tests(), release_oracles(),
+                            build_metadata=args.build_metadata):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
         within_limit = True

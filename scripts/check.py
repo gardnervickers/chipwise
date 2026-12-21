@@ -9,6 +9,7 @@ from runpy import run_path
 import shlex
 import subprocess
 import sys
+import tempfile
 import tarfile
 import threading
 import time
@@ -124,14 +125,27 @@ CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
 
 # Report Rust build time separately from the suite budget.
 BUILD_RUST_STEP = "Build Rust tests"
-BUILD_RUST = ("cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--workspace", "--no-run")
+BUILD_RUST = ("cargo", "nextest", "list", "--locked", "--cargo-profile", "ci", "--workspace",
+              "--list-type", "binaries-only", "--message-format", "json")
 
 
-def full_plan():
+def build_rust_tests(metadata):
+    # Keep nextest's binaries and matching Cargo graph local to this check.
+    # The Rust lane can start the tests while the CAM lane builds its binary.
+    for name, command in [
+        ("cargo.json", ("cargo", "metadata", "--locked", "--format-version", "1")),
+        ("binaries.json", BUILD_RUST),
+    ]:
+        print(f"+ {shlex.join(command)}", flush=True)
+        with (metadata / name).open("wb") as output:
+            subprocess.run(command, cwd=ROOT, stdout=output, check=True)
+
+
+def full_plan(metadata):
     return [
         Step("Verify pinned CAM dependencies", FETCH),
-        Step(BUILD_RUST_STEP, BUILD_RUST),
-        Step("Rust tests", (*RUST_TEST, "--workspace"), lane="rust"),
+        Step(BUILD_RUST_STEP, lambda: build_rust_tests(metadata)),
+        Step("Rust tests", (*RUST_TEST, "--build-metadata", str(metadata), "--workspace"), lane="rust"),
         Step("Build native feeds executable", FEEDS_BIN, lane="python"),
         Step("Python tests", PYTEST, lane="python"),
         Step("Build Python distributions", BUILD_DISTRIBUTIONS, lane="python"),
@@ -436,6 +450,7 @@ def main():
         os.environ.setdefault(name, "8")
         print(f"{name}={os.environ[name]} ({reason})", flush=True)
 
+    metadata_dir = None
     try:
         if args.fast:
             if args.all:
@@ -453,7 +468,8 @@ def main():
         elif args.slow:
             plan = slow_plan()
         else:
-            plan = full_plan()
+            metadata_dir = tempfile.TemporaryDirectory(prefix="chipwise-nextest-")
+            plan = full_plan(Path(metadata_dir.name))
 
         print("Check plan")
         for step in plan:
@@ -469,6 +485,9 @@ def main():
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"Check failed: {error}", file=sys.stderr)
         return 1
+    finally:
+        if metadata_dir is not None:
+            metadata_dir.cleanup()
     return 0
 
 

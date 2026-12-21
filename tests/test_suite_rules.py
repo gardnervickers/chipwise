@@ -87,12 +87,23 @@ def test_the_cap_counts_running_the_tests_and_reports_the_build_beside_it():
     assert "Rust build 247 s, outside the cap." in line
 
 
-def test_the_full_check_builds_the_rust_tests_before_its_lanes():
-    from scripts.check import BUILD_RUST_STEP, full_plan
+def test_the_full_check_builds_the_rust_tests_before_its_lanes(tmp_path, monkeypatch):
+    from scripts import check
 
-    plan = full_plan()
+    built = []
+    monkeypatch.setattr(check.subprocess, "run", lambda command, **kwargs: built.append(
+        (command, kwargs["stdout"].name, kwargs["check"])))
+    plan = check.full_plan(tmp_path)
     names = [step.name for step in plan]
-    build = names.index(BUILD_RUST_STEP)
-    assert not plan[build].lane
-    assert build < names.index("Rust tests")
-    assert "--no-run" in plan[build].action
+    build = plan[names.index(check.BUILD_RUST_STEP)]
+    rust = plan[names.index("Rust tests")]
+    assert not build.lane and rust.lane == "rust"
+    assert plan.index(build) < plan.index(rust)
+    build.action()
+    cargo, nextest = built
+    assert cargo[0] == ("cargo", "metadata", "--locked", "--format-version", "1")
+    assert nextest[0] == ("cargo", "nextest", "list", "--locked", "--cargo-profile", "ci",
+                          "--workspace", "--list-type", "binaries-only", "--message-format", "json")
+    assert cargo[1:] == (str(tmp_path / "cargo.json"), True)
+    assert nextest[1:] == (str(tmp_path / "binaries.json"), True)
+    assert rust.action[-3:] == ("--build-metadata", str(tmp_path), "--workspace")

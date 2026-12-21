@@ -96,6 +96,22 @@ def test_gate_excludes_and_slow_selects_the_same_filterset(monkeypatch):
     assert len(slow) == 1
 
 
+def test_explicit_nextest_jobs_and_prebuilt_gate_keep_the_same_filter(monkeypatch, tmp_path):
+    monkeypatch.setenv("RUST_TEST_THREADS", "2")
+    monkeypatch.setenv("CHIPWISE_TEST_JOBS", "8")
+    tests = [("chipwise-cam-server", "authored_mold")]
+    gate, doctests = commands(["--workspace"], "gate", True, tests)
+    reused, reused_doctests = commands(["--workspace"], "gate", True, tests,
+                                       build_metadata=tmp_path)
+    assert gate[:7] == reused[:7] == (
+        "cargo", "nextest", "run", "--profile", "ci", "--test-threads", "8")
+    assert reused[7:-2] == (
+        "--cargo-metadata", str(tmp_path / "cargo.json"),
+        "--binaries-metadata", str(tmp_path / "binaries.json"))
+    assert gate[-2:] == reused[-2:]
+    assert doctests == reused_doctests
+
+
 def test_gate_without_nextest_skips_slow_tests_by_name():
     assert commands(["-p", "chipwise-cam"], "gate", False, [("chipwise-cam", "a")]) == [
         ("cargo", "test", "--locked", "--profile", "ci", "-p", "chipwise-cam", "--", "--skip", "a")]
