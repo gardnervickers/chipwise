@@ -1,5 +1,4 @@
-//! Stock standing thin beside an open wall is roughed at its last level
-//! (#569), read from the posted replay's stock.
+//! Adaptive cuts next to open walls and inside channels (#569, #174).
 
 use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl, SimControl,
@@ -8,17 +7,7 @@ use chipwise::{
 use chipwise_cam::Orientation;
 use serde_json::json;
 
-/// Roughs `step` in `stock` with a 6 mm flat at 1.5 mm stepover, 0.3 mm on
-/// the walls and 0.2 mm on the floor, and checks each point: `true` where
-/// the job must cut the blank away, `false` where the blank must stand.
-fn rough(
-    step: &[u8],
-    stock: Stock,
-    axis: Option<[f64; 3]>,
-    floor: f64,
-    points: &[([f64; 3], bool)],
-) {
-    let part = Part::from_step(step).unwrap();
+fn rough_job(stock: Stock, axis: Option<[f64; 3]>) -> Job {
     let setup = Setup {
         origin: Origin {
             z: OriginZ::Custom,
@@ -45,6 +34,22 @@ fn rough(
     .unwrap();
     let op = &mut job.operations[0];
     op.orientation = axis.map(|axis| Orientation::ToolAxis { axis, from: None });
+    job
+}
+
+/// Roughs `step` in `stock` with a 6 mm flat at 1.5 mm stepover, 0.3 mm on
+/// the walls and 0.2 mm on the floor, and checks each point: `true` where
+/// the job must cut the blank away, `false` where the blank must stand.
+fn rough(
+    step: &[u8],
+    stock: Stock,
+    axis: Option<[f64; 3]>,
+    floor: f64,
+    points: &[([f64; 3], bool)],
+) {
+    let part = Part::from_step(step).unwrap();
+    let mut job = rough_job(stock, axis);
+    let op = &mut job.operations[0];
     for (key, value) in [
         ("tool", json!("em6")),
         ("stepdown_mm", json!(4.0)),
@@ -125,4 +130,101 @@ fn an_upright_plates_thin_open_skin_is_cut() {
             ([20.45, 0., 5.], false),
         ],
     );
+}
+
+fn channel_job(
+    step: &[u8],
+    tool: &str,
+    allowance: f64,
+    floor: f64,
+) -> (Engine, Document, chipwise::Plan) {
+    let mut job = rough_job(Stock::grown([0.; 3], [0.; 3]), None);
+    for (key, value) in [
+        ("tool", json!(tool)),
+        ("stepdown_mm", json!(2.0)),
+        ("fine_stepdown_mm", json!(2.0)),
+        ("stepover_mm", json!(0.8)),
+        ("max_engagement_pct", json!(20.0)),
+        ("radial_allowance_mm", json!(allowance)),
+        ("bottom_allowance_mm", json!(0.0)),
+        ("floor_z_mm", json!(floor)),
+    ] {
+        job.operations[0].overrides.insert(key.into(), value);
+    }
+    let doc = Document::new(Part::from_step(step).unwrap(), job);
+    let engine = Engine::new(Default::default());
+    let plan = engine.plan(&doc, &Default::default()).unwrap();
+    (engine, doc, plan)
+}
+
+/// The open slot is 12 mm across and the closed one is 6. With 0.65 mm
+/// left per wall, the 4 mm cutter fits both. Its centre can move only
+/// 0.35 mm either side of the closed slot's axis, too little for a ramp
+/// with the required clearance. At zero allowance the same tool enters.
+#[test]
+fn a_closed_channel_needs_an_entry_even_if_the_tool_fits() {
+    let slots = include_bytes!("../../../cam/fixtures/coupons/slots.step");
+    for allowance in [0.65, 0.0] {
+        let (engine, doc, plan) = channel_job(slots, "em4", allowance, 14.);
+        let outcome = &plan.planned().operation_outcomes[0];
+        assert_eq!(outcome["status"], "planned", "{outcome:?}");
+        let verified = engine.verify(&doc, &plan, &Default::default()).unwrap();
+        let s = &verified.setups()[0];
+        assert!(s.posted() && s.stock_chain_complete());
+        assert_eq!(s.stock().summary.gouge_max_mm, 0.);
+        assert_eq!(s.stock().summary.collisions, 0);
+        for x in [-8., 0., 4.] {
+            assert!(!s.stock().contains([x, -8., 14.25], f64::INFINITY));
+            assert_eq!(
+                s.stock().contains([x, 10., 14.25], f64::INFINITY),
+                allowance > 0.
+            );
+        }
+        assert_eq!(
+            s.motion()
+                .moves
+                .iter()
+                .any(|m| !m.is_non_cutting() && m.to[1] > 7. && m.to[2] < 14.25),
+            allowance == 0.
+        );
+        if allowance > 0. {
+            assert!(outcome.adaptive_gaps().iter().any(|gap| gap.reason
+                == chipwise_cam::engine::AdaptiveGapReason::NoCuttingFront
+                && gap.area_mm2 > 50.));
+            assert!(
+                outcome["stockLeft"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("entry"),
+                "{}",
+                outcome["stockLeft"]
+            );
+        }
+    }
+}
+
+#[test]
+fn no_fit_is_distinct_from_empty_stock() {
+    // A 10 mm pocket in a matching blank. The larger tool plus its
+    // allowance cannot fit. The smaller tool fits but cannot start.
+    let pocket = include_bytes!("../../../cam/fixtures/coupons/small-pocket.step").as_slice();
+    for (step, tool, allowance, expected) in [
+        (pocket, "em10", 0.2, "outside tool reach"),
+        (pocket, "em8", 0.55, "no entry"),
+        (
+            include_bytes!("../../../cam/fixtures/step-units/cube-mm.step").as_slice(),
+            "em10",
+            0.2,
+            "No material remaining.",
+        ),
+    ] {
+        let (_, _, plan) = channel_job(step, tool, allowance, 4.);
+        let outcome = &plan.planned().operation_outcomes[0];
+        assert_eq!(outcome["status"], "skipped", "{outcome:?}");
+        assert!(
+            outcome["reason"].as_str().unwrap().contains(expected),
+            "{}",
+            outcome["reason"]
+        );
+    }
 }

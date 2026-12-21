@@ -1411,7 +1411,7 @@ fn roughing_locates_engagement_limited_stock_beside_a_boss() {
     let warning = &result["stockLeft"];
     let text = warning["text"].as_str().unwrap_or_default();
     assert_eq!(
-        text, "Stock left: cut limited by radial engagement",
+        text, "Stock left: no further cut found within the radial engagement setting",
         "{warning}"
     );
     let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());

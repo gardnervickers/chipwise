@@ -570,9 +570,8 @@ impl LivePattern<'_> {
             withheld,
             ..
         } = progress;
-        // Ignore fragments and material beyond the cutter's reach.
-        // An explicit selection still needs a refusal for unreachable stock.
-        let picked = self.recipe.goal.clearing_region().is_some();
+        // A significant unreachable target still contains stock, even
+        // when the operator asked to rough the whole part.
         if pass_count == 0
             && let Some(floor) = omitted_floor
         {
@@ -580,10 +579,10 @@ impl LivePattern<'_> {
         }
         if pass_count == 0
             && (!removable
-                || prepared.gaps.iter().all(|gap| {
-                    gap.area_mm2 < FRAGMENT_REMOVAL_MM2
-                        || !picked && gap.reason == AdaptiveGapReason::OutsideToolReach
-                }))
+                || prepared
+                    .gaps
+                    .iter()
+                    .all(|gap| gap.area_mm2 < FRAGMENT_REMOVAL_MM2))
         {
             return Err(PlanError::new(
                 ctx.op,

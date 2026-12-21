@@ -445,3 +445,27 @@ fn a_coarser_circle_realization_still_keeps_the_following_cuts_within_load() {
     assert!(left <= out.left_area);
     assert!(contacts <= out.load.len());
 }
+
+#[test]
+fn narrow_open_strip_respects_the_directed_width_without_a_ramp() {
+    // A 2 mm tool has 0.375 mm travel across this channel. The width
+    // lies on the independent replay grid and rules out a round ramp.
+    let mut strip = Input {
+        radius: 1.,
+        width_of_cut: 0.2,
+        cell: Some(1. / 128.),
+        link_clearance: Some(0.05 + 2.5 / 24.),
+        min_clearing_width: None,
+        material: vec![rect(0., 0., 4., 2.375)],
+        domain: vec![rect(-5., 1., 3., 1.375)],
+    };
+    let out = plan(&strip);
+    assert!(out.motions.iter().all(|m| m.kind != Kind::Helix));
+    assert!(out.left_area < 0.75);
+    check_replay(&strip, &out);
+
+    strip.domain = vec![rect(1., 1., 3., 1.375)];
+    let closed = plan(&strip);
+    assert!(closed.motions.is_empty());
+    assert_eq!(closed.left_area, closed.target_area);
+}

@@ -112,9 +112,34 @@ pub(crate) fn plan(
     let significant = radius * SAG * GRID.powi(2);
     let uncut = difference_64(&live, &cleared, FillRule::NonZero);
     let reach = offset(&domain, radius, EndType::Polygon);
-    // Within reach but left: the kernel declined it. Out of reach only
-    // because held stock stands in the way: a later level must open it.
-    let declined = intersect_64(&uncut, &reach, FillRule::NonZero);
+    // Check each connected patch before subtracting the sweep. A cut
+    // elsewhere on this level cannot establish entry to a separate pocket.
+    // Work with the remaining stock instead of clipping the entire set of
+    // cutter sweeps again for each patch.
+    let reachable = intersect_64(&live, &reach, FillRule::NonZero);
+    let removed = difference_64(&live, &uncut, FillRule::NonZero);
+    for patch in pocket::components(&reachable) {
+        if intersect_64(&patch, &removed, FillRule::NonZero).is_empty() {
+            if area_paths(&patch) > significant {
+                gaps.push(LevelGap::new(
+                    AdaptiveGapReason::NoCuttingFront,
+                    &patch,
+                    level.depth,
+                ));
+            }
+            continue;
+        }
+        let remainder = intersect_64(&patch, &uncut, FillRule::NonZero);
+        gaps.extend(
+            pocket::components(&remainder)
+                .iter()
+                .filter(|part| area_paths(part) > significant)
+                .map(|part| {
+                    LevelGap::new(AdaptiveGapReason::EngagementLimitedSlot, part, level.depth)
+                }),
+        );
+    }
+    // Where held stock stands in the way a later level must open it.
     let walled_in = difference_64(
         &intersect_64(
             &uncut,
@@ -129,17 +154,12 @@ pub(crate) fn plan(
         &reach,
         FillRule::NonZero,
     );
-    for (reason, region) in [
-        (AdaptiveGapReason::EngagementLimitedSlot, declined),
-        (AdaptiveGapReason::BoundedPocketFront, walled_in),
-    ] {
-        gaps.extend(
-            pocket::components(&region)
-                .iter()
-                .filter(|part| area_paths(part) > significant)
-                .map(|part| LevelGap::new(reason, part, level.depth)),
-        );
-    }
+    gaps.extend(
+        pocket::components(&walled_in)
+            .iter()
+            .filter(|part| area_paths(part) > significant)
+            .map(|part| LevelGap::new(AdaptiveGapReason::BoundedPocketFront, part, level.depth)),
+    );
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
         eprintln!(
             "adaptive level={} depth={:.6} passes={} rejected={} left_mm2={:.3} ms={:.3}",

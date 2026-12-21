@@ -418,10 +418,7 @@ impl fmt::Display for NextPlanError {
                 write!(f, "{operation}: No rest cuts in the selected region.")
             }
             Self::NoAdaptiveCuts { operation, gaps } => {
-                write!(
-                    f,
-                    "{operation}: No cuts: the tool reaches none of this stock"
-                )?;
+                write!(f, "{operation}: No adaptive cuts generated")?;
                 if let Some(gap) = adaptive_gap::largest(gaps) {
                     write!(f, ". Largest {}", gap.note())?;
                     if let Some(width) = gap.width_mm() {

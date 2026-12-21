@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 /// Why an adaptive level left its recorded stock region in place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub enum AdaptiveGapReason {
+    /// A reachable stock component received no opening or cutting sweep.
+    #[serde(rename = "no_cutting_front")]
+    NoCuttingFront,
     #[serde(rename = "engagement_limited_slot")]
     EngagementLimitedSlot,
     #[serde(rename = "bounded_pocket_front_stalled")]
@@ -18,7 +21,10 @@ pub enum AdaptiveGapReason {
 impl AdaptiveGapReason {
     fn explanation(self) -> &'static str {
         match self {
-            Self::EngagementLimitedSlot => "cut limited by radial engagement",
+            Self::NoCuttingFront => "no entry or first cut found for this stock",
+            Self::EngagementLimitedSlot => {
+                "no further cut found within the radial engagement setting"
+            }
             Self::BoundedPocketFront => "pocket could not be cleared within the engagement setting",
             Self::OutsideToolReach => "area outside tool reach",
             Self::NoCertifiedArrival => "no stock-checked arrival to the cutting pass",
@@ -266,7 +272,7 @@ mod place_tests {
             let warning = stock_left_warning(std::slice::from_ref(&skin), tool).unwrap();
             assert_eq!(
                 warning["text"],
-                "Stock left: cut limited by radial engagement"
+                "Stock left: no further cut found within the radial engagement setting"
             );
             let [x, y, z]: [f64; 3] = serde_json::from_value(warning["xyzPart"].clone()).unwrap();
             assert_eq!([x, z], [150., 5.]);
