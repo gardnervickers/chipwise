@@ -1711,7 +1711,8 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
                 "target":{"op":op.id, "setup":op.setup},
             }));
         } else if let Some(text) = warning["text"].as_str() {
-            view["warning"] = json!({"text":labels.text(text), "xyzPart":warning["xyzPart"]});
+            view["warning"] = json!({"kind":"adaptive_coverage", "text":labels.text(text),
+                "xyzPart":warning["xyzPart"], "reason":warning["reason"]});
         } else if outcome["status"] == "skipped"
             && let Some(reason) = reason
         {

@@ -414,13 +414,13 @@ fn counterbore_face_issue(slot: u64, face: &Value, features: &[Value]) -> Omissi
             .as_f64()
             .is_some_and(|pilot| diameter > pilot + LEVEL_EPS)
         {
-            let Ok(steps) = steps_of(record) else {
-                return OmissionReason::UnsuitableCounterboreFace;
-            };
-            if steps
-                .iter()
-                .any(|(step, _)| (step - diameter).abs() <= LEVEL_EPS)
-            {
+            if [record, &record["reverse_entry"]].iter().any(|entry| {
+                steps_of(entry).is_ok_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|(step, _)| (step - diameter).abs() <= LEVEL_EPS)
+                })
+            }) {
                 return OmissionReason::UnsuitableCounterboreFace;
             }
             wider_than_pilot = true;
@@ -475,7 +475,15 @@ fn stages(
         AxialSpan::Segment
     });
     let members = face_ids(feature);
-    let walls = walls(&members, cx, setup);
+    let mut walls = walls(&members, cx, setup);
+    walls.retain(|wall| {
+        opposed::owns_wall(
+            &feature["record"],
+            cx.frames[setup].rows[2],
+            wall.id,
+            wall.diameter,
+        )
+    });
     let mut pilot = hole_operations(std::slice::from_ref(&hole))
         .pop()
         .expect("one pilot");

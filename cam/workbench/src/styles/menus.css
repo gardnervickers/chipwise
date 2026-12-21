@@ -116,3 +116,7 @@ details.isec[open] > summary.ishead { padding-bottom: 6px; }
 /* The mark carries the tone; the words stay readable. */
 .issue.warn, .issue.bad, .isec.warn, .isec.bad { color: var(--text); }
 .frow .fname.plain { font: inherit; font-size: 12.5px; }
+
+.coverage-review { display: grid; gap: 5px; list-style: none; margin: 6px 0 0; padding: 0; }
+.coverage-review li { display: grid; justify-items: start; font-size: 12px; color: var(--text-2); }
+.coverage-review li .link { text-align: left; white-space: normal; }

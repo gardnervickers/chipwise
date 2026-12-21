@@ -29,7 +29,8 @@ import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
-import { partScene, surfaceGroupRole } from '../app/geometry.ts';
+import { partScene, surfaceGroupRole, wrappedEndPicks } from '../app/geometry.ts';
+import { wrappedExtent } from '../lib/geometryEdit.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
 import { IconButton, Input, cx } from './kit.tsx';
@@ -333,6 +334,9 @@ export function OpPane({op: raw}: {op: any}) {
   const scope = scopeSummary(manifest, op);
   const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0 || Boolean(scope))});
   const open = openStep(op, groups);
+  const geometryStep = groups.find(({step}) => step.targets)?.step.id;
+  const extent = geometryStep && open !== geometryStep ? wrappedEndPicks(op, null) : undefined;
+  const coverage = currentPath && op.warning?.kind === 'adaptive_coverage' ? op.warning : null;
   const changed = changedFrom(values);
   const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
   const what = 'features';
@@ -436,6 +440,11 @@ export function OpPane({op: raw}: {op: any}) {
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
     {group?.step.targets && <GeometrySelectionActions op={op} />}
+    {(extent || coverage) && <div class={cx('op-extent', coverage && 'warn')} role="status">
+      <span>{extent ? wrappedExtent(extent) : coverage.text}</span>
+      {extent && extent.missing.length > 0 && <button type="button" class="link" onClick={() => openTab(geometryStep)}>Review geometry</button>}
+      {coverage?.reason === 'no_cutting_front' && <button type="button" class="link" onClick={() => openTools(op)}>Try a smaller cutter</button>}
+    </div>}
     <div class="pbody">
       {body}
       {incomplete.length > 0 && <div class="sec">

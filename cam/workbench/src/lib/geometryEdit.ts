@@ -286,6 +286,10 @@ export function heldEdges(items: Items, draft: Draft | null) {
 interface GrooveFace {wrappedEnds?: {diameter: number, faces: FaceId[]}}
 export interface WrappedEnds {diameter: number, missing: FaceId[], selected: FaceId[]}
 
+export function wrappedExtent({missing}: WrappedEnds) {
+  return ['Floor and both rounded ends', '1 rounded end missing', 'Cylindrical floor only · 2 ends excluded'][missing.length];
+}
+
 // The native matcher owns the geometry. Only offer to change a single
 // whole face set, and only when every pick belongs to the same groove.
 export function wrappedEnds(items: Items, draft: Draft | null,

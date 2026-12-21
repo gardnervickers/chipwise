@@ -2223,6 +2223,81 @@ fn pocket_document(part: &Part) -> Draft {
 }
 
 #[test]
+fn a_draft_without_operation_results_replans_its_authored_cuts() {
+    let step = include_bytes!("../../../../cam/fixtures/coupons/holes.step");
+    let part = chipwise_cam::analyse_step(step).unwrap();
+    let mut draft = Draft::new("holes.step", &part.sha256);
+    let setup = draft.add_setup("top", None).unwrap();
+    let facing = draft
+        .edit(
+            "add",
+            None,
+            &json!({
+                "kind":"facing", "setup":setup, "toolId":"fm25",
+                "targets":{"filter":"allTopFaces"}
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    let facing = facing["opId"].as_str().unwrap();
+    draft
+        .edit(
+            "add",
+            None,
+            &json!({"kind":"drill", "setup":setup, "targets":{"filter":"allHoles"}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let plan = |part: &Part, draft: &Draft| {
+        plan_for_part(part, draft.prepare_for_plan(part).unwrap()).unwrap()
+    };
+    let recipe = draft.engine.operations[0]
+        .recipe
+        .expect("authored cutter recipe");
+    let initial = plan(&part, &draft);
+    let original_face = &initial.job.operations[0];
+    assert_eq!(original_face.id, facing);
+    assert_eq!(original_face.status.as_deref(), Some("planned"));
+    assert!(!initial.job.operations[1].regions.is_empty());
+    let feed = original_face.params["feed"]["value"].as_f64().unwrap() * 0.85;
+    let width = original_face.params["stepover"]["value"].as_f64().unwrap() * 0.75;
+    let edit = json!({"params":{"feed":feed, "stepover":width, "totalDepth":0.5}});
+    let apply = |draft: &mut Draft, part: &Part| {
+        draft.edit("edit", Some(facing), &edit, None, part).unwrap();
+    };
+
+    draft.reconcile(&initial);
+    let mut saved = draft.clone();
+    apply(&mut saved, &part);
+    assert!(!saved.engine.operations[1].regions.is_empty());
+    saved.omit_operation_results();
+    let saved = read_draft(json!(saved)).unwrap();
+    assert!(saved.engine.operations[1].regions.is_empty());
+    assert_eq!(saved.engine.operations[0].recipe, Some(recipe));
+    for (saved_op, authored_op) in saved.engine.operations.iter().zip(&draft.engine.operations) {
+        assert_eq!(saved_op.id, authored_op.id);
+        assert_eq!(saved_op.order, authored_op.order);
+        assert_eq!(json!(saved_op.targets), json!(authored_op.targets));
+    }
+
+    let fresh_part = chipwise_cam::analyse_step(step).unwrap();
+    apply(&mut draft, &fresh_part);
+    let fresh = plan(&fresh_part, &draft);
+    let restored_part = chipwise_cam::analyse_step(step).unwrap();
+    let restored = plan(&restored_part, &saved);
+    let cut = &restored.job.operations[0];
+    assert_eq!(cut.status.as_deref(), Some("planned"));
+    assert_eq!(cut.params["feed"]["value"], feed);
+    assert_eq!(cut.params["stepover"]["value"], width);
+    assert_eq!(cut.params["totalDepth"]["value"], 0.5);
+    assert!(!restored.job.operations[1].regions.is_empty());
+    assert_eq!(json!(restored.job.operations), json!(fresh.job.operations));
+    assert_eq!(json!(restored.programs), json!(fresh.programs));
+}
+
+#[test]
 fn a_saved_disabled_row_cannot_enable_itself_during_a_replan() {
     let part = chipwise_cam::analyse_step(include_bytes!(
         "../../../../cam/fixtures/coupons/pocket.step"
@@ -2244,6 +2319,19 @@ fn a_saved_disabled_row_cannot_enable_itself_during_a_replan() {
     wall.enabled = false;
     wall.status = Some("disabled".into());
     wall.reason = Some("Incoming stock stands 16 mm above the floor.".into());
+    draft.omit_operation_results();
+    draft = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    let wall = draft
+        .engine
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    assert!(draft.switched_off(wall));
+    assert_eq!(
+        wall.reason.as_deref(),
+        Some("Incoming stock stands 16 mm above the floor.")
+    );
     let planned = plan(&draft);
     draft.reconcile(&planned);
     let wall = draft

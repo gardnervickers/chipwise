@@ -22,6 +22,7 @@ impl Segment {
                 "spotface",
                 "csink",
                 "outer_steps",
+                "reverse_entry",
                 "exit_obstructions",
             ]
             .iter()

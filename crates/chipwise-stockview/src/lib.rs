@@ -843,6 +843,9 @@ pub struct StockCache {
     cutting_history: OnceLock<chipwise_dexel::stock::planning::CuttingReplay>,
     mesh_within_bounds: OnceLock<bool>,
     clearance: Arc<ClearanceCache>,
+    // Indexed plans own their material. The mesh is borrowed for the
+    // lifetime of a distance source, even if the planner evicts its view.
+    borrowed_mesh: Option<commit::ProgramBoundary>,
 }
 
 #[derive(Default)]
@@ -1108,7 +1111,7 @@ impl<M: StockModel> StockView for M {
     }
 
     fn clearance_scenes(&self, backend: ContactBackend) -> Result<Arc<StockScenes<'_>>> {
-        if let Some(cache) = self.cache() {
+        if let Some(cache) = self.cache().filter(|c| c.borrowed_mesh.is_none()) {
             let scenes = match backend {
                 ContactBackend::Scalar => &cache.clearance.scalar_clearance,
                 ContactBackend::Simd => &cache.clearance.simd_clearance,

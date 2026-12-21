@@ -77,7 +77,8 @@ impl Work {
 
 /// Height fields of one stock snapshot along the tool axes that ask for one.
 pub(super) struct LiveStock<'a> {
-    stock: &'a dyn StockView,
+    /// The actual snapshot behind the height proposals for this batch.
+    pub(super) stock: &'a dyn StockView,
     scope: Aabb3,
     pitch: f64,
     work: Work,

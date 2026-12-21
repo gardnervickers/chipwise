@@ -2190,3 +2190,117 @@ fn a_tilted_drill_into_the_vise_base_says_how_far_to_raise_the_stock() {
     let raised = outcome(job);
     assert_eq!(raised["status"], "planned", "{raised:?}");
 }
+
+#[test]
+fn lowering_bottom_does_not_move_the_drill_clearance_limit() {
+    let read = |floor: f64, clear: Value, offset: f64, mode: Option<bool>, tip: Option<f64>| {
+        let mut op = Operation::new(OpKind::Drilling);
+        if let Some(z) = tip {
+            op.overrides.insert(params::DEPTH_Z.key().into(), json!(z));
+        }
+        Dimensions::read(
+            &json!({"diameter":4., "top_z":0., "bottom_z":floor, "bottom":"through", "exit_clear_mm":clear}),
+            PlanOperation::unrecorded(&op), HoleKind::Drilling, -25., Some(-25.), 4.,
+            Some(90_f64.to_radians()), 1.,
+            hole_heights(json!({"bottom":{"from":"holeBottom","offset":offset},"drillTipThroughBottom":mode})).as_ref()
+        ).map(|d|d.tip_depth.unwrap())
+    };
+    // A 90° point needs 2 mm plus 1 mm of allowance. The selected bottom
+    // coincides with the stock, but the actual exit is 2 mm above it.
+    assert_eq!(read(-23., Value::Null, -2., None, None).unwrap(), 25.);
+    assert_eq!(
+        read(-23., Value::Null, -2., Some(false), None).unwrap(),
+        25.
+    );
+    assert!(read(-23., Value::Null, -2., Some(true), None).is_err());
+    assert!(read(-23., Value::Null, -2.01, None, None).is_err());
+    assert!(read(-23., Value::Null, 0., None, Some(-25.01)).is_err());
+    // An obstruction 2.2 below the exit leaves 2.0 of available travel,
+    // regardless of the stock or the requested bottom.
+    assert_eq!(read(-10., json!(2.2), -1., None, None).unwrap(), 12.);
+    assert!(read(-10., json!(2.2), -2.1, Some(false), None).is_err());
+    // A genuine outer face still admits the normal breakthrough.
+    assert!((read(-25., Value::Null, 0., Some(true), None).unwrap() - 28.).abs() < 1e-9);
+}
+
+#[test]
+fn reverse_drill_exit_tracks_published_seat_across_edits() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/holes.step"
+    ))
+    .unwrap();
+    let mut planner = JobPlanner::default();
+    // A reverse drill starts below the plate. Full diameter stops 8 mm
+    // from the mouth, 2 mm shy of the blank. Change only the earlier seat.
+    for (depth, diameter, tool, expected) in [
+        (3., 8.5, "em6", None),
+        (1., 8.5, "em6", Some("1.000 mm short")),
+        (0., 8.5, "em6", Some("2.000 mm short")),
+        // The centre alone reaches the right depth.
+        (3., 3.4, "em2", Some("Exit unconfirmed")),
+        (3., 8.5, "em6", None),
+    ] {
+        let job = Job {
+            workholding: Some(Workholding::None),
+            stock: Stock::grown([0.; 3], [0.; 3]),
+            setups: ["top", "bottom"]
+                .map(|side| {
+                    let mut s = Setup {
+                        id: side.into(),
+                        axes: crate::SetupAxes::facing(side).unwrap(),
+                        ..Setup::default()
+                    };
+                    s.origin.xy = crate::OriginXY::Center;
+                    s
+                })
+                .into(),
+            operations: vec![
+                Operation {
+                    id: "e6b1f9b1-65c9-499a-8d14-68b4cfa93942".into(),
+                    enabled: depth > 0.,
+                    setup: "top".into(),
+                    overrides: serde_json::from_value(json!({"tool":tool})).unwrap(),
+                    geometry: Some(
+                        json!({"centers":[[13.,0.]],"diameter":diameter,"top_z":0.,"floor_z":-depth}),
+                    ),
+                    ..Operation::new(OpKind::Counterbore)
+                },
+                Operation {
+                    id: "326f4801-1802-4280-9cd1-fe14b9681359".into(),
+                    setup: "bottom".into(),
+                    overrides: serde_json::from_value(json!({"tool":"drill4.2"})).unwrap(),
+                    geometry: Some(
+                        json!({"centers":[[13.,0.]],"diameter":4.2,"top_z":0.,"bottom_z":-7.,"bottom":"through"}),
+                    ),
+                    ..Operation::new(OpKind::Holes)
+                },
+            ],
+            ..Default::default()
+        };
+        let plan = |planner: &mut JobPlanner| {
+            planner
+                .plan_preview_with_registry(&part, job.clone(), NextRegistry::production())
+                .unwrap()
+        };
+        let warm = plan(&mut planner);
+        let fresh = plan(&mut JobPlanner::default());
+        assert_eq!(warm.warnings, fresh.warnings);
+        assert_eq!(json!(warm.programs), json!(fresh.programs));
+        for outcome in &warm.operation_outcomes {
+            if outcome["setup"] == "bottom" || depth > 0. {
+                assert_eq!(outcome["status"], "planned", "{outcome:?}");
+            }
+        }
+        let exit = warm
+            .warnings
+            .iter()
+            .find(|w| w.code == crate::PlanWarningCode::ThroughHoleShort);
+        match expected {
+            Some(text) => assert!(
+                exit.is_some_and(|w| w.message.contains(text)),
+                "{depth} {exit:?}"
+            ),
+            None => assert!(exit.is_none(), "{exit:?}"),
+        }
+    }
+}

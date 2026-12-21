@@ -5,7 +5,12 @@ use super::*;
 
 // A feature can name several diameters. A wall pick identifies only its
 // own stage, including the model diameter behind a smaller thread pilot.
-pub(super) fn walls(feature: &Value, faces: &HashMap<u64, &Value>, op: &Value) -> Vec<u64> {
+pub(super) fn walls(
+    feature: &Value,
+    faces: &HashMap<u64, &Value>,
+    op: &Value,
+    tool_axis: V3,
+) -> Vec<u64> {
     let diameter = if op["kind"] == strategy_targets::HOLES
         || op["kind"] == strategy_targets::COUNTERBORE_KIND
     {
@@ -24,9 +29,10 @@ pub(super) fn walls(feature: &Value, faces: &HashMap<u64, &Value>, op: &Value) -
             faces.get(i).is_some_and(|f| {
                 f["kind"] == "cylinder"
                     && diameter.is_none_or(|d| {
-                        f["radius"]
-                            .as_f64()
-                            .is_some_and(|r| (2. * r - d).abs() <= LEVEL_EPS)
+                        f["radius"].as_f64().is_some_and(|r| {
+                            (2. * r - d).abs() <= LEVEL_EPS
+                                && opposed::owns_wall(&feature["record"], tool_axis, *i, 2. * r)
+                        })
                     })
             })
         })
@@ -37,6 +43,7 @@ pub(super) fn bind_walls(
     ops: &mut [Value],
     features: &HashMap<&str, &Value>,
     faces: &HashMap<u64, &Value>,
+    tool_axis: V3,
 ) {
     for op in ops {
         op["hole_faces"] = Value::Object(
@@ -45,14 +52,19 @@ pub(super) fn bind_walls(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter_map(|id| Some((id.to_owned(), json!(walls(features.get(id)?, faces, op)))))
+                .filter_map(|id| {
+                    Some((
+                        id.to_owned(),
+                        json!(walls(features.get(id)?, faces, op, tool_axis)),
+                    ))
+                })
                 .collect(),
         );
     }
 }
 
 /// Resolve selected counterbore stages in this frame, irrespective of which
-/// setup owns the suggested hole operation. The exit can expose a pilot only.
+/// setup owns the suggested pilot operation.
 pub(crate) fn picked_seats(
     part: &crate::Part,
     setup: &Value,
@@ -69,7 +81,10 @@ pub(crate) fn picked_seats(
             .flatten()
             .filter_map(Value::as_u64)
             .any(|id| picked.contains(&(id as usize)));
-        if touched && !steps_of(&feature["record"])?.is_empty() {
+        if touched
+            && (!steps_of(&feature["record"])?.is_empty()
+                || feature["record"]["reverse_entry"].is_object())
+        {
             candidates.push(feature);
         }
     }
@@ -124,7 +139,7 @@ fn in_setup(
         holes.push(hole);
     }
     let mut extra = counterbore_operations(&holes);
-    bind_walls(&mut extra, &features, &faces);
+    bind_walls(&mut extra, &features, &faces, cx.frames[name].rows[2]);
     Ok(extra)
 }
 

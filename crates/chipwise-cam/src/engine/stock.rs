@@ -186,6 +186,20 @@ pub(super) struct Committed {
 }
 
 impl Committed {
+    /// When the boundary has grown beyond spare replay space, detach only
+    /// the cache's handle. Current readers still own their immutable views.
+    pub(super) fn trim_view(&mut self, spare: &mut usize) {
+        let Some(view) = self.view.get().and_then(|v| DexelStock::behind(v.as_ref())) else {
+            return;
+        };
+        let bytes = view.boundary_buffer_bytes();
+        if let Some(left) = spare.checked_sub(bytes) {
+            *spare = left;
+        } else {
+            self.view = Arc::default();
+        }
+    }
+
     // Only called when returning this cut's final snapshot or its own
     // independent recording. An uncut blank has no completed commit.
     fn remember(&self, cache: &mut CommitCache, held: &Arc<dyn StockSnapshot>) {
@@ -449,6 +463,16 @@ impl JobStock {
         let cut = self.committed?;
         cut.remember(cache, &cut.stock);
         Some(cut.stock)
+    }
+
+    /// A published program needs the material for later machine checks,
+    /// but must not keep evicted mesh and index buffers alive.
+    pub(crate) fn program_view(&self) -> Option<Arc<dyn StockSnapshot>> {
+        let snapshot = self.query_view()?;
+        Some(match DexelStock::behind(snapshot.as_ref()) {
+            Some(native) => Arc::new(native.borrowed_boundary_view()),
+            None => snapshot,
+        })
     }
 
     // Every plan that reaches this snapshot shares its mesh and scenes, which
@@ -926,12 +950,11 @@ fn fitting_tolerance(pitch: f64) -> f64 {
     (pitch / (MAX_COARSENING * 2.0_f64.sqrt()) * 100.0).ceil() / 100.0
 }
 
-/// The built-in model behind a snapshot, for tests that read what only it
-/// keeps.
 #[cfg(test)]
-pub(crate) fn dexel(stock: &Arc<dyn StockSnapshot>) -> &DexelStock {
-    DexelStock::behind(stock.as_ref()).expect("the built-in stock model")
-}
+mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::dexel;
 
 #[cfg(test)]
 mod blank_key_tests {

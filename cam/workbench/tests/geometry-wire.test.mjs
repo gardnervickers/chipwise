@@ -12,7 +12,7 @@ const { applyPreview } = await import('../src/app/preview.ts');
 const { click, featuresBox, hover, onPickStep, operationPartBounds, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
-const { applyDraft, closeDraft, flipDraftSide, heldFaces, offsetDraft, pickFaces, pickWallRun, placeDraft, reverseDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
+const { applyDraft, closeDraft, flipDraftSide, heldFaces, offsetDraft, pickFaces, pickWallRun, placeDraft, reverseDraft, startDraft, wrappedExtent } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
 const { opAction } = await import('../src/app/edits.ts');
 const { openTab, targetSpec } = await import('../src/app/inspect.ts');
@@ -332,6 +332,9 @@ test('Wrapped Pocket previews tangent ends and saves only the requested face set
   toggle([ends[1]]);
   const partial = geo.wrappedEndPicks(op);
   assert.deepEqual(partial, {diameter:7.25, selected:[ends[1]], missing:[ends[0]]});
+  assert.equal(wrappedExtent(partial), '1 rounded end missing');
+  assert.equal(wrappedExtent(geo.wrappedEndPicks(op, null)), 'Cylindrical floor only · 2 ends excluded',
+    'leaving Geometry describes the saved face set while the in-progress edit stays available');
   toggle(partial.missing);
   add(op);
   await flush();
@@ -339,6 +342,7 @@ test('Wrapped Pocket previews tangent ends and saves only the requested face set
   op.targets = {faces:[2,0,'face-6']};
   const all = geo.wrappedEndPicks(op);
   assert.deepEqual(all, {diameter:7.25, selected:ends, missing:[]});
+  assert.equal(wrappedExtent(geo.wrappedEndPicks(op, null)), 'Floor and both rounded ends');
   toggle(all.selected);
   assert.deepEqual(draftOf(op).faces, [0]);
   geo.cancelGeometry(op);

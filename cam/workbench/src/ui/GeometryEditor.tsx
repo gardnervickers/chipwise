@@ -12,7 +12,7 @@ import type { Closure } from '../lib/chainRoute.ts';
 import type { selectionMeaning } from '../lib/geometryFlow.ts';
 import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
   flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
-  replacesFaces, sectorAngle, undoPick, withClosure, type SeatCompletion, type WrappedEnds,
+  replacesFaces, sectorAngle, undoPick, withClosure, wrappedExtent, type SeatCompletion, type WrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
@@ -199,8 +199,7 @@ function EndSelection({ends, items, editor, saving, onEditor, onHover}: Geometry
       onFocus={show} onBlur={hide} onClick={toggle}>{label}</button>;
   };
   return <div class="geo-opts">
-    <strong class={selected.length === 1 ? 'warn' : ''} role="status">{['Cylindrical floor only · 2 ends excluded',
-      '1 rounded end missing', 'Floor and both rounded ends'][selected.length]}</strong>
+    <strong class={selected.length === 1 ? 'warn' : ''} role="status">{wrappedExtent(ends)}</strong>
     <span>Ends require a Ø{Number(diameter.toFixed(3))} mm flat end mill and 0 mm left on walls.</span>
     {missing.length > 0 && action(missing, missing.length === 2 ? 'Include both ends' : 'Add missing end')}
     {selected.length > 0 && action(selected, 'Use floor only')}

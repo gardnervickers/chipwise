@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 // STEP edge samples are rounded to four decimal places in each coordinate.
 // Two endpoints contribute up to sqrt(3) * 0.0001 mm of separation error.
-const TRIM_MM: f64 = 0.0002;
+pub(super) const TRIM_MM: f64 = 0.0002;
 
 /// The two tangent end floors and the diameter of their flat end mill.
 pub struct WrappedEnds {
@@ -70,10 +70,28 @@ pub fn wrapped_ends(part: &Part) -> BTreeMap<usize, WrappedEnds> {
     candidates
         .into_iter()
         .filter_map(|(id, neighbours)| {
+            // Only the exterior wire can carry end pads. A wall of
+            // an interior pocket may itself be a radial plane.
+            let wires = part.face_chains(id).ok()?;
+            let outer = wires.first()?;
+            let neighbours: Vec<_> = neighbours
+                .into_iter()
+                .filter(|n| {
+                    !wires[1..]
+                        .iter()
+                        .any(|w| w.edges.contains(&format!("edge-{}", n.edge)))
+                })
+                .collect();
             let [a, b] = neighbours.as_slice() else {
                 return None;
             };
-            Some((id, match_ends(part, id, records[&id], a, b)?))
+            if [a, b]
+                .iter()
+                .any(|n| !outer.edges.contains(&format!("edge-{}", n.edge)))
+            {
+                return None;
+            }
+            Some((id, match_ends(part, &wires, records[&id], a, b)?))
         })
         .collect()
 }
@@ -97,7 +115,7 @@ fn path(part: &Part, face: usize, shared: &[usize]) -> Option<Vec<Point3>> {
 
 fn match_ends(
     part: &Part,
-    id: usize,
+    wires: &[crate::GeometryChain],
     floor: &Value,
     a: &Neighbour<'_>,
     b: &Neighbour<'_>,
@@ -122,14 +140,34 @@ fn match_ends(
         }
     }
     let frame = WrapFrame::on_cylinder(origin, axis, radius, a.normal).ok()?;
+    let face = floor["id"].as_u64()? as usize;
+    let trims = wires
+        .iter()
+        .enumerate()
+        .map(|(index, chain)| {
+            if index != 0
+                && let Some(path) = super::openings::source_trim(part, face, chain)
+            {
+                return Some(path);
+            }
+            Some(
+                part.resolve_chain(chain)
+                    .ok()?
+                    .into_iter()
+                    .map(Point3::from_array)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
     let loops = [
-        path(part, id, &[a.edge, b.edge])?,
+        trims[0].clone(),
         path(part, a.id, &[a.edge])?,
         path(part, b.id, &[b.edge])?,
     ];
     let (groove, ends) = frame.rounded_slot(&loops, FLOOR_FACE_TOLERANCE_MM).ok()?;
-    // Offer only whole tangent grooves. The unwrapped cylinder must fill
-    // the rectangle between the ends, with no clipped side or island.
+    // The outside must still be a full rectangle. Validate every interior
+    // wire on that same cylinder. Whether a cutter can cross it is a
+    // separate material and fit decision made on the picked floor.
     let width = 2. * ends.cutter;
     let bounds = groove.region.bounds();
     // Area alone can miss a narrow, deep notch. Every segment must lie
@@ -149,10 +187,22 @@ fn match_ends(
     let span = bounds.max - bounds.min;
     let rectangle = width * span.y;
     let area_error = TRIM_MM * (width + span.y);
+    let area = floor["area"].as_f64()?;
+    if trims.len() > 1 {
+        let actual = frame.floor_loops(&trims, FLOOR_FACE_TOLERANCE_MM).ok()?;
+        let [component] = actual.region.components() else {
+            return None;
+        };
+        if component.holes.len() + 1 != trims.len() || !(0. < area && area < rectangle + area_error)
+        {
+            return None;
+        }
+    } else if (area - rectangle).abs() > area_error {
+        return None;
+    }
     if ends.overhang > TRIM_MM
         || (span.x - width).abs() > TRIM_MM
         || (groove.region.area() - rectangle).abs() > area_error
-        || (floor["area"].as_f64()? - rectangle).abs() > area_error
     {
         return None;
     }

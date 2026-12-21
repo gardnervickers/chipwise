@@ -130,6 +130,16 @@ pub(super) struct LeafBounds {
 }
 
 impl LeafBounds {
+    pub(super) fn buffer_bytes(&self) -> usize {
+        self.min
+            .iter()
+            .chain(&self.max)
+            .map(|v| v.capacity() * size_of::<f64>())
+            .sum()
+    }
+}
+
+impl LeafBounds {
     fn new(primitives: &[Primitive]) -> Self {
         Self {
             min: std::array::from_fn(|i| primitives.iter().map(|p| p.bounds.min[i]).collect()),

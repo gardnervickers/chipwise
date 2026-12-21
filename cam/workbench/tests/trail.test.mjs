@@ -467,6 +467,27 @@ test('selection controls paths independently of the tool tab, clock and incoming
   assert.equal(s.paths.group.visible, false);
 });
 
+test('clearing a tool preview leaves an empty setup in view until an explicit scrub', () => {
+  const {v} = viewport();
+  v.marker = new THREE.Group();
+  v.reveal();
+  v.setPlayhead('top', 2.5, 'op');
+  assert.equal(v.tool.visible, true);
+  v.activate('back', false);
+  v.previewTool({setup:'back', op:'draft'});
+  assert.equal(v.active, 'back');
+
+  v.previewTool(null, 'draft');
+  assert.equal(v.active, 'back', 'clearing an editor preview cannot navigate to an older setup');
+  assert.deepEqual(v.playhead, ['top', 2.5, 'op'], 'the clock stays at its last cut');
+  assert.equal(v.tool.visible, false, 'a cutter from the previous setup stays hidden');
+
+  v.reveal();
+  v.setPlayhead('top', 1.2, 'op');
+  assert.equal(v.active, 'top');
+  assert.equal(v.tool.visible, true);
+});
+
 test('hiding static travel leaves replay intact and the cutter and path can be isolated separately', () => {
   const {v,s} = viewport();
   v.reveal();

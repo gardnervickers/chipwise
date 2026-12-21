@@ -2123,6 +2123,15 @@ impl JobState {
         snapshot
     }
 
+    /// The portable authoring file can be downloaded before planning settles.
+    pub(crate) fn download_draft(&self) -> Draft {
+        let mut draft = self.draft.clone();
+        if self.current_plan().is_none() {
+            draft.omit_operation_results();
+        }
+        draft
+    }
+
     /// The draft an edit changes. Before the first plan its operations are in the outline.
     pub fn editable_draft(&self) -> &Draft {
         match &self.outline {
@@ -2914,6 +2923,130 @@ mod tests {
             ]
         );
         assert_eq!(recent[0]["jobId"], json!(newer.to_string()));
+    }
+
+    #[tokio::test]
+    async fn downloaded_draft_only_reports_settled_operation_results() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, None).unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = chipwise_cam::analyse_step(cube).unwrap();
+        let mut draft = crate::authored::draft("cube.step", &part, false);
+        let facing = draft.engine.operations[0].id.clone();
+        let other = draft.engine.operations[1].id.clone();
+        draft
+            .edit(
+                "edit",
+                Some(&facing),
+                &json!({"enabled":false}),
+                None,
+                &part,
+            )
+            .unwrap();
+
+        let job = Arc::new(Session::new("download".into(), 1, draft, None));
+        app.jobs.lock().unwrap().insert(job.id.clone(), job.clone());
+        let router = crate::api::router_for(app.clone());
+        let download = || {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(
+                        Request::builder()
+                            .uri("/api/jobs/download/file")
+                            .header("host", "127.0.0.1:8737")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                crate::draft::read_draft(serde_json::from_slice(&bytes).unwrap()).unwrap()
+            }
+        };
+        let row = |draft: &Draft, id: &str| {
+            draft
+                .engine
+                .operations
+                .iter()
+                .find(|op| op.id == id)
+                .unwrap()
+                .clone()
+        };
+        app.analyze(&job, 1, "cube", cube).unwrap();
+        app.plan(&job, 1, false).unwrap();
+
+        let ready = download().await;
+        assert_eq!(row(&ready, &facing).status.as_deref(), Some("disabled"));
+        assert_eq!(row(&ready, &other).status.as_deref(), Some("planned"));
+
+        {
+            let mut state = job.lock().unwrap();
+            let mut draft = state.draft.clone();
+            for (id, enabled) in [(&facing, true), (&other, false)] {
+                draft
+                    .edit("edit", Some(id), &json!({"enabled":enabled}), None, &part)
+                    .unwrap();
+            }
+            job.begin_revision(&mut state, draft, 2);
+            assert_eq!(
+                row(&state.draft, &facing).status.as_deref(),
+                Some("disabled")
+            );
+            assert_eq!(row(&state.draft, &other).status.as_deref(), Some("planned"));
+        }
+        let pending = download().await;
+        assert!(row(&pending, &facing).enabled);
+        assert!(!row(&pending, &other).enabled);
+        assert!(pending.ops[&facing].enabled_edited);
+        assert!(pending.ops[&other].enabled_edited);
+        for op in &pending.engine.operations {
+            assert_eq!(op.status, None, "{}", op.name);
+            assert_eq!(op.reason, None, "{}", op.name);
+            assert!(op.calculated.is_none() && op.params.is_null() && op.readouts.is_null());
+            assert!(op.regions.is_empty() && op.tool_ids.is_empty());
+            assert!(op.planned_order.is_none());
+        }
+
+        let independent = Arc::new(Session::new("reopened".into(), 1, pending, None));
+        app.analyze(&independent, 1, "cube", cube).unwrap();
+        app.plan(&independent, 1, false).unwrap();
+        let reopened = &independent.lock().unwrap().draft;
+        assert_eq!(row(reopened, &facing).status.as_deref(), Some("planned"));
+        assert_eq!(row(reopened, &other).status.as_deref(), Some("disabled"));
+
+        {
+            let mut state = job.lock().unwrap();
+            // Reinstating the old inputs, as Undo does, does not publish the old plan.
+            job.begin_revision(&mut state, ready, 3);
+        }
+        assert_eq!(row(&download().await, &other).status, None);
+        app.plan(&job, 3, true).unwrap();
+        assert_eq!(
+            row(&download().await, &other).status.as_deref(),
+            Some("planned")
+        );
+
+        {
+            let mut state = job.lock().unwrap();
+            let mut draft = state.draft.clone();
+            draft.settings["stock"] = json!({"mode":"explicit","min":[1.,1.,1.],"max":[0.,0.,0.]});
+            job.begin_revision(&mut state, draft, 4);
+        }
+        let error = app.plan(&job, 4, true).unwrap_err();
+        job.fail_plan(4, &error, "test", true).unwrap();
+        assert!(job.lock().unwrap().snapshot(&job.id)["planError"].is_object());
+        let failed = download().await;
+        assert_eq!(failed.settings["stock"]["mode"], "explicit");
+        assert_eq!(row(&failed, &other).status, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

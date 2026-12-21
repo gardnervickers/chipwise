@@ -49,13 +49,14 @@ pub(super) fn selections(
 
         let record = &feature["record"];
         let geometry_error = || format!("Bore {id} has incomplete cylindrical geometry.");
-        let axis = vector(&record["axis"])
+        let entry = plan::opposed::facing_entry(record, setup_axis.to_array());
+        let axis = vector(&entry["axis"])
             .and_then(|axis| axis.try_normalize())
             .ok_or_else(geometry_error)?;
-        let mouth = vector(&record["location"]).ok_or_else(geometry_error)?;
+        let mouth = vector(&entry["location"]).ok_or_else(geometry_error)?;
         let along_z = axis.dot(setup_axis);
         let through = record["bottom"] == "through";
-        let steps = plan::steps_of(record)?;
+        let steps = plan::steps_of(entry)?;
         let obstructed_exit = record["exit_obstructions"]
             .as_array()
             .is_some_and(|exits| !exits.is_empty());
@@ -92,9 +93,15 @@ pub(super) fn selections(
                 .filter(|&id| {
                     let face = &faces[id as usize];
                     face["kind"] == "cylinder"
-                        && face["radius"]
-                            .as_f64()
-                            .is_some_and(|r| (r - radius).abs() <= FACE_TOLERANCE)
+                        && face["radius"].as_f64().is_some_and(|r| {
+                            (r - radius).abs() <= FACE_TOLERANCE
+                                && plan::opposed::owns_wall(
+                                    record,
+                                    setup_axis.to_array(),
+                                    id,
+                                    2. * r,
+                                )
+                        })
                 })
                 .collect();
             let mut floors = Vec::new();

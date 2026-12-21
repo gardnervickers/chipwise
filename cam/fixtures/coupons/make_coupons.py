@@ -127,6 +127,12 @@ edge-hole.step - A 9 mm hole at the origin breaks through the X2 side
 roof-hole.step - The same bore on a spherical roof of radius 13 centred
                   at X-3, bounded by a 17 x 16 blank above Z0.
 
+opposed-bores.step - Two Y-axis through bores with symmetric and unequal
+                  counterbores on both sides of a 20 mm plate.
+
+plain-ring.step and seated-ring.step - Concentric through pilots in round
+                  blanks, with no seats and with different seats at each end.
+
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
 writer numbers each product by its place in the run, so every run writes all
@@ -514,6 +520,23 @@ def roof_hole():
     return unified(cut(plate, cylinder(0, 0, -1, 4.5, 40)))
 
 
+def opposed_bores():
+    part = box(24, 10, 0, 48, 20, 24)
+    for x, radius, lo, hi in [(12, 3, -1, 21), (12, 8, -1, 3), (12, 6, 16, 21), (12, 5, 14, 21),
+                              (36, 3, -1, 21), (36, 6, -1, 2), (36, 6, 18, 21)]:
+        axis = gp_Ax2(gp_Pnt(x, lo, 12), gp_Dir(0, 1, 0))
+        part = cut(part, BRepPrimAPI_MakeCylinder(axis, radius, hi - lo).Shape())
+    return part
+
+
+def plain_ring():
+    return cut(cylinder(0, 0, 0, 14, 12), cylinder(0, 0, -1, 3, 14))
+
+
+def seated_ring():
+    return cut(plain_ring(), cylinder(0, 0, -1, 6, 3), cylinder(0, 0, 9, 7, 4))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -535,7 +558,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "open-steps": open_steps, "sloped-rim-slot": sloped_rim_slot,
            "round-step-hole": round_step_hole, "ramp-hole": ramp_hole,
            "countersink-hole": countersink_hole, "edge-hole": edge_hole,
-           "roof-hole": roof_hole}
+           "roof-hole": roof_hole, "opposed-bores": opposed_bores,
+           "plain-ring": plain_ring, "seated-ring": seated_ring}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid

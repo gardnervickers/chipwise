@@ -50,6 +50,7 @@ struct Boundary {
     /// Where the mesh is kept: the snapshot's cache, or this source's own.
     cell: Arc<crate::BoundaryMesh>,
     native: Option<crate::commit::NativeSections>,
+    program: Option<crate::commit::ProgramBoundary>,
     /// The model's box, holding all its material.
     model_bounds: Aabb3,
     /// The model holds no material, so there is no boundary.
@@ -257,8 +258,16 @@ fn source_with<'a>(
         boundary: Boundary {
             cell: model
                 .cache()
-                .map_or_else(Default::default, |cache| cache.clearance.mesh.clone()),
+                .map_or_else(Default::default, |cache| match &cache.borrowed_mesh {
+                    None => cache.clearance.mesh.clone(),
+                    Some(prior) => prior
+                        .mesh
+                        .upgrade()
+                        .filter(|cell| cell.get().is_some())
+                        .unwrap_or_default(),
+                }),
             native: model.cache().and_then(|cache| cache.sections.clone()),
+            program: model.cache().and_then(|cache| cache.borrowed_mesh.clone()),
             model_bounds: model.bounds(),
             empty,
             within: !empty
@@ -354,8 +363,17 @@ impl StockDistance<'_> {
         if self.boundary.within {
             return Some(self.boundary.model_bounds);
         }
+        if let Some(bounds) = self.boundary.program.as_ref().and_then(|p| p.bounds()) {
+            return Some(bounds);
+        }
         Some(match self.mesh() {
-            Mesh::Built(mesh) => self.boundary.model_bounds.union(&mesh.bounds()),
+            Mesh::Built(mesh) => {
+                let bounds = self.boundary.model_bounds.union(&mesh.bounds());
+                if let Some(program) = &self.boundary.program {
+                    program.remember(bounds);
+                }
+                bounds
+            }
             Mesh::Empty | Mesh::Failed(_) => self.boundary.model_bounds,
         })
     }
@@ -1121,6 +1139,69 @@ mod lazy_tests {
         assert!(stock.cache().unwrap().clearance.mesh.get().is_none());
         drop(stock);
         assert!(cache.upgrade().is_none());
+    }
+
+    #[test]
+    fn repeated_program_bounds_survive_eviction_without_remeshing() {
+        use crate::StockView;
+        // The final f32 vertex rounds past this box, so its actual mesh
+        // is needed to establish the distance source's enclosure.
+        let stock = DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::splat(4.1_f32 as f64 - 1e-8),
+            }),
+            DexelSettings {
+                spacing: Some(0.2),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let published = stock.borrowed_boundary_view();
+        let bounds = published.distance_source().unwrap().bounds().unwrap();
+        assert!(bounds.max.x > stock.bounds().max.x);
+        drop(stock);
+        let fresh = published.distance_source().unwrap();
+        assert_eq!(fresh.bounds(), Some(bounds));
+        assert!(fresh.boundary.cell.get().is_none());
+    }
+
+    #[test]
+    fn published_stock_borrows_geometry_only_while_queried() {
+        use crate::StockView;
+        let stock = DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::splat(4.),
+            }),
+            DexelSettings {
+                spacing: Some(0.25),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let published = stock.borrowed_boundary_view();
+        let point = Point3::new(1., 2., 3.9);
+        assert_eq!(stock.boundary_buffer_bytes(), 0);
+        let source = stock.distance_source().unwrap();
+        let _ = source.mesh();
+        let before = stock.boundary_buffer_bytes();
+        assert!(before > 0);
+        let hit = source.nearest_boundary(point).unwrap().point;
+        assert!(stock.boundary_buffer_bytes() > before);
+        drop(source);
+        let weak = Arc::downgrade(&stock.cache().unwrap().clearance.mesh);
+        let held = published.distance_source().unwrap();
+        assert!(Arc::ptr_eq(&held.boundary.cell, &weak.upgrade().unwrap()));
+        drop(stock);
+        assert_eq!(held.nearest_boundary(point).unwrap().point, hit);
+        drop(held);
+        assert!(weak.upgrade().is_none());
+        let rebuilt = published.distance_source().unwrap();
+        for _ in 0..3 {
+            assert_eq!(rebuilt.nearest_boundary(point).unwrap().point, hit);
+        }
+        assert_eq!(published.boundary_buffer_bytes(), 0);
     }
 
     #[test]

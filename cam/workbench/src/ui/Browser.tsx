@@ -18,10 +18,12 @@ import { insertionPoint, needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { openActiveAdder, openAdder, openPanel, select, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
-import { edit } from '../app/edits.ts';
+import { edit, withPending } from '../app/edits.ts';
+import { wrappedEndPicks } from '../app/geometry.ts';
+import { wrappedExtent } from '../lib/geometryEdit.ts';
 import { indexA } from '../app/angle.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
-import { clock, get, plural, rotaryDirection } from '../lib/format.ts';
+import { clock, get, num, plural, rotaryDirection } from '../lib/format.ts';
 import { Icon, IconButton, LabTag, Seg, Select, cx } from './kit.tsx';
 
 // A setup row's second line: its work offset and which way is up.
@@ -158,13 +160,23 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const changed = cq ? [cq.cuts === 'stopped' && 'No longer cuts', cq.cuts === 'started' && 'Now cuts',
     cq.selection && 'Selection changed', cq.moved && 'Moved'].filter(Boolean).join(' · ') : '';
   const said = changed && <span class={cx('cq', cq.cuts && 'cuts')} title={cq.cuts === 'stopped' ? shown.reason ?? undefined : undefined}>{changed}</span>;
+  const extent = !off && wrappedEndPicks(withPending(op), null);
   const note = !off && !previous && shown.status === 'generated' && pathNotes(shown.readouts)[0];
   let sub;
   if (draft) sub = <small>{said}{needsLine(draftNeedsOf(op)) || 'Planning'}</small>;
   else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{said}{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
   else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : shown.errorSummary ?? `${errors} toolpath issues`}</small>;
-  else if (shown.warning && !off) sub = <small title={planWarning(shown.warning.text)}>{said}{planWarning(shown.warning.text)}</small>;
+  else if (extent && extent.missing.length > 0 && !shown.warning) {
+    const tool = S.job!.toolLibrary?.find((tool: any) => tool.id === shown.toolId);
+    const cutter = [
+      shown.toolNumber != null && `T${shown.toolNumber}`,
+      Number.isFinite(tool?.diameter) && `Ø${num(tool.diameter, 3)} mm`,
+    ].filter(Boolean);
+    const text = [...cutter, extent.missing.length === 2 ? '2 ends excluded' : '1 end missing'].join(' · ');
+    sub = <small title={wrappedExtent(extent)}>{said}<span>{text}</span></small>;
+  }
+  else if (shown.warning && !off && (shown.warning.kind !== 'adaptive_coverage' || !previous)) sub = <small title={planWarning(shown.warning.text)}>{said}{planWarning(shown.warning.text)}</small>;
   else if (note) sub = <small title={note.detail}>{said}{note.title}</small>;
   else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
   const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,

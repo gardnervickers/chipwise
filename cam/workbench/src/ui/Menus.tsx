@@ -1,6 +1,11 @@
 // Menus that drop from the top bar (file, post, issues) and the toolpath
 // right-click menu. Each menu is a popover under the button that opened it.
 import { stockAfterSpan } from '../app/plan.ts';
+import { previousTimes } from '../app/feedback.ts';
+import { withPending } from '../app/edits.ts';
+import { wrappedEndPicks } from '../app/geometry.ts';
+import { openTab, opPickStep } from '../app/inspect.ts';
+import { wrappedExtent } from '../lib/geometryEdit.ts';
 import { dialAvailable } from '../app/angle.ts';
 import { draftOf } from '../app/construct.ts';
 import '../styles/menus.css';
@@ -8,7 +13,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { postStatus } from '../../contracts/menus.js';
 import { S, startSig, version } from '../app/state.ts';
 import { attach, compareModel, saveJob, showStart } from '../app/session.ts';
-import { closeMenu, showIssue } from '../app/select.ts';
+import { closeMenu, select, showIssue } from '../app/select.ts';
 import { showShop } from '../app/shop.ts';
 import { accept, ago, applyFix, closeCtx, ctxAct, downloads, issueSections, issuesHead, plannedPrograms, pressOutside, programComment,
   programNumber, runPost, setPost, setProgramComment, setProgramNumber, sheetUrl, showHeld, showItem, toIssues, toPost, toneOf } from '../app/menus.ts';
@@ -137,6 +142,7 @@ function PostMenu() {
           </div>
         </div>}
     </div>
+    <CoverageReview />
     {(status || error) && <div class="sec tight">
       {status && <PostStatus status={status} />}
       {error && <p class="note bad">{error}</p>}
@@ -148,6 +154,42 @@ function PostMenu() {
       </button>
     </div>
   </>;
+}
+
+function CoverageReview() {
+  const scopes: {id: string, name: string, text: string}[] = [];
+  const incomplete: typeof scopes = [];
+  const current = !previousTimes();
+  const goTo = (id: string, geometry: boolean) => {
+    closeMenu();
+    select(id);
+    const step = geometry && opPickStep();
+    if (step) openTab(step);
+  };
+  for (const setup of S.job!.setups) for (const raw of setup.ops) {
+    const op = withPending(raw);
+    if (op.enabled === false) continue;
+    const extent = wrappedEndPicks(op, null);
+    if (extent?.missing.length) scopes.push({id:op.id, name:op.name, text:wrappedExtent(extent)});
+    if (current && op.status === 'generated' && op.warning?.kind === 'adaptive_coverage') {
+      incomplete.push({id:op.id, name:op.name, text:op.warning.text});
+    }
+  }
+  if (!scopes.length && !incomplete.length) return null;
+  return <div class="sec">
+    {[scopes, incomplete].map((rows) => {
+      if (!rows.length) return null;
+      const geometry = rows === scopes;
+      const title = geometry ? 'Selected geometry' : 'Incomplete cuts';
+      return <details key={title} open>
+        <summary>{title} · {rows.length}</summary>
+        <ul class="coverage-review">{rows.map(({id, name, text}) => <li key={id}>
+          <button type="button" class="link" onClick={() => goTo(id, geometry)}>{name}</button>
+          <span>{text}</span>
+        </li>)}</ul>
+      </details>;
+    })}
+  </div>;
 }
 
 // One line on where posting stands: what holds it goes to what holds it,

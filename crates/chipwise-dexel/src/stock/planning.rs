@@ -594,6 +594,8 @@ fn sweep_continuation(
             columns,
             native_patches,
             native_triangles: OnceLock::new(),
+            // Removing material cannot enlarge the envelope of uncut votes.
+            radial_bound: view_parent.map_or_else(OnceLock::new, |p| p.radial_bound.clone()),
             native_patch_budget: planning_predecessor
                 .map_or_else(Arc::default, |p| p.native_patch_budget.clone()),
             uncompressible: std::sync::atomic::AtomicBool::new(planning_predecessor.is_some_and(
@@ -738,6 +740,7 @@ pub struct PlanningStock {
     /// See [Self::native_boundary_triangles]. Kept even when the patch
     /// budget declines the slabs, so the count is contoured once.
     native_triangles: OnceLock<Option<usize>>,
+    radial_bound: OnceLock<f64>,
     native_patch_budget: Arc<boundary::PatchBudget>,
     /// This stock, or one it was cut from, has too many changed slices for
     /// its boundary to be meshed on them. See [boundary::mesh].
@@ -1121,7 +1124,11 @@ impl PlanningStock {
         if let Some(axis) = cartesian_axis(direction) {
             return Ok(self.cartesian_above(origin, axis, direction[axis].signum()));
         }
-        self.stock.ray_above(origin, direction, RAY_SNAP_MM)
+        let end = self.bar_exit(origin, direction).unwrap_or(f64::INFINITY);
+        if end <= RAY_SNAP_MM {
+            return Ok(false);
+        }
+        self.stock.ray_above(origin, direction, RAY_SNAP_MM, end)
     }
 
     fn cartesian_height(
@@ -1865,8 +1872,12 @@ mod contains_tests {
     }
 
     fn snapshots(shape: StockShape) -> [PlanningStock; 2] {
+        snapshots_at(shape, 0.5)
+    }
+
+    fn snapshots_at(shape: StockShape, spacing: f64) -> [PlanningStock; 2] {
         let settings = Settings {
-            spacing: Some(0.5),
+            spacing: Some(spacing),
             ..Settings::default()
         };
         let slabs = BTreeMap::from([(
@@ -1929,6 +1940,69 @@ mod contains_tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn outward_walk_matches_all_cells_after_cut_and_across_flank() {
+        for axis in 0..3 {
+            let (u, v) = axes(axis);
+            let mut start = [0.; 3];
+            start[axis] = 2.;
+            let mut end = start;
+            end[axis] = -2.;
+            let shape = StockShape::Cylinder {
+                start,
+                end,
+                radius: 2.,
+            };
+            for stock in snapshots_at(shape, 0.1) {
+                let mut shortened = 0;
+                let mut skipped = 0;
+                let mut retained = 0;
+                let mut full = 0;
+                for i in -8..=8 {
+                    for j in -8..=8 {
+                        let mut origin = [0.; 3];
+                        origin[u] = (f64::from(i) * 0.25).next_up();
+                        origin[v] = (f64::from(j) * 0.25).next_down();
+                        for d in [
+                            [0.6, 0.8, 0.],
+                            [-1., 1., -1.],
+                            [1e-12, 1., -1.],
+                            [1., 0., 1.],
+                        ] {
+                            let direction = [d[axis], d[u], d[v]];
+                            let expected = stock
+                                .stock
+                                .ray_above(origin, direction, RAY_SNAP_MM, f64::INFINITY)
+                                .unwrap();
+                            assert_eq!(
+                                stock.has_material_above(origin, direction).unwrap(),
+                                expected,
+                                "{axis} {origin:?} {direction:?}"
+                            );
+                            match stock.bar_exit(origin, direction) {
+                                None => full += 1,
+                                Some(exit) if exit <= 0. => skipped += 1,
+                                Some(exit) if exit < 2. => {
+                                    shortened += 1;
+                                    retained += usize::from(expected);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                assert!(shortened > 0 && retained > 0 && full > 0);
+                assert!(skipped > 0);
+                assert!(stock.bar_exit([3.; 3], [1., 1., 1.]).is_none());
+                assert!(
+                    stock
+                        .has_material_above([1.; 3], [f64::NAN, 1., 1.])
+                        .is_err()
+                );
             }
         }
     }

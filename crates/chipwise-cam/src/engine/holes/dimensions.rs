@@ -284,15 +284,28 @@ impl Dimensions {
             }
             tip_depth = Some((depth + tip_length).min(top - limit));
         }
-        if tip_depth.is_none() && through && drill {
-            let exit = top - depth;
-            let room = crate::cutting::through_drill_room(
-                exit,
-                group["exit_clear_mm"].as_f64(),
-                stock_bottom,
-                part_bottom,
-            );
-            tip_depth = Some(depth + (tip_length + breakthrough).min(room));
+        // The imported exit owns the clearance measurement. Moving Bottom
+        // changes the target, never the position of a bridge or the stock limit.
+        let through_limit = if drill && feature_through {
+            floor.map(|exit| {
+                let room = crate::cutting::through_drill_room(
+                    exit,
+                    group["exit_clear_mm"].as_f64(),
+                    stock_bottom,
+                    part_bottom,
+                );
+                (top - exit, room)
+            })
+        } else {
+            None
+        };
+        if tip_depth.is_none()
+            && let Some((exit, room)) = through_limit
+        {
+            let requested = depth + (tip_length + if through { breakthrough } else { 0. });
+            // Only Automatic may reduce point travel. A selected bottom
+            // beyond the limit is itself invalid even with no extra travel.
+            tip_depth = Some(requested.min(exit + room).max(depth));
         } else if tip_depth.is_none()
             && through
             && !matches!(
@@ -357,19 +370,8 @@ impl Dimensions {
             };
             let tip = depth + extra;
             let tip_z = top - tip;
-            if through {
-                let room = crate::cutting::through_drill_room(
-                    top - depth,
-                    group["exit_clear_mm"].as_f64(),
-                    stock_bottom,
-                    part_bottom,
-                );
-                if extra > room + 1e-9 {
-                    return Err(format!(
-                        "The drill tip needs {extra:.3} mm below the hole but only {room:.3} mm is clear."
-                    ));
-                }
-            } else if let Some(limit) = blind_limit.or(floor)
+            if !through
+                && let Some(limit) = blind_limit.or(floor)
                 && tip_z < limit - 1e-6
             {
                 return Err(format!(
@@ -378,6 +380,14 @@ impl Dimensions {
                 ));
             }
             tip_depth = Some(tip);
+        }
+        if let (Some((exit, room)), Some(tip)) = (through_limit, tip_depth)
+            && tip > exit + room + 1e-9
+        {
+            let extra = tip - exit;
+            return Err(format!(
+                "The drill tip needs {extra:.3} mm below the hole but only {room:.3} mm is clear."
+            ));
         }
         Ok(Self {
             top,

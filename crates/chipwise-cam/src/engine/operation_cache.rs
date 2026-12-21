@@ -220,6 +220,20 @@ impl CommitCache {
 }
 
 impl CommitCache {
+    // Derived query views can grow long after insertion. Re-read their
+    // published sizes in most-recent-commit order. They yield to all
+    // snapshot and live entries and never affect reuse evidence.
+    pub(crate) fn trim_views(&mut self) {
+        let mut spare = (self.max_bytes as usize)
+            .saturating_sub(self.bytes)
+            .saturating_sub(self.live.bytes);
+        for entry in self.entries.entries.iter_mut().rev() {
+            if let Ok(stock) = &mut entry.value {
+                stock.trim_view(&mut spare);
+            }
+        }
+    }
+
     pub(crate) fn disable_live(&mut self) {
         self.live = TraceStore::disabled();
     }
@@ -307,6 +321,7 @@ impl CommitCache {
                     "{operation}: a reused stock commit differs from a fresh one"
                 );
             }
+            self.trim_views();
             return result;
         }
         #[cfg(test)]
@@ -323,6 +338,7 @@ impl CommitCache {
             self.release(&oldest);
         }
         self.trim_live();
+        self.trim_views();
         if crate::timing::enabled() {
             let tiles = self
                 .tiles

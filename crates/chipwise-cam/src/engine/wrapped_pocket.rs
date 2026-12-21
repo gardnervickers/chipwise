@@ -25,6 +25,7 @@ const RAMP_ANGLE_DEG: f64 = 5.0;
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
 
+mod openings;
 pub(crate) mod selection;
 
 pub(super) struct Planner;
@@ -122,6 +123,9 @@ fn resolve_floors(
                 _ => invalid(error.to_string()),
             })
     };
+    let whole_floor = |face, paths: &[Vec<Point3>]| {
+        openings::span(input, frame, face, paths, floor_loops(paths)?).map_err(invalid)
+    };
     let to_floor = |floor: WrappedFloor, faces, chains, slot_ends| WrappedFloorIntent {
         faces,
         boundary: RotaryBoundary {
@@ -152,13 +156,25 @@ fn resolve_floors(
         // geometrically matched half-discs. Three independent cylinders
         // cannot satisfy this test. Never group picks by count alone.
         if let [Some(a), Some(b), Some(c)] = trims.as_slice()
-            && let ([one], [two], [three]) =
-                (a.paths.as_slice(), b.paths.as_slice(), c.paths.as_slice())
-            && let Ok((floor, ends)) = frame.rounded_slot(
-                &[one.clone(), two.clone(), three.clone()],
+            && let Ok((mut floor, ends)) = frame.rounded_slot(
+                &[a.paths[0].clone(), b.paths[0].clone(), c.paths[0].clone()],
                 FLOOR_FACE_TOLERANCE_MM,
             )
         {
+            // The pads must remain complete. A gap in the cylinder may
+            // change where we can cut, never where either end is.
+            for (face, trim) in faces.iter().zip([a, b, c]) {
+                if trim.paths.len() > 1 {
+                    let actual = whole_floor(*face, &trim.paths)?;
+                    if actual.around
+                        || actual.region.components().len() != 1
+                        || actual.region.components()[0].outer != floor.region.components()[0].outer
+                    {
+                        return Err(invalid("Only the cylindrical floor can contain inner trims between rounded ends.".into()));
+                    }
+                    floor.region = actual.region;
+                }
+            }
             let chains = trims.into_iter().flatten().flat_map(|t| t.chains).collect();
             return Ok(vec![to_floor(floor, faces, chains, Some(ends))]);
         }
@@ -178,7 +194,7 @@ fn resolve_floors(
                             .map_err(|error| invalid(error.to_string()))?,
                         Vec::new(),
                     ),
-                    Some(trims) => (floor_loops(&trims.paths)?, trims.chains),
+                    Some(trims) => (whole_floor(face, &trims.paths)?, trims.chains),
                 };
                 Ok(to_floor(floor, vec![face], chains, None))
             })
@@ -220,7 +236,8 @@ fn resolve_floors(
             ));
         }
         match (faces.as_slice(), paths, floor_paths) {
-            ([], Some(paths), None) | ([_], Some(paths), None) => floor_loops(paths)?,
+            ([], Some(paths), None) => floor_loops(paths)?,
+            ([face], Some(paths), None) => whole_floor(*face, paths)?,
             ([face], None, None) => frame
                 .floor_face(
                     input.part_mesh().map_err(invalid)?,

@@ -515,6 +515,24 @@ impl Draft {
         Ok(job)
     }
 
+    /// Omit operation results when saving a draft without a current plan.
+    pub fn omit_operation_results(&mut self) {
+        self.unloaded.clear();
+        for index in 0..self.engine.operations.len() {
+            // Disabled suggestions can still shape other operations on reopen.
+            let switched_off = self.switched_off(&self.engine.operations[index]);
+            let op = &mut self.engine.operations[index];
+            if !switched_off {
+                op.status = None;
+                op.reason = None;
+            }
+            clear_cut(op);
+            op.regions.clear();
+            op.tool_ids.clear();
+            op.planned_order = None;
+        }
+    }
+
     pub fn reconcile(&mut self, planned: &Planned) {
         let mut engine = planned.job.clone();
         engine.post_options = self.engine.post_options.clone();

@@ -147,7 +147,7 @@ pub(crate) fn stock_left_warning(
     if let Some(width) = gap.width_mm() {
         text.push_str(&format!(" (strip {} mm wide)", width_text(width)));
     }
-    Some(json!({"text": text, "xyzPart": gap.location()}))
+    Some(json!({"text": text, "xyzPart": gap.location(), "reason": gap.reason}))
 }
 
 /// Gaps that lie over one another at several levels, as one place: the
@@ -328,6 +328,7 @@ mod place_tests {
             warning["text"],
             "Stock left: no stock-checked arrival to the cutting pass (strip 0.012 mm wide)"
         );
+        assert_eq!(warning["reason"], "no_certified_arrival");
         let error = super::super::NextPlanError::NoAdaptiveCuts {
             operation: "rough".into(),
             gaps: vec![strip],

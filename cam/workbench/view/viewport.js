@@ -837,7 +837,9 @@ export class Viewport extends EventTarget {
     this.preview = target;
     this.syncHolder();
     const playhead = this.playhead;
-    if (playhead && (!target || playhead[0] === target.setup)) {
+    // Clearing a preview can restore the cutter in the setup already in
+    // view. Only an explicit playhead move can take us back to another setup.
+    if (playhead && playhead[0] === (target?.setup ?? this.active)) {
       this.setPlayhead(...playhead);
       return;
     }

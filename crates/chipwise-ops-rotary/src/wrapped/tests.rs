@@ -642,3 +642,40 @@ fn a_manual_sector_loop_at_the_chart_seam_is_local_and_radial() {
     let floor_rev = frame.floor_loops(&[reverse], 1e-8).unwrap();
     assert!((floor_rev.region.area() - floor.region.area()).abs() < 1e-8);
 }
+
+#[test]
+fn long_track_keeps_its_far_inner_wire_across_the_seam() {
+    let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10., Unit3::Y).unwrap();
+    let point = |x, a: f64| Point3::X * x + radial(a.to_radians()) * 8.;
+    let track = vec![
+        point(0., 100.),
+        point(0., 220.),
+        point(0., 350.),
+        point(6., 350.),
+        point(6., 220.),
+        point(6., 100.),
+        point(0., 100.),
+    ];
+    let hole = |begin| {
+        vec![
+            point(2., begin),
+            point(2., begin + 15.),
+            point(4., begin + 15.),
+            point(4., begin),
+            point(2., begin),
+        ]
+    };
+    let mut loops = [track, hole(110.), hole(310.)];
+    for _ in 0..3 {
+        let floor = frame.floor_loops(&loops, 0.01).unwrap();
+        let [component] = floor.region.components() else {
+            panic!("hole became a separate pocket")
+        };
+        assert_eq!(component.holes.len(), 2);
+        assert!((floor.region.area() - 10. * (6. * 250. - 4. * 15.) * TAU / 360.).abs() < 1e-8);
+        loops.rotate_left(1);
+        for path in &mut loops {
+            path.reverse();
+        }
+    }
+}

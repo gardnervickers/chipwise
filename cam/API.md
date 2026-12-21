@@ -689,6 +689,14 @@ The Job setup workholding setting is `settings.workholding` with `none`, `vise`,
 
 The workbench JSON carries the native job under the existing `engine` envelope key, along with workbench settings, fixture definitions and operation edits. Legacy job-wide and per-operation engine choice fields are ignored when the native job is decoded. `--workspace DIR` persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. To open a portable draft as a new job, send `{"saved":draft}` using the draft returned by `GET /api/jobs/{id}/file`. The server validates the indexed STEP by SHA-256. If necessary, it also checks the original filename in the workspace and indexes a matching file. If neither file matches, the API returns **404** with `details.file:{name,sha256}`. Submit the selected STEP and draft together with multipart. A mismatched upload returns **422** with the same expected-file details. An existing job ID can also be opened after a restart. History and posted file URLs are scoped to the running server.
 
+A portable draft can be downloaded while planning is in progress or after a
+planning error. It keeps the current authoring inputs. Operation results are
+included when the current draft has a published plan. Without one, the file
+omits computed operation status, reasons, settings, tool use and planning order.
+A saved planner-disabled suggestion can still carry its status and reason as
+inputs that preserve how related operations are planned when the file is
+reopened. Use the job snapshot for planning state and verification.
+
 ## Verify, simulate, post and report
 
 All job paths below are relative to `/api/jobs/{id}`.

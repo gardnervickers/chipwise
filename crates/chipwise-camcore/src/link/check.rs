@@ -1701,6 +1701,22 @@ impl<'a> Checks<'a, '_, '_> {
         {
             return self.local_sweep_clear(local, path, true, margin);
         }
+        // A bounded stock mesh can enclose air in an already cut column.
+        // Only refine a stock-scene refusal. Explicit local clearance keeps
+        // its own rejection policy. Prove every band on the same snapshot
+        // at the requested margin, including for a fed approach.
+        if !status.clear
+            && !cutting
+            && matches!(source, SweptSource::Scenes(_))
+            && !self.options.stock.local_clearance
+            && let Some(live) = self.live
+            && let Some((from, to, axis)) = super::stock::entry_column(path)
+        {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            let clear = super::stock::column_clear(live.stock, self.bands, from, to, axis, margin);
+            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+            return Ok(clear);
+        }
         Ok(status.clear)
     }
 

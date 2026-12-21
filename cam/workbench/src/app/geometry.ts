@@ -472,12 +472,12 @@ function edgesOf(op: any) {
   return ladderOf(S.doc.opSetup.get(op.id))?.edges ?? [];
 }
 
-export function wrappedEndPicks(op: any) {
+export function wrappedEndPicks(op: any, draft = geometryEditor(op).draft) {
   if (geometryWorkflow(op).primary?.faceCompletion !== 'wrappedEnds' || !geometryCaps(op).faces) return;
   const targets = targetsOf(op);
   if (targets.edges?.length || targets.features?.length || targets.filter) return;
   const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
-  if (faces) return wrappedEnds(geometryItems(op), geometryEditor(op).draft, faces, (face) => !pickProblem(op, face));
+  if (faces) return wrappedEnds(geometryItems(op), draft, faces, (face) => !pickProblem(op, face));
 }
 
 export function seatPicks(op: any) {

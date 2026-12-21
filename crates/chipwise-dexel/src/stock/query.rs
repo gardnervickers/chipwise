@@ -55,7 +55,7 @@ struct Event {
 enum RayQuery {
     Intervals,
     Top,
-    Above(f64),
+    Above { height: f64, end: f64 },
 }
 
 impl SweptStock {
@@ -171,8 +171,9 @@ impl SweptStock {
         origin: Point,
         direction: Point,
         height: f64,
+        end: f64,
     ) -> Result<bool, String> {
-        self.collect_ray_intervals(origin, direction, RayQuery::Above(height))
+        self.collect_ray_intervals(origin, direction, RayQuery::Above { height, end })
             .map(|ranges| !ranges.is_empty())
     }
 
@@ -208,7 +209,7 @@ impl SweptStock {
         let mut events = Vec::new();
         let mut result = Vec::new();
         let threshold = match query {
-            RayQuery::Above(z) => z,
+            RayQuery::Above { height, .. } => height,
             _ => f64::NEG_INFINITY,
         };
         let mut visit = |limits: Range| {
@@ -266,9 +267,9 @@ impl SweptStock {
             !result.is_empty()
         };
 
-        if let RayQuery::Above(height) = query {
+        if let RayQuery::Above { height, end } = query {
             for cell in cells_above(grid, origin, direction, domain, height) {
-                if visit(cell) {
+                if cell.low > end || visit(cell) {
                     break;
                 }
             }

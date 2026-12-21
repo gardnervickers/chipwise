@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 pub(crate) mod axial;
 mod operation_geometry;
+pub(crate) mod opposed;
 mod picked_holes;
 mod prongs;
 pub(crate) mod spline_walls;
@@ -626,6 +627,7 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
         .flatten()
         .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
         .collect();
+    let transform = setup_transform(setup)?;
     let mut drills = Vec::new();
     let mut seats = Vec::new();
     let mut warnings = Vec::new();
@@ -637,44 +639,53 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
         .flatten()
         .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
     {
-        let (Some(id), Ok(axis)) = (feature["id"].as_str(), v3(&feature["record"]["axis"])) else {
+        let Some(id) = feature["id"].as_str() else {
             continue;
         };
-        // The record's axis runs from the mouth into the part, down the chart.
-        // A plain through hole is also entered from its exit, up the chart.
-        let along = dot(rows[2], unit(axis)?);
-        let plain = !["cbore", "spotface", "csink", "outer_steps"]
-            .iter()
-            .any(|key| truthy(feature["record"].get(*key)));
-        let record = if along < AXIS_TOLERANCE - 1. {
-            feature["record"].clone()
-        } else if along > 1. - AXIS_TOLERANCE && plain && feature["record"]["bottom"] == "through" {
-            let mut exit = feature["record"].clone();
-            let depth = f(&exit, "depth")?;
-            exit["location"] = json!(add(v3(&exit["location"])?, scale(axis, depth)));
-            exit["axis"] = json!(scale(axis, -1.));
-            exit
-        } else {
+        let record = &feature["record"];
+        let Some(Entry {
+            axis: inward,
+            mouth,
+            steps,
+            ..
+        }) = entries(record, requested.get(id), false)?
+            .into_iter()
+            .find(|entry| dot(rows[2], entry.axis) < AXIS_TOLERANCE - 1.)
+        else {
             continue;
         };
-        let record = &record;
-        let template = |kind: OpKind, key: &str| {
-            json!({"kind": kind, "hole": record, "features": [id],
-                "target_key": format!("axis-{key}-{id}")})
-        };
-        let place = |template: Value| -> Result<Value, String> {
-            let mut geometry = crate::rotary_plan::hole_in_chart(&template, setup)?;
-            let walls = picked_holes::walls(feature, &faces, &geometry);
+        let [x, y, top] = transform(mouth);
+        let place = |mut geometry: Value, key: &str| {
+            let walls = picked_holes::walls(feature, &faces, &geometry, rows[2]);
             geometry["hole_faces"] = json!({id: walls});
-            Ok(geometry)
+            geometry["features"] = json!([id]);
+            geometry["centers"] = json!([[x, y]]);
+            geometry["index_chart"] = json!(true);
+            geometry["target_key"] = json!(format!("axis-{key}-{id}"));
+            geometry
         };
-        if record["cbore"].is_object() {
-            seats.push(place(template(
-                strategy_targets::COUNTERBORE_KIND,
-                "cbore",
-            ))?);
+        let mut bore_z = top;
+        for (i, (diameter, depth)) in steps.into_iter().enumerate() {
+            let key = if i == 0 {
+                "cbore".into()
+            } else {
+                format!("cbore-{i}")
+            };
+            seats.push(place(
+                json!({"kind":strategy_targets::COUNTERBORE_KIND,
+                "diameter":diameter,"top_z":bore_z,"floor_z":bore_z-depth}),
+                &key,
+            ));
+            bore_z -= depth;
         }
-        let mut drill = place(template(strategy_targets::HOLES, "hole"))?;
+        let mut drill = place(
+            json!({"kind":strategy_targets::HOLES,"diameter":f(record,"diameter")?,
+            "top_z":top,"bore_top_z":bore_z,"bottom_z":bore_z-f(record,"depth")?,"bottom":record["bottom"]}),
+            "hole",
+        );
+        if record["bottom"] == "through" {
+            drill["exit_clear_mm"] = Value::Null;
+        }
         if let Some(thread) = requested.get(id) {
             // Use the same pilot and usable length as a conventional setup,
             // with depths and centres expressed in this operation's chart.
@@ -705,11 +716,7 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
                 thread_targets.push(target);
             }
         }
-        // As hole_in_chart: the bore starts below any counterbore at the mouth.
-        let mouth = v3(&record["location"])?;
-        let inward = unit(v3(&record["axis"])?)?;
-        let seat_depth = record["cbore"]["depth"].as_f64().unwrap_or(0.);
-        let bore_top = add(mouth, scale(inward, seat_depth));
+        let bore_top = add(mouth, scale(inward, top - bore_z));
         let analysed = part.analysis["features"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
@@ -1005,12 +1012,51 @@ fn coordinate_error() -> f64 {
     1e-4 * 3f64.sqrt()
 }
 
-struct Entry<'a> {
-    setup: &'a str,
+struct Entry {
     axis: V3,
     mouth: V3,
     reversed: bool,
     steps: Vec<(f64, f64)>,
+}
+
+/// Entries share the pilot but own separate walls from mouth to shoulder.
+/// An explicit pilot can also enter through a smaller plain opening.
+fn entries(
+    record: &Value,
+    thread: Option<&Thread>,
+    explicit_pilot: bool,
+) -> Result<Vec<Entry>, String> {
+    let axis = unit(v3(&record["axis"])?)?;
+    let mouth = v3(&record["location"])?;
+    let depth = f(record, "depth")?;
+    let mut entries = vec![Entry {
+        axis,
+        mouth,
+        reversed: false,
+        steps: steps_of(record)?,
+    }];
+    let full_length = thread
+        .and_then(|thread| thread.full_depth)
+        .is_none_or(|full| full == 0. || full >= depth - LEVEL_EPS);
+    if record["bottom"] == "through" && full_length && !truthy(record.get("exit_obstructions")) {
+        if let Some(reverse) = record.get("reverse_entry") {
+            entries.push(Entry {
+                axis: scale(axis, -1.),
+                mouth: v3(&reverse["location"])?,
+                reversed: true,
+                steps: steps_of(reverse)?,
+            });
+        } else if (entries[0].steps.is_empty() || explicit_pilot) && !truthy(record.get("csink")) {
+            let length = depth + pilot_offset_mm(record)?;
+            entries.push(Entry {
+                axis: scale(axis, -1.),
+                mouth: add(mouth, scale(axis, length)),
+                reversed: true,
+                steps: vec![],
+            });
+        }
+    }
+    Ok(entries)
 }
 
 /// The countersink seated on a bore's entry when entering along `axis`: its
@@ -1372,56 +1418,30 @@ fn hole_approach<'a>(
 ) -> Result<Result<(&'a str, Hole, Vec<PlanWarning>), String>, String> {
     let record = &feature["record"];
     let id = feature["id"].as_str().unwrap_or("").to_string();
-    let axis0 = unit(v3(&record["axis"])?)?;
-    let mouth0 = v3(&record["location"])?;
     let depth = f(record, "depth")?;
     let diameter = f(record, "diameter")?;
-    let plain = !["cbore", "spotface", "csink", "outer_steps"]
-        .iter()
-        .any(|k| truthy(record.get(*k)));
-    let mut entries = vec![(axis0, mouth0, false)];
-    let full_length = thread
-        .and_then(|thread| thread.full_depth)
-        .is_none_or(|full| full == 0. || full >= depth - LEVEL_EPS);
-    if record["bottom"].as_str() == Some("through")
-        && (plain || explicit_pilot && !truthy(record.get("csink")))
-        && full_length
-        && !truthy(record.get("exit_obstructions"))
-    {
-        // Only an explicit pick can approach a stepped pilot from its
-        // exit. No enlargement is reachable through that smaller opening.
-        let length = depth + pilot_offset_mm(record)?;
-        entries.push((scale(axis0, -1.), add(mouth0, scale(axis0, length)), true));
-    }
-    let mut options: Vec<Entry> = vec![];
+    let mut options = vec![];
     let mut blocked: Vec<&str> = vec![];
-    for (axis, mouth, reversed) in entries {
+    for entry in entries(record, thread, explicit_pilot)? {
         // The first setup whose tool comes down this axis. Setups that face
         // the same way see the same material above the opening.
         let Some(&setup) = cx
             .preferred
             .iter()
-            .find(|name| dot(cx.frames[**name].rows[2], axis) < AXIS_TOLERANCE - 1.)
+            .find(|name| dot(cx.frames[**name].rows[2], entry.axis) < AXIS_TOLERANCE - 1.)
         else {
             continue;
         };
-        let steps = if reversed { vec![] } else { steps_of(record)? };
-        let widest = steps.iter().map(|s| s.0).fold(diameter, f64::max);
+        let widest = entry.steps.iter().map(|s| s.0).fold(diameter, f64::max);
         if check_mouth && let Some(mesh) = cx.triangles {
             let frame = &cx.frames[setup];
-            let at = frame.point(mouth);
+            let at = frame.point(entry.mouth);
             if blocked_mouth(frame.triangles(mesh), at, widest / 2., cx.deflection) {
                 blocked.push(setup);
                 continue;
             }
         }
-        options.push(Entry {
-            setup,
-            axis,
-            mouth,
-            reversed,
-            steps,
-        });
+        options.push((setup, entry));
     }
     if options.is_empty() {
         if !blocked.is_empty() {
@@ -1431,7 +1451,7 @@ fn hole_approach<'a>(
             )));
         }
         let axis = v3(&record["axis"])?;
-        if axis0.iter().any(|v| v.abs() > 1. - AXIS_TOLERANCE) {
+        if unit(axis)?.iter().any(|v| v.abs() > 1. - AXIS_TOLERANCE) {
             return Ok(Err(
                 "no setup's tool comes down its axis: add a setup facing it".into(),
             ));
@@ -1449,14 +1469,10 @@ fn hole_approach<'a>(
             .position(|p| *p == name)
             .unwrap_or(usize::MAX)
     };
-    let mut best = 0;
-    for (i, o) in options.iter().enumerate() {
-        if rank(o.setup) < rank(options[best].setup) {
-            best = i;
-        }
-    }
-    let chosen = &options[best];
-    let name = chosen.setup;
+    let (name, chosen) = options
+        .into_iter()
+        .min_by_key(|(setup, _)| rank(setup))
+        .expect("nonempty approaches");
     let frame = &cx.frames[name];
 
     // `location` is the axis point at the opening; `diameter`/`depth` describe the narrowest bore,
@@ -1682,7 +1698,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
         .collect()
 }
 
-fn counterbore_operations(holes: &[Hole]) -> Vec<Value> {
+fn counterbore_operations<'a>(holes: impl IntoIterator<Item = &'a Hole>) -> Vec<Value> {
     let mut groups: Vec<((f64, f64, f64), Vec<Value>, Vec<String>)> = vec![];
     for h in holes {
         for e in &h.enlargements {
@@ -1695,10 +1711,11 @@ fn counterbore_operations(holes: &[Hole]) -> Vec<Value> {
             }
         }
     }
+    // Work from the mouth inward, including seats nested on one side.
     groups.sort_by(|a, b| {
-        a.0.0
-            .total_cmp(&b.0.0)
-            .then(a.0.1.total_cmp(&b.0.1))
+        b.0.1
+            .total_cmp(&a.0.1)
+            .then(a.0.0.total_cmp(&b.0.0))
             .then(a.0.2.total_cmp(&b.0.2))
     });
     groups
@@ -2696,6 +2713,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         all_features,
     };
     let mut by_setup: HashMap<&str, Vec<Hole>> = HashMap::new();
+    let mut extra_seats: HashMap<String, Vec<Hole>> = HashMap::new();
     let mut slots: HashMap<&str, Vec<Value>> = HashMap::new();
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
     let mut roughing_limits = Vec::new();
@@ -2738,6 +2756,25 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         if family == HOLE_FEATURE_FAMILY {
             match hole_geometry(feature, &cx, asked.get(id), false)? {
                 Ok((name, hole, w)) => {
+                    // Suggest the pilot only once. The opposite approach
+                    // can independently own reachable counterbore stages.
+                    if feature["record"]["reverse_entry"].is_object() {
+                        let others: Vec<_> = preferred
+                            .iter()
+                            .copied()
+                            .filter(|other| dot(frames[other].rows[2], frames[name].rows[2]) < 0.)
+                            .collect();
+                        let opposite = Context {
+                            preferred: &others,
+                            ..cx
+                        };
+                        if let Ok((other, seat, _)) =
+                            hole_geometry(feature, &opposite, asked.get(id), false)?
+                            && !seat.enlargements.is_empty()
+                        {
+                            extra_seats.entry(other.to_string()).or_default().push(seat);
+                        }
+                    }
                     by_setup.entry(name).or_default().push(hole);
                     warnings.extend(w);
                 }
@@ -2964,13 +3001,18 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 }
             }
         }
-        if ops.is_empty() && holes.is_empty() && setup_slots.is_empty() && options.omit_empty_setups
+        let extra = extra_seats.remove(*name).unwrap_or_default();
+        if ops.is_empty()
+            && holes.is_empty()
+            && extra.is_empty()
+            && setup_slots.is_empty()
+            && options.omit_empty_setups
         {
             continue;
         }
         let drill_ops = hole_operations(holes);
         // Clear a seat before spotting the narrower pilot on its floor.
-        let mut hole_ops = counterbore_operations(holes);
+        let mut hole_ops = counterbore_operations(holes.iter().chain(&extra));
         if !drill_ops.is_empty() {
             let openings = spot::Openings::new(mesh, &faces, all_features, |p| frame.point(p));
             hole_ops.extend(openings.spots(&drill_ops));
@@ -2988,7 +3030,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             }
         }
         hole_ops.extend(thread_ops);
-        picked_holes::bind_walls(&mut hole_ops, &hole_features, &faces);
+        picked_holes::bind_walls(&mut hole_ops, &hole_features, &faces, frame.rows[2]);
         let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
         if let Some(first_finish) = ops.iter().position(|op| {
             op["kind"] == strategy_targets::OUTSIDE_PROFILE

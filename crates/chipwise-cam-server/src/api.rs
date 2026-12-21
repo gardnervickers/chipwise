@@ -1472,7 +1472,7 @@ async fn read_file(
         "export_downloaded",
         || json!({"kind":"job_file"}),
     );
-    Ok(Json(state.draft.clone()))
+    Ok(Json(state.download_draft()))
 }
 
 async fn verification(

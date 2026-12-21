@@ -614,3 +614,167 @@ fn wrapped_ends_require_complete_matching_trims_and_shared_topology() {
     part.mesh["face_wires"][3] = json!(null);
     absent(&part);
 }
+
+#[test]
+fn wrapped_whole_face_spans_two_openings_but_explicit_trims_still_limit_the_cut() {
+    use crate::{
+        Operation, OperationTargets,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/bar-cross-bore.step"
+    ))
+    .unwrap();
+    let kind = OpKind::WrappedPocket;
+    let wires = part.face_chains(0).unwrap();
+    assert_eq!(wires.len(), 4);
+    for explicit in [false, true] {
+        let op = Operation {
+            targets: Some(OperationTargets {
+                faces: vec![0],
+                chains: if explicit { wires.clone() } else { Vec::new() },
+                ..Default::default()
+            }),
+            ..Operation::new(kind)
+        };
+        let resolved = geometry(&op, &[], &SurfaceTargets::new(&part, &json!({}))).unwrap();
+        let Target::WrappedPocket(intent) = inspect(&part, kind, resolved, &|_, _| {
+            Ok(PlannedOperation::default())
+        })
+        .unwrap() else {
+            panic!()
+        };
+        let [floor] = intent.floors.as_slice() else {
+            panic!()
+        };
+        assert_eq!(floor.faces, [FaceId(0)]);
+        assert!(floor.boundary.around);
+        assert_eq!(floor.boundary.chains, wires);
+        assert_eq!(
+            floor.boundary.region.components()[0].holes.len(),
+            if explicit { 2 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn interrupted_wrapped_slot_keeps_the_ends_and_protects_an_unresolved_inner_wire() {
+    use crate::{
+        Operation, OperationTargets,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    let mut part = tangent_groove();
+    part.mesh["edges"].as_array_mut().unwrap().push(json!([
+        0.75, 3, 4, 1.25, 3, 4, 1.25, 4, 3, 0.75, 4, 3, 0.75, 3, 4
+    ]));
+    part.mesh["edge_vertices"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([4, 4]));
+    part.mesh["edge_face_ids"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([2]));
+    part.mesh["face_wires"][2]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([[6, true]]));
+    part.analysis["faces"][2]["area"] =
+        json!(5. * std::f64::consts::PI - 2.5 * chipwise_trig::asin(7. / 25.));
+    assert_eq!(crate::authoring::wrapped_ends(&part)[&2].faces, [0, 3]);
+    let kind = OpKind::WrappedPocket;
+    let op = Operation {
+        targets: Some(OperationTargets {
+            faces: vec![2, 3, 0],
+            ..Default::default()
+        }),
+        ..Operation::new(kind)
+    };
+    let mut resolved = geometry(&op, &[], &SurfaceTargets::new(&part, &json!({}))).unwrap();
+    let check = |g| inspect(&part, kind, g, &|_, _| Ok(PlannedOperation::default()));
+    let Target::WrappedPocket(intent) = check(resolved.clone()).unwrap() else {
+        panic!()
+    };
+    let [floor] = intent.floors.as_slice() else {
+        panic!()
+    };
+    assert_eq!(floor.faces, [FaceId(0), FaceId(2), FaceId(3)]);
+    assert_eq!(floor.boundary.chains.len(), 4);
+    assert_eq!(floor.boundary.region.components()[0].holes.len(), 1);
+    assert_eq!(floor.slot_ends.unwrap().cutter, 1.);
+    resolved["floor_trims"][1]["part_chains"][1][1][2] = json!(4.5);
+    assert!(
+        check(resolved)
+            .unwrap_err()
+            .to_string()
+            .contains("one radius")
+    );
+}
+
+#[test]
+fn wrapped_protected_wires_follow_step_even_if_display_chords_change() {
+    use crate::{
+        Operation, OperationTargets,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    use chipwise_camcore::chart::ChartGeometry;
+
+    let mut part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/bar-cross-bore.step"
+    ))
+    .unwrap();
+    // With incomplete surrounding material, neither opening may be
+    // presumed clear. The source edges on the selected face still exist.
+    part.mesh["missing"] = json!([1]);
+    let target = |part: &Part| {
+        let kind = OpKind::WrappedPocket;
+        let op = Operation {
+            targets: Some(OperationTargets {
+                faces: vec![0],
+                ..Default::default()
+            }),
+            ..Operation::new(kind)
+        };
+        let resolved = geometry(&op, &[], &SurfaceTargets::new(part, &json!({}))).unwrap();
+        let Target::WrappedPocket(intent) =
+            inspect(
+                part,
+                kind,
+                resolved,
+                &|_, _| Ok(PlannedOperation::default()),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        intent
+    };
+    let before = target(&part);
+    let original = part.mesh["edges"].clone();
+    for wire in &part.face_chains(0).unwrap()[2..] {
+        for (slot, _) in part.chain_steps(wire).unwrap() {
+            let samples = part.mesh["edges"][slot].as_array_mut().unwrap();
+            let last = samples.len() / 3 - 1;
+            let mut index = 0;
+            samples.retain(|_| {
+                let point = index / 3;
+                index += 1;
+                point == last || point % 2 == 0
+            });
+        }
+    }
+    assert_ne!(part.mesh["edges"], original);
+    let after = target(&part);
+    assert_eq!(before, after);
+    let frame = after.frame.wrap().unwrap();
+    let floor = &after.floors[0];
+    let holes = &floor.boundary.region.components()[0].holes;
+    assert_eq!(holes.len(), 2);
+    // Independent analytic Ø4 bore along Y through x=12, z=0.
+    for segment in holes.iter().flat_map(|hole| hole.segments()) {
+        let q = segment.point_at(0.5);
+        let p = frame.chart().lift(q, floor.floor_level_mm).unwrap().point;
+        let radius = chipwise_trig::hypot(p.x - 12., p.z);
+        assert!((radius - 2.).abs() < 0.001, "{radius}");
+    }
+}

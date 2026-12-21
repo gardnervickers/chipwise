@@ -14,6 +14,7 @@ pub mod cutting;
 pub mod engine;
 pub use engine::spec;
 pub use engine::spec::targets::axial_selection;
+mod drill_exit;
 mod feature_coverage;
 mod linked_chains;
 use crate::spec::OpKind;
@@ -261,6 +262,7 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
         .iter()
         .map(|solid| solid.faces.clone())
         .collect();
+    plan::opposed::recognize(&loaded.part, &mut analysis, &mesh);
     if solids.len() == 1 {
         plan::join_prongs(&mut analysis, &mesh)?;
     }
@@ -1271,8 +1273,10 @@ fn plan_inner(
     let mut pass = 0;
     loop {
         let scope = PlanScope::Paths { final_stock, pass };
-        let mut planned =
-            plan_with_assemblies(part, job.clone(), cache, registry, scope, &assemblies)?;
+        let result = plan_with_assemblies(part, job.clone(), cache, registry, scope, &assemblies);
+        // Even an interrupted pass or a run of commit hits may build indexes.
+        cache.operations.commits.trim_views();
+        let mut planned = result?;
         // Indexed targets and the set of actual users depend on successful
         // preceding paths. Replan from the original job with the shared
         // assemblies so feeds, clearance, and incoming stock agree.
@@ -1665,7 +1669,7 @@ fn plan_job(
                 .resolve(setup, &job.fixtures.for_setup(own_vise), &job_stock)?
                 || matches!(&job.stock, Stock::Mesh { .. }))
         {
-            entry_stock = job_stock.query_view();
+            entry_stock = job_stock.program_view();
         }
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {
@@ -2293,6 +2297,9 @@ fn plan_job(
                                         || json!("No eligible chamfer edges"),
                                         |message| json!(message),
                                     )
+                                } else if target["axialSites"].as_array().is_some_and(Vec::is_empty)
+                                {
+                                    json!("No holes match this selection in the current setup.")
                                 } else {
                                     json!("No selected holes require machining in this setup.")
                                 };
@@ -2511,7 +2518,7 @@ fn plan_job(
                         rotary_indexes.insert(id.clone(), near);
                         operation.readouts["rotaryIndex"] =
                             engine::indexed::words(&kinematics, near);
-                        if let Some(snapshot) = job_stock.query_view() {
+                        if let Some(snapshot) = job_stock.program_view() {
                             incoming_stock.insert(id.clone(), snapshot);
                         }
                     }
@@ -2784,6 +2791,14 @@ fn plan_job(
                     "Uses controller wear compensation (G41/G42).",
                 )
             }),
+    );
+    drill_exit::reconcile(
+        &mut warnings,
+        &job,
+        stock,
+        &library,
+        &programs,
+        &operation_outcomes,
     );
     warnings.extend(feature_coverage::notes(
         &part.analysis,

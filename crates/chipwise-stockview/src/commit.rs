@@ -125,6 +125,27 @@ struct State {
     settings: Settings,
     sim: PlanningStock,
     material_fingerprint: OnceLock<[u8; 32]>,
+    boundary_bounds: OnceLock<Aabb3>,
+}
+
+/// A program keeps the native state alive. Keep the exact enclosure for
+/// repeated lowering even after eviction of its derived geometry.
+#[derive(Clone)]
+pub(crate) struct ProgramBoundary {
+    pub(crate) mesh: Weak<crate::BoundaryMesh>,
+    state: Weak<State>,
+}
+
+impl ProgramBoundary {
+    pub(crate) fn bounds(&self) -> Option<Aabb3> {
+        self.state.upgrade()?.boundary_bounds.get().copied()
+    }
+
+    pub(crate) fn remember(&self, bounds: Aabb3) {
+        if let Some(state) = self.state.upgrade() {
+            let _ = state.boundary_bounds.set(bounds);
+        }
+    }
 }
 
 impl State {
@@ -338,6 +359,7 @@ impl DexelStock {
                 settings,
                 sim,
                 material_fingerprint: OnceLock::new(),
+                boundary_bounds: OnceLock::new(),
             }),
             cache: Arc::new(StockCache {
                 uncut_box: !mesh_blank && matches!(blank, StockBlank::Box(_)),
@@ -481,6 +503,33 @@ impl DexelStock {
             uncut_box: self.cache.uncut_box,
             sections: self.cache.sections.clone(),
             ..StockCache::dexel()
+        }
+    }
+
+    /// Current boundary mesh and index buffer capacity for this view.
+    /// Shared geometry is charged in full. Does not prepare any queries.
+    pub fn boundary_buffer_bytes(&self) -> usize {
+        match self.cache.clearance.mesh.get() {
+            Some(Ok(Some(mesh))) => mesh.buffer_bytes(),
+            _ => 0,
+        }
+    }
+
+    /// Keep this material and history for later clearance queries, without
+    /// pinning the source view's boundary. A distance source borrows the
+    /// published mesh while it is available, or builds its own on demand.
+    pub fn borrowed_boundary_view(&self) -> Self {
+        Self {
+            cache: Arc::new(StockCache {
+                borrowed_mesh: Some(self.cache.borrowed_mesh.clone().unwrap_or_else(|| {
+                    ProgramBoundary {
+                        mesh: Arc::downgrade(&self.cache.clearance.mesh),
+                        state: Arc::downgrade(&self.state),
+                    }
+                })),
+                ..self.fresh_cache()
+            }),
+            ..self.clone()
         }
     }
 
@@ -962,6 +1011,7 @@ impl DexelStock {
                 settings: self.state.settings,
                 sim: result.stock,
                 material_fingerprint: OnceLock::new(),
+                boundary_bounds: OnceLock::new(),
             })
         };
         let history = Some(Arc::new(History {

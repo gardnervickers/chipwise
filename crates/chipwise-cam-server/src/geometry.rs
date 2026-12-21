@@ -217,8 +217,15 @@ pub(crate) fn mesh(
 /// the unrounded opening in the same frame as its pick ray. Keep the wall
 /// and any larger seats available as ordinary face picks.
 fn hole_opening(record: &Value, frame: Frame) -> Option<Value> {
-    let mouth = frame.work(serde_json::from_value(record.get("location")?.clone()).ok()?);
-    let axis = frame.direction(serde_json::from_value(record.get("axis")?.clone()).ok()?);
+    let mut entry = record;
+    let mut axis = frame.direction(serde_json::from_value(record.get("axis")?.clone()).ok()?);
+    if axis[2] > 0.
+        && let Some(reverse) = record.get("reverse_entry")
+    {
+        entry = reverse;
+        axis = frame.direction(serde_json::from_value(entry.get("axis")?.clone()).ok()?);
+    }
+    let mouth = frame.work(serde_json::from_value(entry.get("location")?.clone()).ok()?);
     let length = dot(axis, axis).sqrt();
     let radius = record["diameter"].as_f64()? / 2.;
     if length == 0. || !length.is_finite() || radius <= 0. {
@@ -227,7 +234,7 @@ fn hole_opening(record: &Value, frame: Frame) -> Option<Value> {
     let axis = axis.map(|x| x / length);
     // The record starts at the outer seat. The displayed diameter and
     // depth belong to the pilot, starting at the innermost shoulder.
-    let offset = chipwise_cam::plan::pilot_offset_mm(record).ok()?;
+    let offset = chipwise_cam::plan::pilot_offset_mm(entry).ok()?;
     let center: Vec3 = std::array::from_fn(|i| mouth[i] + axis[i] * offset);
     let exit = record["depth"]
         .as_f64()
@@ -372,6 +379,7 @@ pub(crate) fn features(
             if record["cbore"].is_object()
                 || record["spotface"].is_object()
                 || !values(&record["outer_steps"]).is_empty()
+                || record["reverse_entry"].is_object()
             {
                 kinds.push(HoleKind::Stepped);
             }
@@ -587,6 +595,13 @@ mod tests {
         assert_eq!(reversed["center"], json!([3., 4., 4.]));
         assert_eq!(reversed["exit"], json!([3., 4., 11.25]));
         assert_eq!(reversed["recess"], 2.0);
+        hole["reverse_entry"] = json!({"location":[18.75,13.,24.],
+            "axis":[-1.,0.,0.],"outer_steps":[{"diameter":9.,"depth":2.5}]});
+        let back = hole_opening(&hole, frame).unwrap();
+        assert_eq!(back["center"], reversed["exit"]);
+        assert_eq!(back["exit"], reversed["center"]);
+        assert_eq!(back["axis"], json!([0., 0., -1.]));
+        assert_eq!(back["recess"], 2.5);
         hole["axis"] = json!([0, 0, 0]);
         assert!(hole_opening(&hole, frame).is_none());
     }

@@ -354,13 +354,28 @@ impl WrapFrame {
             let region = band(&around, &unrolled, period, winding)?;
             return Ok((region, true));
         }
-        // Put every loop on the branch of the first, then centre the region
-        // on the seam so arc zero faces the spindle at the home angle.
-        let reference = unrolled[0][0].y;
+        // An inner trim can be more than half a turn from the start
+        // of a long slot, or from another hole. Use the midpoint of
+        // the widest angular interval as the reference. Every contained
+        // interval has its midpoint within half a period of that point,
+        // even if the operator selected the holes first.
+        let extent = |points: &[Point2]| {
+            let (lo, hi) = points
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                    (lo.min(q.y), hi.max(q.y))
+                });
+            (hi - lo, (lo + hi) * 0.5)
+        };
+        let (_, reference) = unrolled
+            .iter()
+            .map(|p| extent(p))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
         let mut unrolled: Vec<Vec<Point2>> = unrolled
             .into_iter()
             .map(|points| {
-                let shift = ((reference - points[0].y) / period).round() * period;
+                let shift = ((reference - extent(&points).1) / period).round() * period;
                 points
                     .into_iter()
                     .map(|q| Point2::new(q.x, q.y + shift))

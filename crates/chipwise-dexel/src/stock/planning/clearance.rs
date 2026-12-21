@@ -96,3 +96,75 @@ pub(super) fn cylinder_roundoff(grid: Grid, start: Point, end: Point, radius: f6
     // coordinates and the open interval test on each ray.
     scale * (64.0 * f64::EPSILON)
 }
+
+impl PlanningStock {
+    /// Upper bound on the distance a ray can travel before leaving a bar.
+    /// Only for outward queries. None leaves the full cell walk in force.
+    pub(super) fn bar_exit(&self, origin: Point, direction: Point) -> Option<f64> {
+        let sim = &self.stock;
+        let super::StockShape::Cylinder { start, end, radius } = sim.initial_shape? else {
+            return None;
+        };
+        let axis = (0..3).find(|&a| start[a] != end[a])?;
+        let (u, v) = axes(axis);
+        if start[u] != end[u] || start[v] != end[v] {
+            return None;
+        }
+        let grid = sim.grid;
+        let direction = chipwise_geom::array::normalize(direction)?;
+        let du = origin[u] - start[u];
+        let dv = origin[v] - start[v];
+        let margin = cylinder_roundoff(grid, start, end, radius);
+        // Limit coordinate cancellation to the rounding reserve. Leave
+        // remote queries and near-tangent cases to ordinary traversal.
+        if (0..3).any(|i| origin[i] < grid.min[i] || origin[i] > grid.max[i]) {
+            return None;
+        }
+        let slope = du * direction[u] + dv * direction[v] - margin;
+        if slope <= 0.0 {
+            return None;
+        }
+        let bound = *self
+            .radial_bound
+            .get_or_init(|| self.bar_radius(start, axis) + margin);
+        // At distance s >= 0 the squared radius grows by at least
+        // 2*s*slope. Ignore the nonnegative quadratic term. Only skip
+        // complete cells beyond this bound, preserving every midpoint.
+        let limit = (bound * bound - (du * du + dv * dv)) / (2. * slope);
+        limit.is_finite().then_some(limit)
+    }
+
+    fn bar_radius(&self, start: Point, axis: usize) -> f64 {
+        let sim = &self.stock;
+        let grid = sim.grid;
+        let (u, v) = axes(axis);
+        // One uncut vote is necessary. Measure its outer radius on the
+        // actual rays, including rounded cylinder intersections. Every
+        // interval is covered by its two endpoints (convex radial norm).
+        let mut max_sq = 0.0f64;
+        for (a, rays) in sim.rays.iter().enumerate() {
+            let (i, j) = axes(a);
+            for (id, ray) in rays.iter().enumerate() {
+                let Some(span) = ray.material else { continue };
+                let extent = |k: usize| {
+                    if k == a {
+                        (span.low - start[k])
+                            .abs()
+                            .max((span.high - start[k]).abs())
+                    } else {
+                        let index = if k == j {
+                            id / grid.dims[i]
+                        } else {
+                            id % grid.dims[i]
+                        };
+                        (grid.coordinate(k, index) - start[k]).abs()
+                    }
+                };
+                max_sq = max_sq.max(extent(u).powi(2) + extent(v).powi(2));
+            }
+        }
+        // The ray at the cell midpoint can vote throughout the cell.
+        // Reserve its entire transverse width on both radial axes.
+        max_sq.sqrt() + grid.pitch[u] + grid.pitch[v]
+    }
+}

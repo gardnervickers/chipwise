@@ -108,6 +108,28 @@ struct SharedIndex {
     serial: std::sync::Mutex<()>,
 }
 
+impl BvhCache {
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        let Some(data) = self.0.ready.get() else {
+            return 0;
+        };
+        data.primitives.capacity() * size_of::<Primitive>()
+            + data.nodes.capacity() * size_of::<Node>()
+            + data
+                .winding
+                .get()
+                .map_or(0, |v| v.capacity() * size_of::<winding::Expansion>())
+            + data
+                .leaf_bounds
+                .get()
+                .map_or(0, packet::LeafBounds::buffer_bytes)
+            + data
+                .oriented_boundary
+                .get()
+                .map_or(0, |v| v.capacity() * size_of::<([u32; 2], usize)>())
+    }
+}
+
 impl std::fmt::Debug for BvhCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("BvhCache")

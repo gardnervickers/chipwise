@@ -226,10 +226,11 @@ fn cylinders(analysis: &Value, mesh: &Value, axis: V3) -> BTreeMap<usize, Angula
         .filter(|f| f["family"] == "holes")
     {
         let record = &f["record"];
-        let entry = V3::deserialize(&record["axis"])
+        let mouth = crate::plan::opposed::facing_entry(record, axis);
+        let entry = V3::deserialize(&mouth["axis"])
             .ok()
             .is_some_and(|v| dot(v, axis) < -0.999999);
-        let steps = crate::plan::steps_of(record).unwrap_or_default();
+        let steps = crate::plan::steps_of(mouth).unwrap_or_default();
         for id in f["faces"]
             .as_array()
             .into_iter()
@@ -239,6 +240,7 @@ fn cylinders(analysis: &Value, mesh: &Value, axis: V3) -> BTreeMap<usize, Angula
             let id = id as usize;
             if let Some(s) = sectors.get(&id)
                 && (!entry
+                    || !crate::plan::opposed::owns_wall(record, axis, id as u64, 2. * s.radius)
                     || !steps
                         .iter()
                         .any(|(d, _)| (2. * s.radius - d).abs() <= 0.001))
@@ -341,6 +343,14 @@ mod tests {
             "record":{"axis":[-1.,0.,0.],"diameter":4.,"cbore":{"diameter":6.,"depth":6.}}}]);
         assert_eq!(cylinders(&seat, &mesh, axis).len(), 2);
         assert!(cylinders(&seat, &mesh, [-1., 0., 0.]).is_empty());
+        // The same split wall belongs to the reverse entry only, even
+        // with a seat of equal diameter on the primary side.
+        let mut opposed = seat.clone();
+        opposed["features"][0]["record"]["reverse_entry"] = json!({
+            "axis":[1.,0.,0.],"faces":[0,1],"outer_steps":[{"diameter":6.,"depth":6.}]
+        });
+        assert!(cylinders(&opposed, &mesh, axis).is_empty());
+        assert_eq!(cylinders(&opposed, &mesh, [-1., 0., 0.]).len(), 2);
         seat["features"][0]["record"]["cbore"] = json!({"diameter":8.,"depth":6.});
         assert!(cylinders(&seat, &mesh, axis).is_empty());
     }

@@ -803,67 +803,6 @@ fn outer_flats(job: &Job, part: &Part) -> Result<Vec<(u64, [f64; 3])>, String> {
         .collect())
 }
 
-/// A hole template's geometry in an index chart given by a setup
-/// document's rotation and origin, marked as authored in that chart: for
-/// drilling, the hole from its mouth down through any seat there, with its
-/// position, depth and diameter; for a counterbore, the seat itself.
-pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, String> {
-    let record = &template["hole"];
-    let read = |key: &str| {
-        serde_json::from_value::<[f64; 3]>(record[key].clone())
-            .map_err(|_| format!("hole {key} is missing"))
-    };
-    let location = read("location")?;
-    let rows: [[f64; 3]; 3] = serde_json::from_value(setup["rotation"].clone())
-        .map_err(|error| format!("index rotation: {error}"))?;
-    let origin: [f64; 3] = serde_json::from_value(setup["origin_model"].clone())
-        .map_err(|error| format!("index origin: {error}"))?;
-    let chart: [f64; 3] =
-        std::array::from_fn(|i| (0..3).map(|j| rows[i][j] * (location[j] - origin[j])).sum());
-    let number = |key: &str| {
-        record[key]
-            .as_f64()
-            .ok_or_else(|| format!("hole {key} is missing"))
-    };
-    let mouth = chart[2];
-    let seat = &record["cbore"];
-    if template["kind"] == crate::spec::targets::COUNTERBORE_KIND {
-        let size = |key: &str| {
-            seat[key]
-                .as_f64()
-                .ok_or_else(|| format!("hole counterbore {key} is missing"))
-        };
-        return Ok(json!({
-            "kind": crate::spec::targets::COUNTERBORE_KIND,
-            "diameter": size("diameter")?,
-            "top_z": mouth,
-            "floor_z": mouth - size("depth")?,
-            "centers": [[chart[0], chart[1]]],
-            "features": template["features"],
-            "target_key": template["target_key"],
-            "index_chart": true,
-        }));
-    }
-    // The drill enters at the mouth and runs on below any seat there.
-    let seat_depth = seat["depth"].as_f64().unwrap_or(0.0);
-    let mut geometry = json!({
-        "kind": crate::spec::targets::HOLES,
-        "diameter": number("diameter")?,
-        "top_z": mouth,
-        "bore_top_z": mouth - seat_depth,
-        "bottom_z": mouth - seat_depth - number("depth")?,
-        "bottom": record["bottom"],
-        "centers": [[chart[0], chart[1]]],
-        "features": template["features"],
-        "target_key": template["target_key"],
-        "index_chart": true,
-    });
-    if record["bottom"] == "through" {
-        geometry["exit_clear_mm"] = Value::Null;
-    }
-    Ok(geometry)
-}
-
 #[cfg(test)]
 mod three_axis_tests {
     use crate::{

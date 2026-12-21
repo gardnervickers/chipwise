@@ -164,6 +164,11 @@ impl WrappedPocket {
             ));
         }
         self.require_full_width_cut(ctx)?;
+        if self.region.components().iter().any(|c| !c.holes.is_empty()) {
+            return Err(invalid(
+                "The full-width cut between rounded ends crosses a protected or unresolved inner trim. Select the cylindrical floor alone with a smaller tool.",
+            ));
+        }
         // Fit the complete centreline against the two side walls on the
         // floor. The same scaled footprint that trims ordinary rows defines
         // the part that can descend below the flat ends.
@@ -424,6 +429,20 @@ mod tests {
                     .contains("Ø8.000 mm flat end mill")
             );
         }
+        // A small exclusion near the pad would escape a check of only the
+        // shorter, deeper rows. The full-width pass still crosses it.
+        let island = Region2::circle(ends.centres[0].lerp(ends.centres[1], 0.02), 0.2).unwrap();
+        pocket.region = pocket
+            .region
+            .boolean(&island, BooleanOp::Difference, OffsetOptions::default())
+            .unwrap()
+            .region;
+        assert!(
+            run(&pocket, 8.)
+                .unwrap_err()
+                .to_string()
+                .contains("inner trim")
+        );
         for p in &mut loops[0] {
             p.x += 1.;
         }

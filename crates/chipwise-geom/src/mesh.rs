@@ -261,6 +261,25 @@ impl TryFrom<MeshData> for TriMesh {
 }
 
 impl TriMesh {
+    /// Current vector capacity in bytes, including any published spatial
+    /// index. Counts shared buffers in full. Excludes map nodes, allocator
+    /// overhead and temporary work. Never builds an index or waits for one.
+    pub fn buffer_bytes(&self) -> usize {
+        self.vertices.capacity() * size_of::<Point3>()
+            + self.triangles.capacity() * size_of::<[u32; 3]>()
+            + self.face_of.capacity() * size_of::<FaceId>()
+            + self.faces.capacity() * size_of::<FaceInfo>()
+            + self.geometry.capacity() * size_of::<TriangleGeometry>()
+            + self
+                .face_ranges
+                .values()
+                .map(|v| v.capacity() * size_of::<Range<u32>>())
+                .sum::<usize>()
+            + self.vertex_use_offsets.capacity() * size_of::<usize>()
+            + self.vertex_uses.capacity() * size_of::<u32>()
+            + self.bvh_cache.buffer_bytes()
+    }
+
     /// Builds a mesh, validating index ranges, face references and geometry.
     ///
     /// Faces may have no triangles. Triangle indices retain their original
