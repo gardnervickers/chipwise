@@ -12,6 +12,8 @@ mod join;
 // Spacing of the initial station mesh. A radius subtends about 2.4°
 // per step. Straight, engaged spans are extended during the march.
 const STATIONS_PER_RADIUS: f64 = 24.;
+// Leave room for the chord clearance check when advancing onto a wall.
+const WALL_STOP: f64 = WALL_MARGIN + 0.0015;
 
 struct FrontChoice {
     guide: Guide,
@@ -153,17 +155,33 @@ impl Planner {
         if room >= 1. {
             return true;
         }
-        if room < -0.5 {
+        // A straight wall can fall between legal nodes. Allow one grid
+        // diagonal to reach a node inside the wall margin and the offset
+        // from the block centre to a fine cell centre (at most 3/8 of a
+        // diagonal). This is a search band, not a certificate of reach.
+        if room < -2. || !self.material.block_any(i, j, COARSE) {
             return false;
         }
+        // Probe back towards the domain along the distance gradient.
+        // The gradient only proposes a centre. Require enough room there
+        // to cover the fine cell's inscribed disc rather than grazing it.
+        let gradient = unit([
+            f64::from(reach.at((i + 1).min(self.cw - 1), j) - reach.at(i.saturating_sub(1), j)),
+            f64::from(reach.at(i, (j + 1).min(self.ch - 1)) - reach.at(i, j.saturating_sub(1))),
+        ]);
         let first = [i * COARSE, j * COARSE];
         for y in first[1]..first[1] + COARSE {
             for x in first[0]..first[0] + COARSE {
-                if self.material.block_any(x, y, 1)
-                    && reach.sample([
-                        (x as f64 + 0.5) / COARSE as f64,
-                        (y as f64 + 0.5) / COARSE as f64,
-                    ]) <= (self.r - self.c) / self.cg
+                if !self.material.block_any(x, y, 1) {
+                    continue;
+                }
+                let point = [
+                    (x as f64 + 0.5) / COARSE as f64,
+                    (y as f64 + 0.5) / COARSE as f64,
+                ];
+                let centre = offset(point, gradient, -(self.r - self.c * 0.5) / self.cg);
+                if reach.sample(point) <= (self.r - self.c) / self.cg
+                    || self.domain.clearance(centre) * self.cg >= WALL_STOP
                 {
                     return true;
                 }

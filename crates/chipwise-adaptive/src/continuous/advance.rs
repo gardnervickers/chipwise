@@ -58,7 +58,7 @@ impl Planner {
             let (mut lo, mut hi) = (0., upper);
             for _ in 0..18 {
                 let mid = (lo + hi) / 2.;
-                if self.domain.clearance(self.coarse(at(mid))) * self.cg >= WALL_MARGIN + 0.0015 {
+                if self.domain.clearance(self.coarse(at(mid))) * self.cg >= WALL_STOP {
                     lo = mid
                 } else {
                     hi = mid

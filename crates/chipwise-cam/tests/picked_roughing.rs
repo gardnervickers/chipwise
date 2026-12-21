@@ -1412,11 +1412,7 @@ fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
     assert!(!reason.contains("picked roughing floor"), "{reason}");
 }
 
-/// A cutter as wide as the neck cannot clear the entire gap beside
-/// the boss under one-sided engagement. The marker must point into
-/// the remaining material, clear of the protected boss.
-#[test]
-fn roughing_locates_engagement_limited_stock_beside_a_boss() {
+fn rough_boss_pocket(engagement: Option<f64>) -> Planned {
     let coupon = Coupon::open(DEEP_BOSS_POCKET);
     let floor = coupon.part.analysis["faces"]
         .as_array()
@@ -1431,21 +1427,125 @@ fn roughing_locates_engagement_limited_stock_beside_a_boss() {
         .expect("the pocket floor")["id"]
         .as_u64()
         .unwrap();
-    let planned = coupon.plan(vec![picked(
-        "top",
-        json!({ "faces": [floor] }),
-        Some("em8"),
-    )]);
+    let mut op = picked("top", json!({ "faces": [floor] }), Some("em8"));
+    if let Some(percent) = engagement {
+        op.overrides
+            .insert("max_engagement_pct".into(), json!(percent));
+    }
+    let planned = coupon.plan(vec![op]);
     let result = outcome(&planned, PICKED);
     assert_eq!(result["status"], "planned", "{result}");
-    let warning = &result["stockLeft"];
+    assert_eq!(tool_diameter(&planned, PICKED), 8.);
+    assert_eq!(allowance(&planned, PICKED, "radial_allowance_mm"), 0.3);
+    assert_eq!(allowance(&planned, PICKED, "bottom_allowance_mm"), 0.2);
+    planned
+}
+
+/// Signed distance from a point to the Ø8 flat end mill's swept footprint
+/// at that height. Include entries, links and all deeper passes.
+fn boss_sweep_clearance(planned: &Planned, [x, y, z]: [f64; 3]) -> f64 {
+    let point = chipwise_geom::Point2::new(x, y);
+    let mut nearest = f64::INFINITY;
+    for path in planned
+        .programs
+        .iter()
+        .flat_map(|p| &p.toolpaths)
+        .filter(|p| p.op.0 == PICKED)
+    {
+        for span in &path.spans {
+            let Span::ConstantAxis { moves, .. } = span else {
+                assert!(matches!(span, Span::Event(_)));
+                continue;
+            };
+            for motion in moves {
+                let points = motion.curve.flatten(0.001);
+                assert!(points.len() >= 2);
+                for chord in points.windows(2) {
+                    let (mut a, mut b) = (chord[0], chord[1]);
+                    if a.z > b.z {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    if a.z > z {
+                        continue;
+                    }
+                    if b.z > z {
+                        b = a.lerp(b, (z - a.z) / (b.z - a.z));
+                    }
+                    let line = chipwise_geom::Seg2::Line {
+                        from: a.truncate(),
+                        to: b.truncate(),
+                    };
+                    nearest = nearest.min(line.closest_point(point).distance(point));
+                }
+            }
+        }
+    }
+    assert!(nearest.is_finite());
+    nearest - 4.
+}
+
+fn largest_boss_gap(planned: &Planned) -> &chipwise_cam::engine::AdaptiveGap {
+    let gap = planned
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == PICKED)
+        .unwrap()
+        .adaptive_gaps()
+        .iter()
+        .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
+        .expect("remaining stock beside the boss");
+    assert_eq!(
+        gap.reason,
+        chipwise_cam::engine::AdaptiveGapReason::EngagementLimitedSlot
+    );
+    gap
+}
+
+/// The default 15% cap now clears the old warning site. Smaller
+/// remnants still exist beside the boss.
+#[test]
+fn roughing_cuts_the_old_boss_marker_and_leaves_subthreshold_stock() {
+    let planned = rough_boss_pocket(None);
+    assert_eq!(allowance(&planned, PICKED, "max_engagement_pct"), 15.);
+    // Just above the Z2 floor plus 0.2 mm leave. The previous warning
+    // was at X0 Y7.69. Probe the opposite neck at the same depth too.
+    for y in [7.69, -7.69] {
+        let clearance = boss_sweep_clearance(&planned, [0., y, DEEP_FLOOR + 0.201]);
+        assert!(
+            clearance < -0.001,
+            "uncut neck at Y{y}, clearance {clearance}"
+        );
+    }
+    // The warning threshold applies to each connected region.
+    let area = largest_boss_gap(&planned).area_mm2;
+    assert!(area > 0. && area < 16., "{area} mm²");
+    assert!(outcome(&planned, PICKED)["stockLeft"].is_null());
+}
+
+/// A tighter engagement cap leaves a significant reachable region.
+/// The marker must land on material that the planned cutter never touched.
+#[test]
+fn roughing_locates_engagement_limited_stock_beside_a_boss() {
+    let planned = rough_boss_pocket(Some(10.));
+    assert_eq!(allowance(&planned, PICKED, "max_engagement_pct"), 10.);
+    let warning = &outcome(&planned, PICKED)["stockLeft"];
     let text = warning["text"].as_str().unwrap_or_default();
     assert_eq!(
         text, "Stock left: no further cut found within the radial engagement setting",
         "{warning}"
     );
-    let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());
+    let [x, y, z] = [0, 1, 2].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());
     assert!(x.abs() < 4. && (4. ..12.).contains(&y.abs()), "{warning}");
+    let gap = largest_boss_gap(&planned);
+    assert!(gap.area_mm2 >= 16., "{warning}");
+    // The stock top is 1 mm above the 12 mm plate.
+    assert!((z - (13. + gap.level_depth_mm)).abs() < 1e-6, "{warning}");
+    assert!((DEEP_FLOOR..12.).contains(&z), "{warning}");
+    // A centre at (±3.5, ±7.6) clears both the R4 boss and Y±12 wall
+    // with the 0.3 mm allowance. Its cutter disc reaches the marker.
+    assert!((x.abs() - 3.5).hypot(y.abs() - 7.6) < 4., "{warning}");
+    let clearance = boss_sweep_clearance(&planned, [x, y, z + 0.001]);
+    assert!(clearance > 0.001, "{warning} has clearance {clearance}");
 }
 
 /// A keep-out under the part is kept off only by the levels that come

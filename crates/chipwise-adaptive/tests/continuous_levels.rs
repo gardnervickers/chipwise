@@ -469,3 +469,82 @@ fn narrow_open_strip_respects_the_directed_width_without_a_ramp() {
     assert!(closed.motions.is_empty());
     assert_eq!(closed.left_area, closed.target_area);
 }
+
+#[test]
+fn a_tapering_strip_stays_visible_up_to_the_straight_wall() {
+    // Two strokes almost clear a wedge. The last stroke must follow the
+    // reachable stock as it thins, even between rows of legal coarse nodes.
+    for (r, angle, cells) in [
+        (3., 0.0_f64, 128.),
+        (2., 0.37, 128.),
+        (2., std::f64::consts::FRAC_PI_2, 128.),
+        (3., 0., 96.),
+    ] {
+        let (s, c) = angle.sin_cos();
+        let rotate = |[x, y]: P| [x * c - y * s, x * s + y * c];
+        let h = 6. * r;
+        let pitch = r / cells;
+        for phase in [0., 1., 2., 3.] {
+            let depth = 0.8 * r;
+            // A positive requested leave shifts the protected wall across the stock grid.
+            let leave = phase * pitch;
+            let mut input = section(
+                vec![
+                    rect(r + leave, -h - 3. * r, 8. * r, h + 3. * r)
+                        .into_iter()
+                        .map(rotate)
+                        .collect(),
+                ],
+                vec![
+                    [
+                        [0., -h],
+                        [depth - 0.05 * r, -h],
+                        [depth + 0.05 * r, h],
+                        [0., h],
+                    ]
+                    .map(rotate)
+                    .to_vec(),
+                ],
+            );
+            input.radius = r;
+            input.width_of_cut = 0.4 * r;
+            input.cell = Some(pitch);
+            let out = plan(&input);
+            assert!(out.load.iter().all(|&load| load <= 1.));
+            // Require overlapping cutter discs on the whole line at one
+            // cell beyond the wall margin. No credit between samples.
+            let limit = 0.0115 + pitch;
+            let mut intervals = Vec::new();
+            for cut in out.motions.iter().filter(|m| m.kind == Kind::Cut) {
+                for &[x, y] in &cut.points {
+                    assert!(x * c + y * s >= r + leave + 0.01 - 1e-9);
+                }
+                for ab in cut.points.windows(2) {
+                    let [x, y] = ab[0];
+                    let dx = ab[1][0] - x;
+                    let dy = ab[1][1] - y;
+                    let n = (dx.hypot(dy) / pitch).ceil() as usize;
+                    for k in 0..=n {
+                        let t = k as f64 / n as f64;
+                        let (x, y) = (x + t * dx, y + t * dy);
+                        let u = x * c + y * s - leave - limit;
+                        if u <= r {
+                            let half = (r * r - u * u).sqrt();
+                            let v = y * c - x * s;
+                            intervals.push((v - half, v + half));
+                        }
+                    }
+                }
+            }
+            intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut y = -h + r;
+            for (start, end) in intervals {
+                if start > y {
+                    break;
+                }
+                y = y.max(end);
+            }
+            assert!(y >= h - r, "gap at {y}, R{r}, angle {angle}, phase {phase}");
+        }
+    }
+}
