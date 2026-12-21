@@ -316,6 +316,114 @@ pub(super) fn changed_rays(
 mod tests {
     use super::*;
 
+    #[test]
+    fn transverse_row_exhaustion_keeps_the_direct_cut() {
+        // 2000 radial rows per pass. These level passes just graze the
+        // blank's side and spend the real cache budget on X alone.
+        let shape = StockShape::Box {
+            min: [0., -0.5, 0.],
+            max: [24., 1999.5, 17.],
+        };
+        let settings = Settings {
+            spacing: Some(1.),
+            ..Settings::default()
+        };
+        let cylinder = |r, top| {
+            vec![ProfileSlab {
+                z: [0., top],
+                radius: SlabRadius::Linear { low: r, high: r },
+                component: Component::Cutter,
+            }]
+        };
+        let slabs = BTreeMap::from([
+            (1, cylinder(1., 17.)),
+            (2, cylinder(2f64.next_down(), 8.)),
+            (3, cylinder(10., 17.)),
+        ]);
+        let movement = |from, to, tool, i: usize| {
+            let pose = |tip| Pose {
+                tip,
+                axis: [0., 0., 1.],
+            };
+            PoseMove {
+                from: pose(from),
+                to: pose(to),
+                tool: Some(tool),
+                rapid: false,
+                op: Some(i),
+                line: i + 1,
+                t0: i as f64,
+                t1: (i + 1) as f64,
+            }
+        };
+        let initial = sweep(
+            &[movement([0.; 3], [0.; 3], 2, 0)],
+            shape,
+            &slabs,
+            settings,
+            None,
+        )
+        .unwrap()
+        .stock;
+        let passes = MAX_CACHED_ROWS / 2000;
+        let mut moves: Vec<_> = (0..passes)
+            .map(|i| {
+                movement(
+                    [-1., -1. - i as f64 / 2000., 0.],
+                    [-1., 2001., 0.],
+                    1,
+                    i + 1,
+                )
+            })
+            .collect();
+        // At y=0 this cut starts at 2, one ulp inside the live ray.
+        // On recentering, its lower limit and the root both become -8.
+        let tip = [10., 6., 0.];
+        moves.push(movement(tip, tip, 3, passes + 1));
+        let run = |base: &PlanningStock, moves: &[PoseMove]| {
+            sweep_prepared_with_cutting_inset(moves, shape, &slabs, settings, base, None)
+                .unwrap()
+                .stock
+        };
+        // One fewer graze lets the commit adopt every cached row.
+        let below = run(&initial, &moves[..passes - 1]);
+        let short = run(&below, &moves[passes..]);
+        let mut fewer = moves.clone();
+        fewer.remove(passes - 1);
+        let accepted = sweep_prepared_from(
+            &fewer, shape, &slabs, settings, &initial, None, None, &short,
+        )
+        .unwrap();
+        assert_eq!(accepted.adopted, passes);
+
+        let full = run(&below, &moves[passes - 1..passes]);
+        let split = run(&full, &moves[passes..]);
+        let fresh = run(&initial, &moves);
+        let committed = sweep_prepared_from(
+            &moves, shape, &slabs, settings, &initial, None, None, &split,
+        )
+        .unwrap();
+        let edge = |stock: &PlanningStock| stock.stock.rays[0][0].material.unwrap().low;
+        // Below z=8 the unsplit solve restores the exact lower limit.
+        // Both remove the same interval after snapping, but only the
+        // direct solve refreshes the envelope. Reusing it on a higher ray
+        // with different limits would shift that ray's first cut by one ulp.
+        assert_eq!(edge(&split), 2f64.next_down());
+        assert_eq!(edge(&fresh), 18.);
+        assert_eq!(
+            split.stock.rays[0][0].intervals,
+            fresh.stock.rays[0][0].intervals
+        );
+        assert_eq!(committed.adopted, 0);
+        let high = &committed.stock.stock.rays[0][8 * 2000];
+        let removed = high.intervals.filtered(|s| s != UNCUT).next().unwrap();
+        assert_eq!(removed.range.low, 2.);
+        assert_eq!(removed.source as usize, passes + 1);
+        for (a, b) in committed.stock.stock.rays.iter().zip(&fresh.stock.rays) {
+            assert!(a.iter().eq(b.iter()));
+        }
+    }
+
     /// A continuation takes an audited stock's rays only when that stock is
     /// its predecessor cut by exactly its sweeps, or its first moves'
     /// sweeps, in order; it sweeps the rest on them. It then equals the

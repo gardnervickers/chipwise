@@ -266,6 +266,16 @@ impl Sweep {
         Some(axis)
     }
 
+    /// Caller has a planar cylinder transverse to the ray. At a strictly
+    /// positive height within the slab, the axial component subtracts to
+    /// +0 in ProfileTerm, and the signs of the zero products on the two
+    /// other components are fixed. The only remaining height test in
+    /// Polynomial::on_ray is against this same slab (hs = hf = 0).
+    pub(crate) fn inside_transverse_band(&self, point: Point, spindle: usize) -> bool {
+        let height = (point[spindle] - self.start[spindle]) * self.axis[spindle];
+        height > 0.0 && height >= self.slab.low && height <= self.slab.high
+    }
+
     /// Bound a translated cylinder by the box swept by its axis, rounded
     /// by the radius. A spherical band can use its centre alone.
     /// This excludes empty corners of the AABB before point intersections.

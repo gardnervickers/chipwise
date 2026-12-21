@@ -1825,7 +1825,7 @@ fn sweep_tiles(
     };
     let mut active_tiles = BTreeMap::new();
     let footprints = footprints(grid, sweeps);
-    let (rows_to_prepare, _) = cached_rows(axis, &footprints);
+    let (rows_to_prepare, spent) = cached_rows(axis, &footprints);
     let coordinates = [u, v].map(|axis| {
         (0..grid.dims[axis])
             .map(|index| grid.coordinate(axis, index))
@@ -2014,6 +2014,11 @@ fn sweep_tiles(
         let count = if single { 0 } else { width * (b1 - b0) };
         let mut changed = Vec::with_capacity(count);
         changed.resize_with(count, || None::<RaySweep>);
+        // Once the row budget runs out we must keep solving against live
+        // limits. Clipping a precomputed section can round differently.
+        // Remember just the last direct solve per transverse position in
+        // this tile. Its source fixes the sweep, including its orientation.
+        let mut direct = spent.then_some([None; TILE]);
         let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         let mut tile_intervals = 0;
         let mut start = 0;
@@ -2117,6 +2122,22 @@ fn sweep_tiles(
                                     )
                                 });
                                 None
+                            } else if let Some(slots) = &mut direct
+                                && let Some(spindle) = spindle
+                                && spindle != axis
+                                && swept.inside_transverse_band(point, spindle)
+                            {
+                                let slot = &mut slots[if spindle == u { b - b0 } else { a - a0 }];
+                                let key = (source, limits.low.to_bits(), limits.high.to_bits());
+                                if let Some((prior, hit)) = *slot
+                                    && prior == key
+                                {
+                                    hit
+                                } else {
+                                    let hit = intersection.at(point, limits);
+                                    *slot = Some((key, hit));
+                                    hit
+                                }
                             } else {
                                 intersection.at(point, limits)
                             }
