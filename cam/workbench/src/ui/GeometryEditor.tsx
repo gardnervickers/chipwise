@@ -34,6 +34,7 @@ export interface GeometryEditorProps {
   // The additional coplanar faces available as a single pick.
   coplanar?: FaceId[],
   seats?: SeatCompletion, ends?: WrappedEnds,
+  boundary?: {error?:string, pending?:boolean} | null,
   saving?: boolean, picking?: boolean, onResume?: () => void,
   chainRoles?: readonly string[],
   chainTitle?: string,
@@ -47,7 +48,7 @@ export interface GeometryEditorProps {
 }
 
 type DraftActionsProps = Pick<GeometryEditorProps,
-  'targets' | 'items' | 'caps' | 'editor' | 'seats' | 'saving' | 'onEditor' | 'onTargets' | 'onHover'> & {onAlign?: () => void, staleAlignment?: boolean};
+  'targets' | 'items' | 'caps' | 'editor' | 'seats' | 'boundary' | 'saving' | 'onEditor' | 'onTargets' | 'onHover'> & {onAlign?: () => void, staleAlignment?: boolean};
 
 // The action row is outside the scrolling Geometry panel. Keep the draft's
 // target edit here, including the explicit choice between partial and full seats.
@@ -83,7 +84,7 @@ export function GeometryDraftActions(p: DraftActionsProps) {
         <button type="button" class="btn" onClick={() => apply()}>Use {partial.partial} only</button>
         <button type="button" class="btn" onClick={() => apply(true)}
           onPointerEnter={showFull} onPointerLeave={hideFull} onFocus={showFull} onBlur={hideFull}>Use full 360°</button>
-      </> : <button type="button" class="btn primary" disabled={!ready(draft, caps)} onClick={() => apply()}>{commitLabel(draft, targets)}</button>}
+      </> : <button type="button" class="btn primary" disabled={!ready(draft, caps) || Boolean(p.boundary?.pending || p.boundary?.error)} onClick={() => apply()}>{commitLabel(draft, targets)}</button>}
     </div>
   </fieldset>;
 }
@@ -109,7 +110,8 @@ export function GeometryEditor(p: GeometryEditorProps) {
   const edit = (row: Row) => { p.onHover(null); setDraft(startDraft(items, row.kind, row.index, known)); };
   const editing = (row: Row) => draft?.index === row.index && (draft.kind === row.kind || draft.fromFaceContours && row.kind === 'faceContours');
   const chains = !items.faceContours && caps.chains.length > 0;
-  const openSaved = rows.some((r) => r.kind === 'chain' && !r.chain!.closed);
+  const openSaved = rows.find((r) => r.kind === 'chain' && !r.chain!.closed);
+  const openDraft = draft?.chain && !draft.chain.closed;
   const copy = Boolean(items.link && items.chains.length);
   const fromFeature = items.origin === 'own' && hasChainSource(targets);
   const reset = Boolean(items.link) || !items.faceContours && !p.chainRoles && items.chains.length > 1;
@@ -127,7 +129,9 @@ export function GeometryEditor(p: GeometryEditorProps) {
         : <SavedRow key={`${row.kind}${row.index}`} row={row} joined={joined} caps={caps} busy={busy}
           role={itemRole(p, row.kind, row.index)}
           face={row.kind === 'faces' && row.faces && !row.missing ? p.faceDetail?.(row.faces) : undefined}
-          onHover={p.onHover} onEdit={() => edit(row)} onReverse={() => { const e = reverseRow(targets, items, row.index, caps.contourSide ? flipChainSide : undefined); if (e) p.onTargets(e); }}
+          onHover={p.onHover} onEdit={() => edit(row)} onReverse={() => {
+            if (caps.closures.length) { p.onHover(null); setDraft(reverseDraft(startDraft(items, 'chain', row.index, known))); return; }
+            const e = reverseRow(targets, items, row.index, caps.contourSide ? flipChainSide : undefined); if (e) p.onTargets(e); }}
           onRemove={(p.chainRoles || items.link) && row.kind === 'chain' ? undefined : () => { p.onHover(null); p.onTargets(removeRow(targets, items, row)); }} />)}
     </ul>}
     {!draft && <AddCoplanar {...p} />}
@@ -149,13 +153,20 @@ export function GeometryEditor(p: GeometryEditorProps) {
       {fromFeature && chains && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(featureChains(targets))}>Use feature geometry</button>}
       {reset && <button type="button" class="btn small quiet" disabled={busy} onClick={() => p.onTargets({targets:null})}>Clear selection</button>}
     </div>}
-    {openSaved && caps.closures.length > 0 && <div class="fld">
+    {(openDraft || !draft && openSaved) && caps.closures.length > 0 && <div class="fld">
       <label for={`${head}-ends`}>Open ends</label>
-      <select id={`${head}-ends`} class="input" value={targets?.openClosure ?? caps.closures[0]} disabled={busy}
-        onChange={(e) => { const next = withClosure(targets, caps, (e.currentTarget as HTMLSelectElement).value); if (next) save(next); }}>
+      <select id={`${head}-ends`} class="input" value={draft?.openClosure ?? targets?.openClosure ?? caps.closures[0]} disabled={saving}
+        onChange={(e) => {
+          const next = withClosure(targets, caps, (e.currentTarget as HTMLSelectElement).value);
+          if (next) setDraft({...(draft ?? startDraft(items, 'chain', openSaved!.index, known)), openClosure:next.openClosure, message:undefined});
+        }}>
         {caps.closures.map((key) => <option key={key} value={key}>{CLOSURES[key] ?? key}</option>)}
       </select>
     </div>}
+    {p.boundary && <p class={cx('geo-boundary', p.boundary.error && 'refused')} role="status">
+      {p.boundary.error || (p.boundary.pending ? 'Resolving boundary…' :
+        'Teal shows the return and selected area before tool offsets.')}
+    </p>}
   </section>;
 }
 
@@ -347,7 +358,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
               onCommit={(text) => set(offsetDraft(draft, text), 'An offset is a length in mm.')} /></div>}
         </div>}
         {directed(caps, chain) && <button type="button" class="btn small" onClick={() => set(reverseDraft(draft))}>
-          {caps.contourSide ? 'Reverse chain' : 'Reverse'}
+          {caps.contourSide ? 'Reverse chain' : caps.closures.length && (draft.openClosure ?? p.targets?.openClosure) !== 'join' ? 'Reverse stock side' : 'Reverse'}
         </button>}
         {caps.contourSide && caps.placement && chain.side !== 'on' &&
           <button type="button" class="btn small" onClick={() => set(flipDraftSide(draft))}>

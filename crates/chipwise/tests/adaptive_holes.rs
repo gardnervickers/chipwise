@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
 
 /// A 6 mm flat roughs to 0.3 mm on the walls and 0.2 mm on the floors,
-/// down to 5: levels at 9.1 and 5.2, neither on a hole floor, so only the
+/// down to 5. After the deck, neither base level lands on a hole floor, so the
 /// hole floors' own levels at 8.2 and 6.2 cut them to their allowance.
 fn job(settings: &[(&str, Value)]) -> Job {
     let setup = Setup {
@@ -231,8 +231,9 @@ fn reserve_stock_under_a_curved_shoulder_until_the_hole_operations() {
         times.map(|t| stock.contains(point, t))
     };
     // The high side follows the same stock as the neighbouring land.
-    // A proved step needs no extra pass across the boss.
-    assert_eq!(retained([0., 0., 16.5]), [true, false, false]);
+    // Roughing clears the cap above the boss. Only spotting opens its rim.
+    assert_eq!(retained([0., 0., 16.5]), [false, false, false]);
+    assert_eq!(retained([0., 0., 16.1]), [true, false, false]);
     assert_eq!(retained([0., 0., 16.]), [true, false, false]);
     assert_eq!(retained([0., 0., 15.]), [true, false, false]);
     assert_eq!(retained([0.5, 0., 10.]), [true, true, false]);
@@ -265,30 +266,30 @@ fn a_sloping_entry_protects_the_uphill_half_of_the_drill() {
 }
 
 /// A Ø14 countersink starts at Z12, above the Ø9 pilot at Z9.5.
-/// The first roughing level at Z10.8 can enter the cone without ever
-/// reaching the pilot. Both the centre and seat belong to spotting.
+/// Both the centre and seat belong to spotting when reserved. The stock
+/// above the rim belongs to the same roughing pass as the deck either way.
 #[test]
 fn reserve_the_countersink_above_its_pilot() {
     let part = include_bytes!("../../../cam/fixtures/coupons/countersink-hole.step");
     let engine = Engine::new(EngineOptions::default());
-    // The seat is surrounded by the deck. Its reservation must not
-    // introduce a facing pass across the plate.
     let points = [
         [0., 0., 11.5],
         [4.75, 0., 11.5],
         [0., 0., 7.],
         [10., 0., 13.],
+        [0., 0., 13.],
+        [10., 0., 12.1],
     ];
-    for reserve in [true, false] {
+    for (reserve, fine) in [(true, 7.), (false, 7.), (false, 2.01), (false, 1.99)] {
         let mut job = job(&[
             ("stepdown_mm", json!(7.)),
-            ("fine_stepdown_mm", json!(7.)),
+            ("fine_stepdown_mm", json!(fine)),
             ("floor_z_mm", json!(4.)),
             ("reserve_holes", json!(reserve)),
         ]);
         job.stock = Stock::grown([2., 2., 6.], [2., 2., 5.4]);
         let (_, cut) = rough_part(&engine, part, job, &points);
-        assert_eq!(cut, [!reserve, !reserve, !reserve, false]);
+        assert_eq!(cut, [!reserve, !reserve, !reserve, true, true, false]);
     }
 }
 
@@ -305,15 +306,22 @@ fn only_a_plug_standing_above_a_lower_lip_needs_an_extra_pass() {
     ]);
     rough.stock = Stock::grown([2., 2., 6.], [2., 2., 1.]);
     let edge = include_bytes!("../../../cam/fixtures/coupons/edge-hole.step");
-    // The Z12 deck ends at X2. Leave both the deck and the Ø9 plug
-    // at the same stock height, including the strip outside that edge.
+    // The Z12 deck ends at X2. Clear the cap down to the same allowance
+    // over both the deck and the Ø9 plug, keeping the strip outside the edge.
     let (_, cut) = rough_part(
         &engine,
         edge,
         rough.clone(),
-        &[[0., 0., 12.5], [0., 7., 12.5], [3., 0., 10.], [3., 7., 10.]],
+        &[
+            [0., 0., 12.5],
+            [0., 7., 12.5],
+            [0., 0., 12.1],
+            [0., 7., 12.1],
+            [3., 0., 10.],
+            [3., 7., 10.],
+        ],
     );
-    assert_eq!(cut, [false, false, false, true]);
+    assert_eq!(cut, [true, true, false, false, false, true]);
 
     rough.stock = Stock::grown([2., 2., 6.], [2., 2., 6.]);
     let roof = include_bytes!("../../../cam/fixtures/coupons/roof-hole.step");

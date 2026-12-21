@@ -9,7 +9,7 @@ import { scopeOf, scopeTargets, selectedScope, selectionReset } from '../../cont
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS, type Ladder } from '../../contracts/ladder.js';
 import { closingChoices, fitWallRun, floorEdges, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, proposeFloor, ready, redoPick, replacesGeometry, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
+import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, proposeFloor, ready, redoPick, replacesGeometry, reverseDraft, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
@@ -51,6 +51,59 @@ export function reconcileGeometryEditors() {
     if (S.geoHover?.op === id) S.geoHover = null;
     if (S.geometryTab === id) S.geoAim = null;
   }
+}
+
+// Read the same replacement that Apply submits, including borrowed chains.
+// A snapshot can replace the job while a pick survives. A result is visible
+// only to its own draft, source geometry, job and published revision.
+type Position = [number, number, number];
+interface Boundary {
+  pending?: boolean, error?: string,
+  components?: {outer:Position[], holes:Position[][]}[],
+  returns?: {chainIndex:number, points:Position[], end:number}[],
+}
+const boundaries = new WeakMap<Draft, {key:string, result:Boundary}>();
+
+export function boundaryRequest(op: any) {
+  const {draft} = geometryEditor(op);
+  const job = S.job;
+  if (!job || !draft?.chain || draft.chain.closed || !geometryCaps(op).closures.length) return null;
+  const edit = applyDraft(targetsOf(op), geometryItems(op), draft);
+  const key = JSON.stringify([job.jobId, job.rev, job.planning, geometryContext(op), edit]);
+  return {draft, key, edit, job, id:op.id};
+}
+
+export function boundaryOf(op: any): Boundary | null {
+  const request = boundaryRequest(op);
+  if (!request) return null;
+  const {draft, key, edit} = request;
+  if ('error' in edit) return {error:edit.error};
+  const entry = boundaries.get(draft);
+  return entry?.key === key ? entry.result : {pending:true};
+}
+
+export function observeBoundary(request: ReturnType<typeof boundaryRequest>) {
+  if (!request || request.job.planning || 'error' in request.edit) return;
+  const {draft, key, job, id} = request;
+  const {targets} = request.edit;
+  const abort = new AbortController();
+  const publish = (result:Boundary) => {
+    const current = S.doc?.ops.get(id);
+    if (abort.signal.aborted || !current || draft !== geometryEditor(current).draft || boundaryRequest(current)?.key !== key) return;
+    boundaries.set(draft, {key, result});
+    showPicks();
+    update();
+  };
+  const timer = setTimeout(() => {
+    void api.boundaryPreview(job.jobId, id, targets, job.rev, abort.signal).then((reply) => {
+      if (reply.rev === job.rev && reply.components?.length) publish({components:reply.components, returns:reply.returns});
+      else publish({error:'Boundary unavailable. Check the current geometry.'});
+    }, (e) => {
+      const tie = e.details?.closestTie;
+      publish({error:Number.isInteger(tie) ? `Chain ${tie + 1} · ${e.message}` : e.message});
+    });
+  }, 80);
+  return () => { clearTimeout(timer); abort.abort(); boundaries.delete(draft); };
 }
 
 export function geometryDraftOperations() {
@@ -805,7 +858,10 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
   const draft = scene.draft;
   const assignment = !draft && !S.cutLive && !S.live && !S.orientPick && !S.valuePick && !activeChain(op)
     ? surfaceAssignmentDraft(op) : null;
-  const draftChain = draft?.chain ? named(draft.chain) : null;
+  const boundary = boundaryOf(op);
+  const draftChain = draft?.chain ? boundary
+    ? chainPreview(edges, draft.chain, false, false)
+    : named(draft.chain) : null;
   // A row pointed at in the list is shown alone, hidden or not, a chain
   // with its start, end and direction.
   const row = hover && !hover.closing ? hover : null;
@@ -830,6 +886,8 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
       : group ? asModel(group.selector.faces, model) : savedFaces(op),
     hover:!recipe && aim && !aim.no ? asModel(aim.faces ?? [], model) : [],
     draft:recipe ? [] : asModel(assignment?.faces ?? (wallFloor && !row ? [wallFloor] : draft?.faces) ?? [], model),
+    boundary:boundary?.components,
+    returns:boundary?.returns?.map(r => r.points.slice(r.end)),
     savedLines:row ? rowLines : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
     labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
     draftLines:recipe && !pointed ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
@@ -847,7 +905,8 @@ export function geometryForApply() {
   const draft = op && geometryEditor(op).draft;
   if (!draft || S.geometrySaves.size || S.orientPick || !ready(draft, geometryCaps(op))) return null;
   const targets = targetsOf(op);
-  if (replacesGeometry(draft, targets) || seatPicks(op)) return null;
+  const boundary = boundaryOf(op);
+  if (boundary && !boundary.components || replacesGeometry(draft, targets) || seatPicks(op)) return null;
   const edit = applyDraft(targets, geometryItems(op), draft);
   return 'error' in edit ? null : {op, draft, edit};
 }
@@ -869,6 +928,11 @@ export function reverseSavedChain(op: any, index: number) {
   if (geometryEditor(op).draft || geometrySaving(op)) return;
   const caps = geometryCaps(op);
   if (caps.contourSide && !caps.placement) return;
+  if (caps.closures.length) {
+    const draft = startDraft(geometryItems(op), 'chain', index, geometryKnown(op));
+    setGeometryEditor(op, {...geometryEditor(op), draft:reverseDraft(draft)});
+    return;
+  }
   const edit = reverseRow(targetsOf(op), geometryItems(op), index, caps.contourSide ? flipChainSide : undefined);
   if (edit) geometryTargets(op, edit);
 }

@@ -96,3 +96,10 @@
 .allowance-check .check input { flex: none; }
 .allowance-error { grid-column: 1 / -1; color: var(--amber-ink); font-size: 12px; }
 .allowance-total { grid-column: 1 / -1; color: var(--text-2); font-size: 11.5px; }
+
+.geo-boundary {
+  margin: 0; padding: 6px 9px; border-left: 3px solid #19dec3;
+  background: rgba(25, 222, 195, .09); color: var(--text);
+  font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+}
+.geo-boundary.refused { border-color: var(--amber-ink); background: var(--amber-bg); }

@@ -804,3 +804,16 @@ test('a wall run replaces one saved Face Contours recipe explicitly and can undo
   const changed = {...targets, faceContours:{faces:[6], loops:'outer'}};
   assert.deepEqual(applyDraft(changed,itemsOf(changed, [loop4]),again), {error:CHANGED});
 });
+
+test('the closure method travels with the open draft, including a local linked use', () => {
+  const targets = {chains:[open3], openClosure:'closest'};
+  const items = itemsOf(targets, null);
+  const draft = reverseDraft({...startDraft(items, 'chain', 0), openClosure:'parallel'});
+  assert.deepEqual(applyDraft(targets, items, draft).targets, {chains:[{...open3, reversed:true}], openClosure:'parallel'});
+  assert.equal(targets.openClosure, 'closest');
+  const linked = {chainSource:'source'};
+  const borrowed = itemsOf(linked, targets.chains);
+  const local = {...startDraft(borrowed, 'chain', 0), openClosure:'join'};
+  assert.equal(applyDraft(linked, borrowed, local).targets.openClosure, 'join');
+  assert.deepEqual(linked, {chainSource:'source'});
+});

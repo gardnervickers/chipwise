@@ -228,3 +228,98 @@ fn no_fit_is_distinct_from_empty_stock() {
         );
     }
 }
+
+/// The blank stands 4 mm over the 40 x 30 plate. Before the tool can
+/// descend into its closed pocket, it can reach every point of the cap
+/// from outside. Test both sides of a step that just reaches the deck.
+#[test]
+fn the_deck_and_pocket_mouth_are_clear_before_the_first_ramp() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part =
+        Part::from_step(include_bytes!("../../../cam/fixtures/coupons/pocket.step")).unwrap();
+    for (step, leave) in [(3.9, 0.), (4., 0.), (8., 0.), (8., 0.3)] {
+        let mut job = rough_job(Stock::grown([1., 1., 0.], [1., 1., 4.]), None);
+        let op = &mut job.operations[0];
+        for (key, value) in [
+            ("tool", json!("em6")),
+            ("stepdown_mm", json!(step)),
+            ("stepover_mm", json!(1.2)),
+            ("max_engagement_pct", json!(20.)),
+            ("bottom_allowance_mm", json!(leave)),
+            ("floor_z_mm", json!(6.)),
+        ] {
+            op.overrides.insert(key.into(), value);
+        }
+        let setup = job.setups[0].id.clone();
+        let doc = Document::new(part.clone(), job);
+        let engine = Engine::new(Default::default());
+        let plan = engine.plan(&doc, &Default::default()).unwrap();
+        let [path] = plan.toolpaths(&setup) else {
+            panic!("expected roughing")
+        };
+        let mut cutting = path
+            .spans
+            .iter()
+            .flat_map(|s| match s {
+                Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                _ => &[],
+            })
+            .filter(|m| matches!(m.kind, MoveKind::Cut | MoveKind::Ramp));
+        let first = cutting.next().unwrap();
+        assert_eq!(first.kind, MoveKind::Cut);
+        let start = first.curve.start();
+        assert!(start.x.abs() > 21. || start.y.abs() > 16., "{start:?}");
+        let ramp = cutting
+            .find(|m| m.kind == MoveKind::Ramp)
+            .expect("closed pocket needs entry");
+        assert!(
+            ramp.curve.start().z < 10.1 + leave,
+            "{step} {:?}",
+            ramp.curve
+        );
+        let v = engine.verify(&doc, &plan, &Default::default()).unwrap();
+        let s = &v.setups()[0];
+        assert!(s.posted() && s.stock_chain_complete());
+        let stock = s.stock();
+        assert_eq!(stock.summary.collisions, 0);
+        assert_eq!(stock.summary.gouge_max_mm, 0.);
+        let before = s
+            .motion()
+            .moves
+            .iter()
+            .find(|m| m.op == Some(0) && m.to[2] < 10.)
+            .unwrap()
+            .t0;
+        for x in -9..=9 {
+            for y in -7..=7 {
+                let probe = [2. * f64::from(x), 2. * f64::from(y), 10.25 + leave];
+                assert!(stock.contains(probe, -1.));
+                assert!(!stock.contains(probe, before), "{probe:?} at {step}");
+            }
+        }
+        assert!(stock.contains([18., 12., 9.85 + leave], f64::INFINITY));
+        assert!(stock.contains([0., 0., 8.], before));
+        assert!(!stock.contains([0., 0., 6.2 + leave], f64::INFINITY));
+        assert!(stock.contains([0., 0., 5.85 + leave], f64::INFINITY));
+    }
+}
+
+/// An exposed upper flat is a stop even without an enclosed opening.
+/// This coupon has only two shoulders, both open to the front.
+#[test]
+fn whole_blank_roughing_reaches_the_top_of_open_steps() {
+    rough(
+        include_bytes!("../../../cam/fixtures/coupons/open-steps.step"),
+        Stock::grown([0.; 3], [0., 0., 1.]),
+        None,
+        6.25,
+        &[
+            ([0., 12., 14.5], true),
+            ([0., 12., 14.1], false),
+            ([0., 0., 10.2], true),
+            ([0., 0., 9.8], false),
+            ([0., -12., 6.7], true),
+            ([0., -12., 6.35], false),
+        ],
+    );
+}

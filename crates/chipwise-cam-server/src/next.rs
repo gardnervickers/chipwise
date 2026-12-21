@@ -34,6 +34,10 @@ mod tests;
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/next/kinds", get(kinds))
+        .route(
+            "/api/jobs/{id}/ops/{op}/boundary-preview",
+            post(boundary_preview),
+        )
         .route("/api/jobs/{id}/ops/{op}/axis-preview", post(axis_preview))
         .route("/api/jobs/{id}/ops/{op}/next/plan", post(plan_operation))
 }
@@ -62,6 +66,95 @@ enum AxisRequest {
     Orientation {
         orientation: Value,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryRequest {
+    targets: Value,
+}
+
+// The same target edit as Apply, on a private copy. Only the geometry
+// normalization is deferred to the boundary query (no paths or undo entry).
+async fn boundary_preview(
+    State(app): State<Arc<App>>,
+    Path((id, op)): Path<(String, String)>,
+    headers: HeaderMap,
+    crate::JsonInput(mut body): crate::JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let requested_rev = expected(&headers, &mut body)?;
+    let request: BoundaryRequest = serde_json::from_value(body).map_err(ApiError::internal_json)?;
+    let job = app.find_job(&id).await?;
+    let (rev, part, planned, mut draft) = {
+        let state = job.lock()?;
+        check_rev(&state, requested_rev)?;
+        (
+            state.rev,
+            state.read_part()?,
+            state.require_plan()?,
+            state.editable_draft().clone(),
+        )
+    };
+    draft.shop_tools = super::workbench::shop::tools(&app);
+    super::workbench::apply_edit(
+        &mut draft,
+        "edit",
+        Some(&op),
+        &json!({"targets":request.targets}),
+        None,
+        &part,
+    )?;
+    let edited = draft.prepare(&part).map_err(ApiError::invalid)?;
+    let setup = &edited
+        .operations
+        .iter()
+        .find(|row| row.id == op)
+        .ok_or_else(|| missing_operation(&op))?
+        .setup;
+    let parent = chipwise::frame::setup_frame(&planned, Some(setup)).map_err(ApiError::invalid)?;
+    let boundary = planned
+        .open_area_boundary(edited, &op, &part)
+        .map_err(|e| match e {
+            chipwise_cam::OpenAreaError::Other(reason) => ApiError::invalid(reason),
+            chipwise_cam::OpenAreaError::ClosestTie {
+                chain_index,
+                reason,
+            } => {
+                let mut error = ApiError::invalid(reason);
+                error.details = Some(json!({"closestTie":chain_index}));
+                error
+            }
+        })?
+        .ok_or_else(|| ApiError::invalid("Select an open chain on a planar area operation."))?;
+    let chart = chipwise::frame::Frame {
+        rows: boundary.frame.rotation,
+        origin: boundary.frame.origin_model,
+    };
+    let point = |p: chipwise_geom::Point2| parent.work(chart.model([p.x, p.y, 0.]));
+    // STEP area contours are straight sample segments. Preserve ring topology
+    // and keep directed returns independent of normalized seams and winding.
+    let ring = |c: &chipwise_geom::plane2d::Contour2| {
+        c.segments()
+            .iter()
+            .map(|s| point(s.from()))
+            .collect::<Vec<_>>()
+    };
+    let components = boundary
+        .area
+        .components()
+        .iter()
+        .map(|c| {
+            json!({
+                "outer":ring(&c.outer), "holes":c.holes.iter().map(ring).collect::<Vec<_>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    let returns = boundary.returns.iter().map(|r| json!({
+        "chainIndex":r.chain_index, "points":r.points.iter().copied().map(point).collect::<Vec<_>>(), "end":r.end
+    })).collect::<Vec<_>>();
+    Ok(Json(
+        json!({"rev":rev,"components":components,"returns":returns}),
+    ))
 }
 
 async fn axis_preview(

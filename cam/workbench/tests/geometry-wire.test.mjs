@@ -1511,3 +1511,41 @@ test('a face set reports its range in the current index and drops stale or parti
   role.purpose = 'floor';
   assert.equal(geo.geometryFaceDetail(op, pair), null);
 });
+
+test('the open area draft ignores late boundaries after a side flip, revision change or Cancel', async (t) => {
+  const op = open();
+  S.manifest.kind('trace').schema.targets.geometry = geometry('area', 'Area', {chainClosures:['tangent','closest']});
+  start(op, 'chain');
+  click(pointer(5, 0));
+  const requests = [];
+  t.mock.method(api, 'boundaryPreview', (job, id, targets, rev) =>
+    new Promise(done => requests.push({targets, reply:outer => done({rev, components:[{outer, holes:[]}]})})));
+  async function ask() {
+    const stop = geo.observeBoundary(geo.boundaryRequest(op));
+    assert.equal(geo.geometryForApply(), null);
+    await new Promise(done => setTimeout(done, 95));
+    return stop;
+  }
+  const up = [at[0], at[1], at[2], at[3]];
+  const down = [at[1], at[0], [0,-10,0], [10,-10,0]];
+  const first = await ask();
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:reverseDraft(draftOf(op))});
+  const second = await ask();
+  assert.equal(requests[1].targets.chains[0].reversed, true);
+  requests[1].reply(down);
+  await flush();
+  assert.deepEqual(geo.partScene(op).boundary[0].outer, down);
+  requests[0].reply(up);
+  await flush();
+  assert.deepEqual(geo.partScene(op).boundary[0].outer, down);
+  S.job.rev++;
+  assert.equal(geo.partScene(op).boundary, undefined);
+  first(); second();
+  const third = await ask();
+  geo.cancelGeometry(op);
+  requests[2].reply(up);
+  await flush();
+  assert.equal(geo.partScene(op).boundary, undefined);
+  assert.deepEqual(op.targets, {});
+  third();
+});

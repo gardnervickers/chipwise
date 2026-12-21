@@ -27,7 +27,7 @@ test('each kind of line has its colour, a faint hidden twin and its place in the
   assert.equal(shown.length, 4);
   assert.equal(hidden.length, 4);
   assert.deepEqual(shown.map((m) => hex(m.material)), [LOOKS.saved, LOOKS.saved, LOOKS.draft, LOOKS.proposed]);
-  assert.equal(new Set(Object.values(LOOKS)).size, 3);
+  assert.equal(new Set(Object.values(LOOKS)).size, 4);
   // Each hidden twin shares its band's geometry and colour, drawn fainter and first.
   for (const [i, m] of hidden.entries()) {
     assert.equal(m.geometry, shown[i].geometry);
@@ -35,7 +35,7 @@ test('each kind of line has its colour, a faint hidden twin and its place in the
     assert.ok(m.material.uniforms.alpha.value < shown[i].material.uniforms.alpha.value);
     assert.ok(m.renderOrder < Math.min(...shown.map((s) => s.renderOrder)));
   }
-  assert.deepEqual(shown.map((m) => m.renderOrder), [1, 1, 2, 3]);
+  assert.deepEqual(shown.map((m) => m.renderOrder), [1, 1, 3, 4]);
   // Only the offered line is dashed, in sight and hidden alike.
   assert.equal(overlay.group.children.filter((m) => m.material.defines.DASHED != null).length, 2);
   assert.ok(shown[3].onBeforeRender !== THREE.Object3D.prototype.onBeforeRender);
@@ -432,4 +432,20 @@ test('omitted cut dots follow only their setup and stay out of playback and coll
   assert.equal(gaps.parent, null);
   view.setCutGaps(null);
   assert.equal(view.cutGaps, null);
+});
+
+test('an upright boundary is filled around its island and cleared on the next pick', () => {
+  const view = bareViewport();
+  const square = r => [[0,-r,-r],[0,r,-r],[0,r,r],[0,-r,r]];
+  view.setLines([], [], [], [], [{outer:square(5), holes:[square(2).reverse()]}], [square(5).slice(2)]);
+  const mesh = view.lines.children.find(child => child.material === view.lineOverlay.fill);
+  const vertices = mesh.geometry.getAttribute('position');
+  const index = mesh.geometry.index.array;
+  let area = 0;
+  const at = i => new THREE.Vector3().fromBufferAttribute(vertices, index[i]);
+  for (let i = 0; i < index.length; i += 3) area += new THREE.Triangle(at(i), at(i+1), at(i+2)).getArea();
+  assert.equal(area, 84);
+  assert.equal(behind(view.lineOverlay).length, 1);
+  view.setLines();
+  assert.equal(view.lines.children.length, 0);
 });

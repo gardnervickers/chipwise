@@ -488,7 +488,7 @@ export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = [], groupF
   const scene = partScene(op, groupFaces);
   const rimLines = axialRoleOf(op)?.rimEdges ? edgeLines({edges:targetsOf(op).edges ?? []}) : [];
   viewport.setHighlight(scene.saved, [...scene.hover, ...hoverFaces], scene.draft);
-  viewport.setLines([...scene.savedLines, ...rimLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed);
+  viewport.setLines([...scene.savedLines, ...rimLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed, scene.boundary, scene.returns);
 }
 
 // ---------- the tag at the cursor ----------

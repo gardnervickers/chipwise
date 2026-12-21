@@ -884,13 +884,16 @@ impl Recipe<'_> {
         let merge = (tolerance / 5.0)
             .min(self.goal.params.bottom_allowance / 4.0)
             .max(1e-6);
-        through_floors(
-            first.top,
-            last.depth,
-            floors,
-            self.goal.params.stepdown,
-            merge,
-        )
+        let stepdown = self.goal.params.stepdown;
+        let mut levels = through_floors(first.top, last.depth, floors, stepdown, merge)?;
+        if self.goal.picks.is_none()
+            && !self.goal.rest
+            && let Some(upper) = self.goal.floors.first()
+        {
+            let deck = upper.z + self.goal.params.floor_allowance();
+            align_below_deck(&mut levels, floors, deck, stepdown, self.goal.fine_stepdown);
+        }
+        Ok(levels)
     }
 
     pub(super) fn stock_model(&self, ctx: &PatternCtx<'_>) -> Result<PostedModel, String> {
@@ -2028,6 +2031,54 @@ fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<MoveFeeds, S
     })
 }
 
+/// Splitting a slab at the deck can move the next cut below a narrowing
+/// mouth. If even the shallowest cleanup would miss that elevation, keep
+/// the unsplit pitch measured up from the next fixed stop. The first bite
+/// into the mouth gets shorter without adding another base level.
+fn align_below_deck(
+    levels: &mut [RoughingLevel],
+    stops: &[f64],
+    deck: f64,
+    stepdown: f64,
+    fine: Option<f64>,
+) {
+    if !stops.contains(&deck) {
+        return;
+    }
+    let Some(i) = levels.iter().position(|level| level.depth == deck) else {
+        return;
+    };
+    let top = levels[0].top;
+    let lower = &mut levels[i + 1..];
+    let count = lower
+        .iter()
+        .position(|level| stops.contains(&level.depth))
+        .map_or(lower.len(), |last| last + 1);
+    if count < 2 {
+        return;
+    }
+    let bottom = lower[count - 1].depth;
+    let even = (deck - bottom) / count as f64;
+    let Some(steps) = divisions(top - bottom, stepdown, MAX_LEVELS) else {
+        return;
+    };
+    let pitch = (top - bottom) / steps as f64;
+    // As in step_ups, the first slab is divided evenly. A finer cut
+    // already at or above the old opening preserves access to the lip.
+    let cuts = fine.map_or(1, |step| {
+        divisions(even, step, MAX_LEVELS).unwrap_or(MAX_LEVELS)
+    });
+    let first = bottom + pitch * (count - 1) as f64;
+    if first <= deck - even / cuts as f64 || first >= deck {
+        return;
+    }
+    for i in 1..count {
+        let depth = bottom + pitch * (count - i) as f64;
+        lower[i - 1].depth = depth;
+        lower[i].top = depth;
+    }
+}
+
 /// Bound the division count before converting it to an allocation size.
 /// Even a finite, positive saved stepdown can overflow the quotient.
 fn divisions(height: f64, stepdown: f64, limit: usize) -> Option<usize> {
@@ -2323,6 +2374,28 @@ mod tests {
         let apart = through_floors(-2.5, -19.312, &[-19.2], 10.5, 0.02).unwrap();
         let depths: Vec<f64> = apart.iter().map(|level| level.depth).collect();
         assert_eq!(&depths[depths.len() - 2..], [-19.2, -19.312]);
+    }
+
+    #[test]
+    fn splitting_at_the_deck_preserves_a_mouth_that_fine_steps_would_miss() {
+        // At 7 mm maximum the unsplit plan visits Z10.8. Splitting at
+        // Z12.2 gives 4 mm slabs below it. Two fine cuts reach Z10.2 at
+        // best, but three reach Z10.867, so they keep the even spacing.
+        for (fine, expected) in [(None, 10.8), (Some(2.01), 10.8), (Some(1.99), 8.2)] {
+            let stops = [12.2, 4.2];
+            let mut levels = through_floors(17.4, 0., &stops, 7., 0.).unwrap();
+            align_below_deck(&mut levels, &stops, 12.2, 7., fine);
+            assert_eq!(levels.len(), 4);
+            assert!((levels[1].depth - expected).abs() < 1e-9);
+            assert_eq!(levels[2].depth, 4.2);
+            assert_eq!(levels[3].depth, 0.);
+            assert!(levels.windows(2).all(|p| p[0].depth == p[1].top));
+            assert!(
+                levels
+                    .iter()
+                    .all(|l| l.depth < l.top && l.top - l.depth <= 7.)
+            );
+        }
     }
 
     #[test]

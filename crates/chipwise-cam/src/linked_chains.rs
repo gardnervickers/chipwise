@@ -162,10 +162,11 @@ pub(super) fn normalize_operations(
     job: &mut Job,
     part: &Part,
     tools: Option<&job::Library<'_>>,
+    boundary: Option<super::BoundaryQuery<'_>>,
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let links = chain_links(job);
     if links.is_empty() {
-        return normalize_geometry(plan, job, part, tools);
+        return normalize_geometry(plan, job, part, tools, boundary);
     }
 
     // Explicit source chains need no setup traversal. For feature-derived
@@ -192,7 +193,7 @@ pub(super) fn normalize_operations(
     }
     if roots.iter().any(|id| !donors.contains_key(*id)) {
         let mut donor_plan = plan.clone();
-        normalize_geometry(&mut donor_plan, &mut job.clone(), part, tools)?;
+        normalize_geometry(&mut donor_plan, &mut job.clone(), part, tools, None)?;
         for (id, geometry) in geometries(&donor_plan) {
             if roots.contains(id)
                 && geometry.get("refusal").is_none()
@@ -237,7 +238,7 @@ pub(super) fn normalize_operations(
         }
         saved.insert(op.id.clone(), saved_targets);
     }
-    let result = normalize_geometry(plan, job, part, tools);
+    let result = normalize_geometry(plan, job, part, tools, boundary);
     for op in &mut job.operations {
         if let Some(targets) = saved.remove(&op.id) {
             op.targets = targets;
@@ -271,6 +272,10 @@ pub(super) fn normalize_operations(
     for setup in plan["setups"].as_array_mut().into_iter().flatten() {
         for geometry in setup["operations"].as_array_mut().into_iter().flatten() {
             if let Some(reason) = geometry["id"].as_str().and_then(|id| failures.remove(id)) {
+                // A dependency overrides even a local closest-side tie.
+                if let Some((_, capture)) = boundary.filter(|(id, _)| geometry["id"] == *id) {
+                    capture.tie.set(None);
+                }
                 geometry["refusal"] = json!(reason);
                 geometry.as_object_mut().unwrap().remove("resolved_chains");
             }

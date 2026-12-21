@@ -720,10 +720,14 @@ pub(super) fn solids(
             ops.push(flat);
         }
     }
+    // The highest flat is also a roughing stop. While the cutter is
+    // above it the outside and pocket mouths still share one sheet of
+    // stock. Crossing it first can leave a cap and force a ramp through
+    // that cap. The schedule clips these stops to the incoming stock and
+    // operator limits, so an already faced deck needs no extra pass.
     let floor_levels = |levels: &[Level]| {
         levels
             .iter()
-            .filter(|level| level.z < top - LEVEL_EPS)
             .map(|level| json!({"z": level.z, "faces": level.faces}))
             .collect::<Vec<_>>()
     };

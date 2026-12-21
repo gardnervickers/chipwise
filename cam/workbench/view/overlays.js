@@ -4,10 +4,10 @@
 // wide, drawn where in sight and faintly where the part hides them.
 import * as THREE from 'three';
 
-export const LOOKS = {saved:0x8fd6ff, draft:0xff8a2a, proposed:0xb98cff};
+export const LOOKS = {saved:0x8fd6ff, returns:0x19dec3, draft:0xff8a2a, proposed:0xb98cff};
 export const SURFACE_PATCH_COLOR = '#6edb86';
 // The kinds of line in draw order: a later kind lies over an earlier one.
-const KINDS = ['saved', 'draft', 'proposed'];
+const KINDS = ['saved', 'returns', 'draft', 'proposed'];
 // A proposed line's dash and gap, in CSS pixels along the screen.
 const DASH = 7, GAP = 5;
 
@@ -92,6 +92,9 @@ export function measureDashes(mesh, camera, size) {
 export class LineOverlay {
   constructor() {
     this.group = new THREE.Group();
+    this.fill = new THREE.MeshBasicMaterial({color:LOOKS.returns, transparent:true, opacity:.29,
+      side:THREE.DoubleSide, depthWrite:false, depthTest:false});
+    this.fill.forceSinglePass = true;
     this.group.renderOrder = 11;
     this.materials = Object.fromEntries(KINDS.map((kind) => [kind, {
       shown:bandMaterial(LOOKS[kind], 1.5, false, kind === 'proposed'),
@@ -99,10 +102,32 @@ export class LineOverlay {
     }]));
   }
 
+  // Triangulate the supplied rings for display only. They can stand on
+  // edge in setup XY, so use a basis of their plane for the tessellation.
+  area({outer, holes}) {
+    const normal = new THREE.Vector3();
+    const rim = outer.map(p => new THREE.Vector3(...p));
+    for (let i = 1; i + 1 < rim.length; i++) {
+      normal.add(new THREE.Vector3().crossVectors(rim[i].clone().sub(rim[0]), rim[i+1].clone().sub(rim[0])));
+    }
+    const basis = new THREE.Quaternion().setFromUnitVectors(normal.normalize(), new THREE.Vector3(0,0,1));
+    const project = ring => ring.map(p => {
+      const v = new THREE.Vector3(...p).applyQuaternion(basis);
+      return new THREE.Vector2(v.x, v.y);
+    });
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([outer, ...holes].flat(2), 3));
+    geometry.setIndex(THREE.ShapeUtils.triangulateShape(project(outer), holes.map(project)).flat());
+    const mesh = new THREE.Mesh(geometry, this.fill);
+    mesh.renderOrder = -1;
+    this.group.add(mesh);
+  }
+
   // Polylines of each kind ({saved, draft, proposed}); anything absent is
   // not drawn. Hidden parts draw first, then each kind in sight in turn.
   set(lines = {}) {
     this.clear();
+    for (const component of lines.area ?? []) this.area(component);
     KINDS.forEach((kind, k) => {
       const {shown, hidden} = this.materials[kind];
       for (const points of lines[kind] ?? []) {

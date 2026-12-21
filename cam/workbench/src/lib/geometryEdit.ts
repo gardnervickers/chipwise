@@ -165,6 +165,7 @@ export function flipChainSide(chain: Chain): Chain {
 type ChainSettings = Pick<Chain, 'closed' | 'side' | 'offset' | 'flipSide' | 'startExtension' | 'endExtension'>;
 export interface Step {alignment?:Draft['alignment'], kind: ItemKind, faces: FaceId[], chain: Chain | null, emptyChainSettings?: ChainSettings, restorePlacement?: boolean}
 export interface Draft {
+  openClosure?: string,
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
   emptyChainSettings?: ChainSettings,
@@ -591,7 +592,8 @@ function changedUse(t: any, before: Chain, after: Chain) {
 // The draft as one item of the targets, every other item as it is.
 export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit | {error: string} {
   if (draft.alignment) return {error:'Confirm the new floor and tool direction together.'};
-  const t = targets ?? {};
+  const t = draft.kind === 'chain' && draft.chain && !draft.chain.closed && draft.openClosure
+    ? {...targets, openClosure:draft.openClosure} : targets ?? {};
   if (draft.kind === 'faceContours') {
     const current = items.faceContours ? JSON.stringify(items.faceContours) : null;
     if (current !== draft.base) return {error:CHANGED};

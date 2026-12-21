@@ -32,7 +32,7 @@ const previews = new Map<string, string>();
 export const PREVIEW_OPEN = 'Apply or discard the preview first.';
 const OP_ACTIONS = new Set(['add', 'edit', 'delete', 'duplicate', 'reorder']);
 // Requests that ask without changing the job.
-const ASKS = /^\/(ops\/[^/]+\/axis-preview|verify)$/;
+const ASKS = /^\/(ops\/[^/]+\/(axis-preview|boundary-preview)|verify)$/;
 const TOOLPATH_EDITS = /^\/(ops(\/reorder|\/[^/]+(\/method|\/duplicate)?)?|tools\/[^/]+)$/;
 
 export const toolpathsOnly = (commands: any[]) => commands.every((c) => OP_ACTIONS.has(c?.action));
@@ -200,6 +200,8 @@ export const api = {
   // Another method of the same command, in place: the id, order and shared settings stay.
   changeMethod: (id: Id, opId: string, body: any) => request(op(id, opId, '/method'), {method: 'POST', body}),
   duplicateOp: (id: Id, opId: string) => request(op(id, opId, '/duplicate'), {method: 'POST', body: {}}),
+  boundaryPreview: (id: Id, opId: string, targets: any, rev: number, signal: AbortSignal) =>
+    request(op(id, opId, '/boundary-preview'), {method:'POST', body:{targets}, rev, signal}),
   axisPreview: (id: Id, opId: string, body: any) => request(op(id, opId, '/axis-preview'), {method: 'POST', body}),
   reorder: (id: Id, body: any) => request(job(id, '/ops/reorder'), {method: 'POST', body}),
   issues: (id: Id) => request(job(id, '/issues')),

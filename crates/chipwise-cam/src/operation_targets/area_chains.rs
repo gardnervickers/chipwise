@@ -20,6 +20,28 @@ pub enum OpenClosure {
 
 const TOL: f64 = 1e-6;
 
+/// A resolved planar selection in the receiving operation's cutting XY (mm).
+/// The frame takes model points to this chart, including any indexing.
+/// Fill the combined region, including its holes, even if a return overlaps
+/// another ring. This does not describe stock remaining or cut coverage.
+#[derive(Debug)]
+pub struct OpenAreaBoundary {
+    pub frame: crate::GeometryFrame,
+    pub area: Region2,
+    pub returns: Vec<ChainReturn>,
+}
+
+/// A projected open chain and the planner's return, before combining loops.
+/// The chain index counts all resolved main chains, including closed ones.
+/// Consecutive pairs through `end` are the directed selection, pairs from
+/// `end` onward close to the first point (within 1e-6 mm). No inferred depth.
+#[derive(Debug)]
+pub struct ChainReturn {
+    pub chain_index: usize,
+    pub points: Vec<Point2>,
+    pub end: usize,
+}
+
 pub(super) fn geometry(
     op: &Operation,
     templates: &[Value],
@@ -83,6 +105,15 @@ pub(super) fn geometry(
         }
     } else {
         let closure = targets.open_closure.unwrap_or_default();
+        let mut returns = Vec::new();
+        let mut selected = || {
+            project_region(
+                surface,
+                &targets.chains,
+                closure,
+                surface.boundary.as_ref().map(|_| &mut returns),
+            )
+        };
         let area = if stock {
             let outer = region(surface, &targets.stock_chains, closure)?;
             if targets.chains.is_empty() {
@@ -90,7 +121,7 @@ pub(super) fn geometry(
             } else {
                 outer
                     .boolean(
-                        &region(surface, &targets.chains, closure)?,
+                        &selected()?,
                         BooleanOp::Difference,
                         OffsetOptions { tolerance_mm: TOL },
                     )
@@ -98,8 +129,26 @@ pub(super) fn geometry(
                     .region
             }
         } else {
-            region(surface, &targets.chains, closure)?
+            selected()?
         };
+        if let Some(capture) = &surface.boundary
+            && !returns.is_empty()
+        {
+            let frame = crate::GeometryFrame {
+                rotation: serde_json::from_value(surface.setup["rotation"].clone())
+                    .map_err(|e| e.to_string())?,
+                origin_model: serde_json::from_value(surface.setup["origin_model"].clone())
+                    .map_err(|e| e.to_string())?,
+            };
+            capture
+                .area
+                .set(OpenAreaBoundary {
+                    frame,
+                    area: area.clone(),
+                    returns,
+                })
+                .map_err(|_| "Several boundaries resolved for the same operation.")?;
+        }
         restrict(
             &mut geometry,
             &area,
@@ -205,11 +254,39 @@ pub(super) fn region(
     chains: &[crate::GeometryChain],
     method: OpenClosure,
 ) -> Result<Region2, String> {
+    project_region(surface, chains, method, None)
+}
+
+fn project_region(
+    surface: &SurfaceTargets<'_>,
+    chains: &[crate::GeometryChain],
+    method: OpenClosure,
+    mut returns: Option<&mut Vec<ChainReturn>>,
+) -> Result<Region2, String> {
     let project = crate::plan::setup_transform(surface.setup)?;
     let mut contours = Vec::new();
-    for chain in chains {
+    for (chain_index, chain) in chains.iter().enumerate() {
         let curve = surface.part.resolve_curve(chain)?.in_frame(&project);
-        contours.push(projected_contour(curve, &surface.setup["stock"], method)?);
+        let capture = surface.boundary.filter(|_| returns.is_some());
+        contours.push(projected_contour(
+            curve,
+            &surface.setup["stock"],
+            method,
+            || {
+                if let Some(capture) = capture {
+                    capture.tie.set(Some(chain_index));
+                }
+            },
+            |points, end| {
+                if let Some(out) = &mut returns {
+                    out.push(ChainReturn {
+                        chain_index,
+                        points,
+                        end,
+                    });
+                }
+            },
+        )?);
     }
     Region2::from_contours(contours, TOL)
         .map_err(|e| format!("Invalid or intersecting selected area loops: {e}"))
@@ -219,6 +296,8 @@ fn projected_contour(
     curve: DirectedCurve,
     stock: &Value,
     method: OpenClosure,
+    tie: impl Fn(),
+    record: impl FnOnce(Vec<Point2>, usize),
 ) -> Result<Contour2, String> {
     let mut points: Vec<_> = curve
         .points
@@ -226,15 +305,20 @@ fn projected_contour(
         .map(|[x, y, _]| Point2::new(x, y))
         .collect();
     points.dedup_by(|a, b| a.distance(*b) < TOL);
+    let picked = points.len();
     if !curve.closed && method == OpenClosure::Join {
         let start = points[0];
         points.push(start);
     } else if !curve.closed {
         let stock: crate::Bounds = serde_json::from_value(stock.clone())
             .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
-        close_to_stock(&mut points, stock, method)?;
+        close_to_stock(&mut points, stock, method, tie)?;
     }
-    contour(&points)
+    let ring = contour(&points)?;
+    if !curve.closed {
+        record(points, picked - 1);
+    }
+    Ok(ring)
 }
 
 fn restrict(
@@ -318,6 +402,7 @@ fn close_to_stock(
     points: &mut Vec<Point2>,
     stock: crate::Bounds,
     method: OpenClosure,
+    tie: impl Fn(),
 ) -> Result<(), String> {
     if points.len() < 2 {
         return Err("Open pocket has no projected length.".into());
@@ -412,6 +497,7 @@ fn close_to_stock(
                 ];
                 sides.sort_by(|a, b| a.0.total_cmp(&b.0));
                 if (sides[1].0 - sides[0].0).abs() < TOL && sides[0].0 > TOL {
+                    tie();
                     return Err("Two stock sides are equally close; choose tangent closure or change the chain.".into());
                 }
                 Ok(sides[0].1)
@@ -459,8 +545,39 @@ mod tests {
             closed: true,
         };
         assert!(curve.planar_profile().is_err());
-        let projected = projected_contour(curve, &Value::Null, OpenClosure::Tangent).unwrap();
+        let projected =
+            projected_contour(curve, &Value::Null, OpenClosure::Tangent, || {}, |_, _| {}).unwrap();
         assert_eq!(projected.signed_area(), 6.);
+    }
+
+    #[test]
+    fn flush_picked_edge_is_never_counted_as_return() {
+        let curve = DirectedCurve {
+            points: vec![[0., 0., 0.], [4., 0., 0.], [4., 7., 0.]],
+            closed: false,
+        };
+        let mut added = Vec::new();
+        let area = projected_contour(
+            curve,
+            &json!(blank()),
+            OpenClosure::Tangent,
+            || panic!(),
+            |points, end| {
+                assert_eq!(end, 2);
+                added = points[end..].to_vec();
+            },
+        )
+        .unwrap();
+        assert_eq!(area.signed_area(), 40.);
+        assert_eq!(
+            added,
+            vec![
+                Point2::new(4., 7.),
+                Point2::new(4., 10.),
+                Point2::new(0., 10.),
+                Point2::ZERO
+            ]
+        );
     }
 
     #[test]
@@ -481,7 +598,7 @@ mod tests {
                 if reversed {
                     points.reverse();
                 }
-                close_to_stock(&mut points, blank(), method).unwrap();
+                close_to_stock(&mut points, blank(), method, || {}).unwrap();
                 let region = Region2::from_contours(vec![contour(&points).unwrap()], TOL).unwrap();
                 assert_eq!(region.signed_clearance(Point2::new(3., 5.)) > 0., !reversed);
                 assert_eq!(region.signed_clearance(Point2::new(8., 5.)) > 0., reversed);
@@ -495,7 +612,8 @@ mod tests {
             points: vec![[0., 0., 0.], [4., 0., 0.], [4., 3., 0.]],
             closed: false,
         };
-        let joined = projected_contour(curve, &Value::Null, OpenClosure::Join).unwrap();
+        let joined =
+            projected_contour(curve, &Value::Null, OpenClosure::Join, || {}, |_, _| {}).unwrap();
         assert_eq!(joined.signed_area().abs(), 6.);
     }
 
@@ -509,15 +627,15 @@ mod tests {
             Point2::new(4., 6.),
         ];
         let mut tangent = original.clone();
-        assert!(close_to_stock(&mut tangent, blank(), OpenClosure::Tangent).is_err());
+        assert!(close_to_stock(&mut tangent, blank(), OpenClosure::Tangent, || {}).is_err());
         let mut closest = original.clone();
         assert!(
-            close_to_stock(&mut closest, blank(), OpenClosure::Closest)
+            close_to_stock(&mut closest, blank(), OpenClosure::Closest, || {})
                 .unwrap_err()
                 .contains("equally close")
         );
         let mut parallel = original;
-        close_to_stock(&mut parallel, blank(), OpenClosure::Parallel).unwrap();
+        close_to_stock(&mut parallel, blank(), OpenClosure::Parallel, || {}).unwrap();
         let area = Region2::from_contours(vec![contour(&parallel).unwrap()], TOL).unwrap();
         assert!(area.signed_clearance(Point2::new(1., 5.)) > 0.);
         assert!(area.signed_clearance(Point2::new(1., 2.)) < 0.);

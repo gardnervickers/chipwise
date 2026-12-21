@@ -20,8 +20,14 @@ fn a_12_mm_adaptive_on_the_tormach_slows_the_spindle_instead_of_refusing() {
         .outline(&part, defaults.clone(), NextRegistry::production())
         .unwrap();
     let mut normalized = (*outline.setup_geometry).clone();
-    crate::normalize_operations(&mut normalized, &mut defaults.clone(), &part, Some(&tools))
-        .unwrap();
+    crate::normalize_operations(
+        &mut normalized,
+        &mut defaults.clone(),
+        &part,
+        Some(&tools),
+        None,
+    )
+    .unwrap();
     let inputs = crate::cutting_setup(&outline.setup_geometry["setups"][0]);
     let roughing = outline
         .job

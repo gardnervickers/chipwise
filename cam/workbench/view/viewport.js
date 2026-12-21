@@ -582,8 +582,8 @@ export class Viewport extends EventTarget {
   // they read against the part: those a toolpath has (blue), those picked in
   // an edit not yet kept (orange) and those offered to take (purple,
   // dashed). None clears them.
-  setLines(polylines = [], labels = [], draft = [], proposed = []) {
-    this.lineOverlay.set({saved:polylines, draft, proposed});
+  setLines(polylines = [], labels = [], draft = [], proposed = [], area = [], returns = []) {
+    this.lineOverlay.set({saved:polylines, draft, proposed, area, returns});
     for (const {at,text} of labels) {
       const {material,aspect} = this.chainLabel(text);
       const label = new THREE.Sprite(material);

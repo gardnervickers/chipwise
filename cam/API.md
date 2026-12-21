@@ -315,6 +315,26 @@ Keep the original face or edge references when saving an operation. The engine d
 
 Axial operations accept a closed hole rim or an open circular arc from an interrupted rim. An open arc must identify a single reachable cylindrical segment through its STEP circle, axis, radius, level and incident wall. Disconnected arcs occupy separate chains and resolve to one hole location when they belong to the same segment. A recognized hole retains its qualified entry plane and depth. For a stepped bore, `top_z` records the entry plane, `bore_top_z` records the pilot mouth and `bottom_z` records its end. Spotting uses the qualified spot plane and spot depth. An explicitly selected counterbore enlargement uses its own diameter and depth.
 
+Preview an open area pick with `POST /api/jobs/{id}/ops/{op}/boundary-preview`.
+Send the proposed `{targets}` as for an edit and the published job revision in
+`If-Match`. This read-only request resolves a private draft. It returns
+`{rev,components,returns}` without starting an operation preview or changing
+history. Discard the result on any draft, source or revision change.
+
+- Each component has an `outer` ring and `holes`. Rings close implicitly.
+  The filled area is the selection before tool containment, boundary offset,
+  allowance and intersection with the roughing region. It does not show
+  cuts or remaining stock.
+- Each return has `chainIndex` in the receiving operation's resolved main
+  chains, `points` in directed order and `end`, the last picked vertex.
+  Segments from that vertex onward complete the loop back to the start.
+  Indices start at zero. All positions are parent setup XYZ millimetres
+  on the cutting chart's Z=0 plane, including indexed picks.
+- Ambiguous, unsupported or invalid selections give an error and no overlay.
+  Only a nearest-side tie in the receiver's own Closest closure supplies
+  `details.closestTie`, the affected main chain index. A stock return uses
+  the planning rectangle in the cutting chart, including at an index.
+
 An open roughing boundary can specify `targets.openClosure` from the role's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. They follow the picked direction. In 2D Contour, these distances add to the operation's tangential extension. The cutter travels the extra distance after compensation. The original guide still determines tab locations and spacing.
 
 On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. Looking from the spindle along the tool, inside is left and outside is right along an open guide. The offset moves the guide before the cutter keeps its side. On a side, positive moves toward the cutter. On the guide, positive moves outside a closed loop whatever its winding, or left along an open chain.

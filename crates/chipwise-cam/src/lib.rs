@@ -2,6 +2,8 @@
 
 pub mod authoring;
 mod axial_selection;
+#[cfg(test)]
+mod boundary_tests;
 pub use axial_selection::{
     AxialMode, AxialOrder, AxialPoint, AxialSelection, AxialSite, AxialSpan, DiameterRange,
 };
@@ -26,7 +28,8 @@ pub mod job;
 mod job_policy;
 mod model;
 mod operation_metadata;
-pub use operation_targets::OpenClosure;
+use operation_targets::BoundaryCapture;
+pub use operation_targets::{ChainReturn, OpenAreaBoundary, OpenClosure};
 mod operation_settings;
 mod operation_targets;
 pub use linked_chains::ChainUse;
@@ -577,6 +580,14 @@ pub struct Planned {
 pub const PLAN_CANCELED: &str = "Planning was canceled.";
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
+/// Effective refusal for a draft area. Only an actual tie on the queried
+/// receiver supports a local Closest repair. Dependency errors remain Other.
+#[derive(Debug)]
+pub enum OpenAreaError {
+    ClosestTie { chain_index: usize, reason: String },
+    Other(String),
+}
+
 impl Planned {
     /// This plan's job, setups and settings with other toolpaths in each
     /// setup's program: a preview of a plan still being made, from the
@@ -626,20 +637,66 @@ impl Planned {
 
     /// Resolve an edited target selection against the same setup geometry as this plan.
     /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
-    pub fn validate_target_edit(&self, mut job: Job, id: &str, part: &Part) -> Result<(), String> {
+    pub fn validate_target_edit(&self, job: Job, id: &str, part: &Part) -> Result<(), String> {
+        self.resolve_target_edit(job, id, part, None)
+            .map_err(|e| match e {
+                OpenAreaError::Other(reason) | OpenAreaError::ClosestTie { reason, .. } => reason,
+            })
+    }
+
+    /// Resolve the complete selected area before tool offsets, allowance and
+    /// roughing-region intersection. None for a valid pick without an open
+    /// planar area chain. Returns the same geometry refusals as validation.
+    /// The caller supplies a full draft against this plan's unchanged part
+    /// (including sampling), setups, stock, mounting and machine. Resolve
+    /// again on any edit, including changes to a linked donor.
+    pub fn open_area_boundary(
+        &self,
+        job: Job,
+        id: &str,
+        part: &Part,
+    ) -> Result<Option<OpenAreaBoundary>, OpenAreaError> {
+        let capture = BoundaryCapture::default();
+        self.resolve_target_edit(job, id, part, Some(&capture))?;
+        Ok(capture.area.into_inner())
+    }
+
+    fn resolve_target_edit(
+        &self,
+        mut job: Job,
+        id: &str,
+        part: &Part,
+        boundary: Option<&BoundaryCapture>,
+    ) -> Result<(), OpenAreaError> {
         let mut geometry = (*self.setup_geometry).clone();
-        let library = effective_tool_library(&job)?;
-        let tools = job::Library::new(&library)?.with_max_shank(max_shank(&job));
-        normalize_operations(&mut geometry, &mut job, part, Some(&tools))?;
+        let library = effective_tool_library(&job).map_err(OpenAreaError::Other)?;
+        let tools = job::Library::new(&library)
+            .map_err(OpenAreaError::Other)?
+            .with_max_shank(max_shank(&job));
+        normalize_operations(
+            &mut geometry,
+            &mut job,
+            part,
+            Some(&tools),
+            boundary.map(|out| (id, out)),
+        )
+        .map_err(OpenAreaError::Other)?;
         let target = geometry["setups"]
             .as_array()
             .into_iter()
             .flatten()
             .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
             .find(|op| op["id"] == id)
-            .ok_or("Geometry selection was not applied. This setup no longer has the operation's geometry.")?;
+            .ok_or_else(|| OpenAreaError::Other("Geometry selection was not applied. This setup no longer has the operation's geometry.".into()))?;
         if let Some(reason) = target["refusal"].as_str() {
-            return Err(format!("Geometry selection was not applied. {reason}"));
+            let reason = format!("Geometry selection was not applied. {reason}");
+            return Err(match boundary.and_then(|b| b.tie.get()) {
+                Some(chain_index) => OpenAreaError::ClosestTie {
+                    chain_index,
+                    reason,
+                },
+                None => OpenAreaError::Other(reason),
+            });
         }
         Ok(())
     }
@@ -1474,6 +1531,7 @@ fn plan_job(
         &mut job,
         part,
         production_registry.then_some(&tools),
+        None,
     )?;
     let shortest_stickout = job.tools.shortest_stickout.unwrap_or(false);
     let (workholding, workholding_source) = job.workholding_setting(None);
@@ -3074,11 +3132,14 @@ fn remove_internal_mesh(target: &mut Value) {
     }
 }
 
+type BoundaryQuery<'a> = (&'a str, &'a BoundaryCapture);
+
 fn normalize_geometry(
     plan: &mut Value,
     job: &mut Job,
     part: &Part,
     tools: Option<&job::Library<'_>>,
+    boundary: Option<BoundaryQuery<'_>>,
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
     let mut positions = HashMap::new();
@@ -3473,7 +3534,11 @@ fn normalize_geometry(
             } else if let Some(Err(refusal)) = &turned {
                 Err(refusal.clone())
             } else if selected {
-                operation_targets::geometry(&operation, resolve_in, &surface)
+                if let Some((_, out)) = boundary.filter(|(id, _)| *id == operation.id) {
+                    surface.query_area(&operation, resolve_in, out)
+                } else {
+                    operation_targets::geometry(&operation, resolve_in, surface)
+                }
             } else if operation.kind == strategy_targets::SWARF_FINISH {
                 operation
                     .geometry

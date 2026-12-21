@@ -945,9 +945,10 @@ fn machining_boundary_follows_the_tool_containment_and_offset() {
         .filter(|chain| chain.edges.len() == 4)
         .collect();
     assert_eq!(outline.len(), 1, "the plate outline");
-    // Farthest cutter centre from the middle of the plate along X. The
-    // reach shows at any depth, so the roughing stops 2 mm into the stock.
-    let reach = |settings: Value| {
+    // The standalone loop limits whole-stock roughing. At the guarded
+    // deck the cutter can sweep the plate. Below that it must go around
+    // the plate or stay in the pocket.
+    let reach = |settings: Value, x: f64, y: f64| {
         let mut op = picked("top", json!({}), Some("em8"));
         op.targets = Some(serde_json::from_value(json!({ "chains": outline })).unwrap());
         op.overrides.insert("floor_z_mm".into(), json!(-2.0));
@@ -957,28 +958,57 @@ fn machining_boundary_follows_the_tool_containment_and_offset() {
         let planned = coupon.plan(vec![op]);
         let result = outcome(&planned, PICKED);
         assert_eq!(result["status"], "planned", "{settings}: {result}");
-        let (low, high) = extent(&cut_ends(&planned, PICKED), |point| point.x);
+        let ends = cut_ends(&planned, PICKED);
+        assert_centres_inside(&ends, [-x, x], [-y, y], 0., "moved boundary");
+        let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+        let deck = 10. + leave;
+        let (cap, lower): (Vec<_>, Vec<_>) =
+            ends.into_iter().partition(|p| (p.z - deck).abs() < 1e-8);
+        assert!(!cap.is_empty() && !lower.is_empty(), "{settings}");
+        let (bottom, upper) = extent(&lower, |p| p.z);
+        assert!(
+            upper < deck && (bottom - (9. + leave)).abs() < 1e-8,
+            "{settings}"
+        );
+        for (actual, expected) in [(extent(&cap, |p| p.x), x), (extent(&cap, |p| p.y), y)] {
+            assert!(
+                actual.0 < -expected + 0.05 && actual.1 > expected - 0.05,
+                "{settings}: deck centres {actual:?}, expected ±{expected}"
+            );
+        }
+        if x <= 20. {
+            assert_centres_inside(&lower, POCKET_X, POCKET_Y, 4., "below the deck");
+        }
+        let (low, high) = extent(&lower, |point| point.x);
         high.max(-low)
     };
-    // Inside the plate's outline, or with its centre on it, the 8 mm tool
-    // has only the pocket to cut.
-    let inside = reach(json!({}));
+    // With the whole tool or its centre inside the plate outline, the
+    // 8 mm tool has only the pocket to cut below the deck.
+    let inside = reach(json!({}), 16., 11.);
     assert!(inside < 6., "inside: centres reach X{inside:.2}");
-    let center = reach(json!({"boundary_containment":"center"}));
+    let center = reach(json!({"boundary_containment":"center"}), 20., 15.);
     assert!(
         (center - inside).abs() < 0.01,
         "center: centres reach X{center:.2}"
     );
     // The offset moves the boundary: 10 mm out, the centre reaches 30 mm,
     // in a channel wide enough to helix into this deep in the stock.
-    let moved = reach(json!({"boundary_containment":"center","boundary_offset_mm":10.0}));
+    let moved = reach(
+        json!({"boundary_containment":"center","boundary_offset_mm":10.0}),
+        30.,
+        25.,
+    );
     assert!(
         moved > 29. && moved <= 30.05,
         "center, 10 mm out: centres reach X{moved:.2}"
     );
     // Overhang admits a radius beyond the shifted outline. The center
     // reach is independent of the allowance and minimum clearing width.
-    let outside = reach(json!({"boundary_containment":"overhang","boundary_offset_mm":6.0}));
+    let outside = reach(
+        json!({"boundary_containment":"overhang","boundary_offset_mm":6.0}),
+        30.,
+        25.,
+    );
     assert!(
         outside > 29. && outside <= 30.05,
         "overhang, 6 mm out: centres reach X{outside:.2}"
@@ -1603,37 +1633,44 @@ fn motor_mount_roughing_visits_both_counterbore_depths() {
     }
 }
 
-/// With 1 mm extra stock above the plate, a 1 mm maximum stepdown
-/// divides the 4.8 mm to the stop into five 0.96 mm passes. The first
-/// one at Z12.04 must respect the boss's Z12.2 stop inside the rim.
-#[test]
-fn a_boundary_around_a_boss_preserves_its_allowance_from_an_oversized_blank() {
-    let coupon = Coupon::open(include_bytes!(
-        "../../../cam/fixtures/coupons/boss-pocket.step"
-    ));
+fn bounded_boss_pocket(extra: f64, stepdown: f64) -> (Coupon, Operation) {
+    let job = Job {
+        stock: chipwise_cam::Stock::grown([2., 2., 1.], [2., 2., extra]),
+        ..Job::default()
+    };
+    let coupon = Coupon::open_with(
+        include_bytes!("../../../cam/fixtures/coupons/boss-pocket.step"),
+        job,
+    );
     let rim = face_loops(&coupon, 8.)
         .into_iter()
         .find(|chain| chain.edges.len() == 8)
         .expect("rounded pocket perimeter");
     let mut op = bounded(&rim, "em4");
     for (key, value) in [
-        ("stepdown_mm", 1.),
+        ("stepdown_mm", stepdown),
         ("bottom_allowance_mm", 0.2),
         ("radial_allowance_mm", 0.25),
     ] {
         op.overrides.insert(key.into(), json!(value));
     }
-    let planned = coupon.plan(vec![op]);
+    (coupon, op)
+}
+
+fn check_boss_path(planned: &Planned, expected: [f64; 2]) {
     assert_eq!(
-        outcome(&planned, PICKED)["status"],
+        outcome(planned, PICKED)["status"],
         "planned",
         "{}",
-        outcome(&planned, PICKED)
+        outcome(planned, PICKED)
     );
-    let ends = cut_ends(&planned, PICKED);
+    let ends = cut_ends(planned, PICKED);
     let (deepest, highest) = extent(&ends, |p| p.z);
-    assert!((deepest - 8.2).abs() < 0.01, "{deepest}");
-    assert!((highest - 12.04).abs() < 0.01, "{highest}");
+    assert!((deepest - expected[0]).abs() < 0.01, "{deepest}");
+    assert!((highest - expected[1]).abs() < 0.01, "{highest}");
+    let mut over_centre = false;
+    let mut wall_top = f64::NEG_INFINITY;
+    let mut wall_bottom = f64::INFINITY;
     let centre = chipwise_geom::Point2::new(5., 2.);
     let path = planned
         .programs
@@ -1653,8 +1690,46 @@ fn a_boundary_around_a_boss_preserves_its_allowance_from_an_oversized_blank() {
                 };
                 // Boss radius 3, cutter radius 2, plus radial allowance.
                 let d = chord.closest_point(centre).distance(centre);
-                assert!(d >= 5.25 - 0.01, "{chord:?} at {d}");
+                if pair[0].z.min(pair[1].z) < 12.2 - 1e-8 {
+                    assert!(d >= 5.25 - 0.01, "{chord:?} at {d}");
+                    if d < 5.3 {
+                        wall_top = wall_top.max(pair[0].z);
+                        wall_bottom = wall_bottom.min(pair[0].z);
+                    }
+                } else {
+                    over_centre |= d < 2. && (pair[0].z - 12.2).abs() < 1e-8;
+                }
             }
         }
     }
+    assert!(
+        (wall_bottom - deepest).abs() < 1e-8,
+        "no cut beside the boss at Z{deepest}"
+    );
+    if expected[1] < 12.2 {
+        assert!(
+            (wall_top - highest).abs() < 1e-8,
+            "no cut beside the boss at Z{highest}"
+        );
+    } else {
+        assert!(over_centre, "the cap above the boss is still standing");
+    }
+}
+
+#[test]
+fn a_boundary_around_a_boss_preserves_its_allowance_from_an_oversized_blank() {
+    // The cutter crosses the boss only while trimming the extra stock
+    // to its axial leave. The deeper layers leave the wall standing.
+    let (coupon, op) = bounded_boss_pocket(1., 1.);
+    check_boss_path(&coupon.plan(vec![op]), [8.2, 12.2]);
+}
+
+#[test]
+fn a_first_step_just_above_the_boss_still_respects_its_wall_allowance() {
+    // Start at the axial stop. Two 0.16 mm steps to the programmed
+    // bottom plus leave put the first cut above the boss but below
+    // its Z12.2 guard. The cutter must already stay beside it.
+    let (coupon, mut op) = bounded_boss_pocket(0.2, 0.16);
+    op.overrides.insert("floor_z_mm".into(), json!(-0.52));
+    check_boss_path(&coupon.plan(vec![op]), [11.88, 12.04]);
 }

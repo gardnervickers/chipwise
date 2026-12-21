@@ -1,5 +1,6 @@
 // Geometry roles share selection actions and rows. Axial sites and swarf
 // synchronization retain the controls their input requires.
+import { useLayoutEffect } from 'preact/hooks';
 import { limitLoops, type LoopRole } from '../lib/loopTargets.ts';
 import type { ComponentChildren } from 'preact';
 import { compound } from '../../contracts/compound.js';
@@ -13,7 +14,7 @@ import { edit, opAction } from '../app/edits.ts';
 import { draftOf } from '../app/construct.ts';
 import { featureById, geoOf, operationPartBounds, pickMode, showPicks, targetsOf, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
-import { acceptAlignment, canPickWallRun, chooseScope, choosePicking, chooseWallRun, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryFaceDetail, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
+import { boundaryOf, boundaryRequest, observeBoundary, acceptAlignment, canPickWallRun, chooseScope, choosePicking, chooseWallRun, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryFaceDetail, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
   geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns, wrappedEndPicks } from '../app/geometry.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
@@ -123,7 +124,7 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
   const draft = geometryEditor(op).draft;
   const known = geometryKnown(op);
   const sets = draft && draft.kind !== 'chain' ? faceSources(S.job?.setups ?? [], op.id, known.faces) : [];
-  return <GeometryEditor faceSources={sets} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={known}
+  return <GeometryEditor boundary={boundaryOf(op)} faceSources={sets} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={known}
     sources={chainRoles ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} onWallRun={(run) => chooseWallRun(op.id, run)}
     onWallPicking={canPickWallRun(op) ? (enabled) => setWallPicking(op, enabled) : undefined}
     meaning={selectionMeaning(geometryWorkflow(op).primary, op.params)} faceDetail={(ids) => geometryFaceDetail(op, ids)}
@@ -134,8 +135,10 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
 
 export function GeometrySelectionActions({op}: {op: any}) {
   const editor = geometryEditor(op);
+  const request = boundaryRequest(op);
+  useLayoutEffect(() => observeBoundary(request), [request?.key, request?.draft]);
   if (!editor.draft) return null;
-  return <GeometryDraftActions editor={editor} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)}
+  return <GeometryDraftActions boundary={boundaryOf(op)} editor={editor} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)}
     staleAlignment={Boolean(editor.draft.alignment && editor.draft.alignment.revision !== S.job?.rev)}
     onAlign={editor.draft.alignment?.revision === S.job?.rev && geometryLive(op) ? () => acceptAlignment(op) : undefined}
     seats={seatPicks(op)} saving={geometrySaving(op)} onEditor={(next) => setGeometryEditor(op, next)}

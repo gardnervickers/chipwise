@@ -32,7 +32,7 @@ pub(crate) use feature_chains::{level_circle_center, rim_chains as feature_rims}
 mod guide_chains;
 pub(crate) use guide_chains::bound_slot_rims;
 mod roughing_limit;
-pub use area_chains::OpenClosure;
+pub use area_chains::{ChainReturn, OpenAreaBoundary, OpenClosure};
 pub(crate) use roughing_limit::RoughingLimit;
 mod edge_faces;
 mod edge_loop;
@@ -1167,10 +1167,17 @@ pub(crate) fn rest_kind(kind: &str) -> bool {
         .is_ok_and(|kind| spec::FinishClass::for_native_kind(kind) == spec::FinishClass::Rest)
 }
 
+#[derive(Default)]
+pub(crate) struct BoundaryCapture {
+    pub area: OnceCell<OpenAreaBoundary>,
+    pub tie: std::cell::Cell<Option<usize>>,
+}
+
 pub(crate) struct SurfaceTargets<'a> {
     part: &'a Part,
     setup: &'a Value,
     edges: OnceCell<Result<Vec<Vec<usize>>, String>>,
+    boundary: Option<&'a BoundaryCapture>,
 }
 
 impl<'a> SurfaceTargets<'a> {
@@ -1179,7 +1186,23 @@ impl<'a> SurfaceTargets<'a> {
             part,
             setup,
             edges: OnceCell::new(),
+            boundary: None,
         }
+    }
+
+    // Scope the capture to one receiving operation, after donor expansion
+    // and index resolution. Nothing is attached to saved or cached geometry.
+    pub(crate) fn query_area(
+        &self,
+        op: &Operation,
+        templates: &[Value],
+        out: &BoundaryCapture,
+    ) -> Result<Value, String> {
+        let query = SurfaceTargets {
+            boundary: Some(out),
+            ..SurfaceTargets::new(self.part, self.setup)
+        };
+        geometry(op, templates, &query)
     }
 
     fn faces(&self, targets: &OperationTargets, rules: &TargetSpec) -> Result<Vec<u64>, String> {
