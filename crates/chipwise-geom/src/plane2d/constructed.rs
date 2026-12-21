@@ -20,6 +20,9 @@ mod ring;
 pub(super) use curved::normalize as normalize_short_curves;
 pub(super) use ring::RingLinks;
 
+pub(super) const BLOCKED_SHORT_EDGE: &str =
+    "generated short-edge collapse would cross a boundary or backtrack";
+
 pub(super) fn position(vertex: [f64; 3]) -> Point2 {
     Point2::new(vertex[0], vertex[1])
 }
@@ -443,24 +446,35 @@ pub(super) fn normalize(components: &mut Vec<Component>, tolerance: f64) -> Resu
                 error = error.max(collapse_error);
                 continue;
             }
-            if local_error > tolerance {
-                return Err(Plane2dError::Resolution(
-                    "generated short edge cannot be removed within the error budget",
-                ));
-            }
-            if !empty_ear(components, &links, (ci, bi, i)) {
-                return Err(Plane2dError::Topology(
-                    "generated short-edge collapse would cross a boundary or backtrack",
-                ));
-            }
+            // Prefer deleting B from P-A-B-C. If ABC is obstructed or over
+            // budget, moving A to B instead sweeps PAB, also by at most |AB|.
+            // Only PA and AB contribute prior error to the new PB chord.
+            let (start, middle, end, bound) =
+                if local_error <= tolerance && empty_ear(components, &links, (ci, bi, i)) {
+                    (i, next, after, local_error)
+                } else {
+                    let prev = links[ci][bi].prev(i);
+                    let bound = chain_errors[ci][bi][prev].max(chain_errors[ci][bi][i]) + d;
+                    if bound > tolerance {
+                        return Err(Plane2dError::Resolution(
+                            "generated short edge cannot be removed within the error budget",
+                        ));
+                    }
+                    if !empty_ear(components, &links, (ci, bi, prev)) {
+                        return Err(Plane2dError::Topology(BLOCKED_SHORT_EDGE));
+                    }
+                    (prev, i, next, bound)
+                };
             let slots = &mut links[ci][bi];
-            chain_errors[ci][bi][i] = local_error;
-            slots.remove(next);
-            candidates.remove(&(ci, bi, next));
-            if short(ring.vertices[i], ring.vertices[after]) < threshold {
-                candidates.insert((ci, bi, i));
+            chain_errors[ci][bi][start] = bound;
+            slots.remove(middle);
+            candidates.remove(&(ci, bi, middle));
+            if short(ring.vertices[start], ring.vertices[end]) < threshold {
+                candidates.insert((ci, bi, start));
+            } else {
+                candidates.remove(&(ci, bi, start));
             }
-            error = error.max(local_error);
+            error = error.max(bound);
             removed += 1;
         }
         Ok((error, removed))
@@ -654,15 +668,50 @@ mod tests {
     }
 
     #[test]
-    fn collapse_cannot_sweep_another_component() {
-        let mut c = vec![
+    fn collapse_uses_the_clear_side_without_sweeping_another_component() {
+        let c = vec![
             component(&[[0., 0.], [4e-7, 3e-7], [1., 0.], [1., 1.], [0., 1.]]),
             component(&[[0.1, 1e-7], [0.2, 1e-7], [0.15, 2e-7]]),
         ];
+        let links = component_links(&c);
+        assert!(!empty_ear(&c, &links, (0, 0, 0)));
+        assert!(empty_ear(&c, &links, (0, 0, 4)));
+        for shift in [0, 1, 3] {
+            let mut generated = c.clone();
+            generated[0].outer.vertices.rotate_left(shift);
+            let (error, removed) = normalize(&mut generated, 1e-5).unwrap();
+            assert_eq!(removed, 1);
+            assert!((error - 5e-7).abs() < 1e-14);
+            assert!(!generated[0].outer.vertices.contains(&[0., 0., 0.]));
+            assert_eq!(generated[1].outer.vertices, c[1].outer.vertices);
+        }
+        let region = super::super::kernel::finish(c.clone(), 1e-5, Default::default()).unwrap();
+        assert_eq!(region.components().len(), 2);
+        let mut c = c;
+        // The other candidate now also sweeps a resolved triangle.
+        c.push(component(&[[1e-7, 0.1], [2e-7, 0.15], [1e-7, 0.2]]));
         assert!(matches!(
             normalize(&mut c, 1e-5),
-            Err(Plane2dError::Topology(_))
+            Err(Plane2dError::Topology(BLOCKED_SHORT_EDGE))
         ));
+    }
+
+    #[test]
+    fn wraparound_ear_can_use_the_other_chains_remaining_budget() {
+        // Removing the first short edge charges BC. Deleting B next would
+        // spend 1.2e-6 on the same chain. Removing A instead charges PA.
+        let mut generated = vec![component(&[
+            [0., 0.], // B
+            [6e-7, 0.],
+            [1., 0.], // C
+            [1., 1.],
+            [-1., 1.],
+            [-1., 0.],   // P
+            [-6e-7, 0.], // A
+        ])];
+        assert_eq!(normalize(&mut generated, 1e-6).unwrap(), (6e-7, 2));
+        assert_eq!(generated[0].outer.vertices.len(), 5);
+        assert_eq!(generated[0].outer.vertices[0], [0., 0., 0.]);
     }
     #[test]
     fn generated_exact_line_retraces_cancel_without_changing_retained_edges_or_arcs() {

@@ -47,9 +47,6 @@ export function select(id: string | null) {
   if (S.live && !S.live.slot) S.live = null;
   S.ostep = null;
   S.orientPick = null;
-  // A face set or chain being drawn stays with its toolpath, unsaved, and
-  // goes when another is opened.
-  if (S.geo?.op !== id) S.geo = null;
   if (S.geoGroup?.op !== id) S.geoGroup = null;
   S.geoHover = S.geoAim = null;
   pauseChain();

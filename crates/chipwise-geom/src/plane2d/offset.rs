@@ -178,27 +178,39 @@ impl Region2 {
 
     fn integer_offset(&self, delta: f64, tol: f64, origin: Point2) -> Result<Self> {
         let grid = (tol / 128.0).max(kernel::INTEGER_GRID_FLOOR_MM);
-        let chord = if self.has_arcs() { tol / 8.0 } else { 0.0 };
-        let paths_at_grid = |grid, collapsed_outers| {
-            kernel::integer_paths(
-                self,
-                origin,
-                grid,
-                chord,
-                kernel::IntegerPathUse::Offset {
-                    delta,
-                    collapsed_outers,
-                },
-            )
-        };
-        let mut carriers = Vec::new();
-        let (paths, grid) = match paths_at_grid(grid, None) {
-            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY)) => {
-                let grid = kernel::INTEGER_GRID_FLOOR_MM;
-                (paths_at_grid(grid, Some(&mut carriers))?, grid)
+        // Snapping can collapse an input loop or leave a generated short
+        // edge that cannot be contracted safely. Rebuild once from the
+        // source on the finest grid, with all the same output checks.
+        match self.integer_offset_at_grid(delta, tol, origin, grid) {
+            Err(
+                Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY)
+                | Plane2dError::Topology(super::constructed::BLOCKED_SHORT_EDGE),
+            ) if grid > kernel::INTEGER_GRID_FLOOR_MM => {
+                self.integer_offset_at_grid(delta, tol, origin, kernel::INTEGER_GRID_FLOOR_MM)
             }
-            paths => (paths?, grid),
-        };
+            result => result,
+        }
+    }
+
+    fn integer_offset_at_grid(
+        &self,
+        delta: f64,
+        tol: f64,
+        origin: Point2,
+        grid: f64,
+    ) -> Result<Self> {
+        let chord = if self.has_arcs() { tol / 8.0 } else { 0.0 };
+        let mut carriers = Vec::new();
+        let paths = kernel::integer_paths(
+            self,
+            origin,
+            grid,
+            chord,
+            kernel::IntegerPathUse::Offset {
+                delta,
+                collapsed_outers: (grid == kernel::INTEGER_GRID_FLOOR_MM).then_some(&mut carriers),
+            },
+        )?;
         let round_join = tol / 4.0;
         let mut offset = ClipperOffset::new(2.0, round_join / grid, false, false);
         offset.add_paths(&paths, JoinType::Round, EndType::Polygon);
@@ -459,6 +471,47 @@ mod tests {
             0.0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn blocked_short_edge_rebuilds_the_offset_from_source() {
+        // A square hole with a faceted bevel. Use binary grid units so
+        // the coarse result touches its own edge exactly: the run through
+        // (192227,192659), (192239,192671), (192239,192670) doubles back
+        // onto its first segment at (192229,192661).
+        let grid = 1.0 / 32768.;
+        let tol = 128. * grid;
+        let delta = 98584. * grid;
+        let bevel = [
+            [-393216., -393216.],
+            [-393216., 393216.],
+            [131072., 393232.],
+            [261936., 262368.],
+            [262144., 262144.],
+            [262512., 261792.],
+            [264432., 259840.],
+            [393216., 126000.],
+            [393216., -393216.],
+        ];
+        let hole =
+            Contour2::from_bulges(&bevel.map(|[x, y]| [x * grid, y * grid, 0.]), true, 0.).unwrap();
+        let source = Region2::from_contours(vec![square(-16., 16., true), hole], 0.).unwrap();
+        assert!(matches!(
+            source.integer_offset_at_grid(delta, tol, Point2::ZERO, grid),
+            Err(Plane2dError::Topology(
+                super::super::constructed::BLOCKED_SHORT_EDGE
+            ))
+        ));
+        let grown = source.integer_offset(delta, tol, Point2::ZERO).unwrap();
+        assert_eq!(grown.components().len(), 1);
+        assert_eq!(grown.components()[0].holes.len(), 1);
+        assert_eq!(
+            grown.approximation().quantization_grid_mm,
+            kernel::INTEGER_GRID_FLOOR_MM
+        );
+        assert!(grown.signed_clearance(Point2::ZERO) < 0.);
+        assert!(grown.signed_clearance(Point2::splat(6.)) > 0.);
+        assert!(grown.signed_clearance(Point2::splat(5.)) < 0.);
     }
 
     #[test]

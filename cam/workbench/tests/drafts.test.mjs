@@ -17,9 +17,9 @@ const {applyHold, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await imp
 const {edit, opAction} = await import('../src/app/edits.ts');
 const {changeKindOf, openActiveAdder, openAdder, pickKind, select, setFocus} = await import('../src/app/select.ts');
 const {setTargets} = await import('../src/app/picking.ts');
-const {cancelSurfaceAssignment, chooseScope, currentSurfaceAssignment, editorGeometry, geometryEditor, geometryTargets, setGeometryEditor, startSurfaceAssignment, surfaceGroupsWaiting} = await import('../src/app/geometry.ts');
+const {cancelGeometry, cancelSurfaceAssignment, chooseScope, currentSurfaceAssignment, editorGeometry, geometryEditor, geometryForApply, geometryItems, geometryTargets, setGeometryEditor, startSurfaceAssignment, surfaceGroupsWaiting} = await import('../src/app/geometry.ts');
 const {issuesHead} = await import('../src/app/menus.ts');
-const {idleEditor, itemsOf, startDraft} = await import('../src/lib/geometryEdit.ts');
+const {heldFaces, idleEditor, itemsOf, pickFaces, startDraft} = await import('../src/lib/geometryEdit.ts');
 const {api} = await import('../src/api.ts');
 
 const noop = () => {};
@@ -435,9 +435,9 @@ test('Apply asks again once the edits before it are in: a last input on its way 
   assert.deepEqual([S.preview.state, S.preview.applying, S.selected], ['open', false, id]);
   assert.match(toastSig.value.text, /Not applied yet\. Face: needs geometry/);
   // Geometry being picked holds it too, whichever toolpath is open.
-  S.geo = {op:'rough', editor:{draft:{kind:'faces', rows:[]}}};
+  setGeometryEditor(opOf('rough'), {...idleEditor, draft:startDraft(geometryItems(opOf('rough')), 'faces')});
   assert.deepEqual(applyHold(), {why:'Rough: add or cancel the geometry being picked', op:'rough'});
-  S.geo = null;
+  assert.ok(cancelGeometry(opOf('rough')));
   // The last input still on its way when Apply is pressed: Apply waits for it.
   const held = srv.hold('POST /api/jobs/job~1/commands');
   setTargets(opOf(id), {features:['p2']});
@@ -552,7 +552,8 @@ test('a first geometry Apply cannot overwrite a newer job revision', async (t) =
   await applyPreview();
   assert.equal(S.preview.applying, false);
   assert.deepEqual(opOf(op.id).targets, {features:['p2']});
-  assert.match(geometryEditor(op).draft.message, /job changed/);
+  assert.equal(geometryEditor(op).draft, null);
+  assert.match(toastSig.value.text, /job changed/);
   assert.equal(srv.log.some(({path}) => path.endsWith('/commands') || path.endsWith('/preview/apply')), false);
 });
 
@@ -568,11 +569,96 @@ test('Apply keeps earlier edits in the preview if an in-flight geometry write fa
   geometryTargets(op, {targets:{faces:['face-42'], faceSets:[1]}, applied:draft});
   const applying = applyPreview();
   select(null);
-  assert.equal(geometryEditor(op).draft, null);
+  assert.equal(geometryEditor(op).draft, draft);
   refused.resolve('Geometry write refused');
   await applying;
   assert.deepEqual([S.preview.applying, S.preview.steps, opOf(op.id).toolId], [false, 1, 'T5']);
+  assert.match(geometryEditor(op).draft.message, /Geometry write refused/);
   assert.equal(srv.log.some(({path}) => path.endsWith('/preview/apply')), false);
+});
+
+test('operation drafts stay separate through saves, Undo, Redo, deletion and Discard', async (t) => {
+  const srv = server(t);
+  srv.add('job');
+  const base = srv.jobs.get('job').snap;
+  base.setups[0].ops.push({...clone(base.setups[0].ops[0]), id:'other', name:'Other', targets:{faces:[5]}});
+  await attach('job');
+  await settle();
+  const draft = (id, face, row = null) => {
+    select(id);
+    const op = opOf(id);
+    const items = geometryItems(op);
+    const opened = startDraft(items, 'faces', row);
+    const next = pickFaces(opened, [face], heldFaces(items, opened));
+    setGeometryEditor(op, {...idleEditor, draft:next});
+    return next;
+  };
+  const picking = (id) => geometryEditor(opOf(id)).draft;
+  toolEdit('rough');
+  await settle();
+  const first = draft('rough', 42);
+  const other = draft('other', 6, 0);
+  assert.deepEqual(other.faces, [5, 6]);
+  assert.equal(geometryForApply(), null, 'two drafts require separate confirmation');
+  const before = srv.sent().length;
+  await applyPreview();
+  assert.equal(srv.sent().length, before);
+
+  select('rough');
+  geometryTargets(opOf('rough'), {targets:{faces:[42]}, applied:first});
+  select('other');
+  await settle();
+  assert.equal(picking('rough'), null);
+  assert.equal(picking('other'), other);
+  assert.deepEqual(opOf('other').targets, {faces:[5]});
+
+  draft('rough', 43, 0);
+  await undo();
+  assert.deepEqual(opOf('rough').targets, {features:['p1']});
+  assert.equal(picking('rough'), null, 'Undo changed the saved geometry being edited');
+  assert.equal(picking('other'), other);
+  await redo();
+  assert.deepEqual(opOf('rough').targets, {faces:[42]});
+  assert.equal(picking('rough'), null, 'Redo cannot revive the invalidated draft');
+  opAction(opOf('other'), 'delete');
+  await settle();
+  assert.equal(opOf('other'), undefined);
+  await undo();
+  assert.equal(picking('other'), null, 'a restored operation does not inherit its deleted draft');
+
+  draft('rough', 44);
+  draft('other', 7);
+  discardPreview();
+  await settle();
+  assert.equal(S.preview, null);
+  assert.equal(S.geometryEditors.size, 0);
+  assert.deepEqual(S.job.setups[0].ops.map(({targets}) => targets), [{features:['p1']}, {faces:[5]}]);
+});
+
+test('a different setup can be inspected but moving the draft owner invalidates the pick', async (t) => {
+  const srv = server(t);
+  srv.add('job');
+  const original = srv.jobs.get('job').snap;
+  original.setups.push({id:'side', frame:{originModel:[10, 0, 0]}, ops:[
+    {...clone(original.setups[0].ops[0]), id:'other'},
+  ]});
+  await attach('job');
+  await settle();
+  const rough = opOf('rough');
+  select(rough.id);
+  const items = geometryItems(rough);
+  const opened = startDraft(items, 'faces');
+  const draft = pickFaces(opened, [42], heldFaces(items, opened));
+  setGeometryEditor(rough, {...idleEditor, draft});
+  select('other');
+  assert.equal(geometryEditor(opOf('other')).draft, null);
+  select(rough.id);
+  assert.equal(geometryEditor(rough).draft, draft);
+  const moved = {...clone(original), rev:original.rev + 1};
+  moved.setups[1].ops.push(moved.setups[0].ops.pop());
+  apply(moved);
+  assert.equal(geometryEditor(opOf(rough.id)).draft, null);
+  assert.equal(geometryForApply(), null);
 });
 
 test('a surface row stays available for display during planning and follows the accepted plan afterward', async (t) => {

@@ -41,7 +41,7 @@ impl PathPoint {
 }
 
 /// Closed rings use nonzero winding, with CCW exterior rings and CW holes.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Section {
     pub stock_polylines: Polylines,
     pub removable_polylines: Polylines,
@@ -50,7 +50,7 @@ pub struct Section {
     pub protected_polylines: Polylines,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Level {
     pub level: usize,
     pub top: f64,
@@ -109,6 +109,7 @@ pub struct PostedModel {
 pub(crate) const LINK_MARGIN: f64 = 0.05;
 
 /// A helical descent into a closed pocket, made before pass `before_pass`.
+#[derive(Clone)]
 pub(crate) struct HelixEntry {
     pub(crate) before_pass: usize,
     /// One counterclockwise turn, closed by repeating the first point.
@@ -118,6 +119,7 @@ pub(crate) struct HelixEntry {
 }
 
 /// Stock a level leaves, with the reason.
+#[derive(Clone)]
 pub(crate) struct LevelGap {
     pub(crate) reason: chipwise_cam::engine::AdaptiveGapReason,
     pub(crate) area_mm2: f64,
@@ -127,6 +129,7 @@ pub(crate) struct LevelGap {
 }
 
 /// One level as the planner proposes it. The judge decides every move.
+#[derive(Clone)]
 pub struct LevelPlan {
     /// The ordered cutting passes, as chart points.
     pub(crate) passes: Polylines,

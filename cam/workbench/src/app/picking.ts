@@ -96,7 +96,7 @@ export function syncPicking() {
   if (viewport.picking !== shown || (viewport.activePicker ?? null) !== picker) viewport.setPicking(shown, picker);
   // Drawn again only when what it shows can have changed, so the lines a
   // hover drew stay until the pointer moves.
-  const key = shown ? JSON.stringify([op.id, box, finish?.key, S.job?.rev, targetsOf(op), S.geo, S.geoSave, Boolean(S.valuePick), Boolean(S.orientPick),
+  const key = shown ? JSON.stringify([op.id, box, finish?.key, S.job?.rev, targetsOf(op), S.geometryEditors.get(op.id)?.editor, S.geometrySaves.has(op.id), Boolean(S.valuePick), Boolean(S.orientPick),
     contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : S.orientPick ? 'direction' : null;
   if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }

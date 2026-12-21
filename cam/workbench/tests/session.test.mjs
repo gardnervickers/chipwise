@@ -288,7 +288,7 @@ test('job fragments switch the edit target, reject stale replies and restore a d
   t.after(() => {
     globalThis.location = oldLocation;
     delete document.getElementById;
-    S.geo = null;
+    S.geometryEditors.clear();
   });
   t.mock.method(history, 'replaceState', (_, __, hash) => { location.hash = hash; });
   const pending = Promise.withResolvers();
@@ -315,12 +315,41 @@ test('job fragments switch the edit target, reject stale replies and restore a d
   assert.equal(location.hash, '#job=new');
   assert.equal(S.jobId, 'new');
   hideStart();
-  S.geo = {editor:{draft:{kind:'faces'}}};
+  const draft = {kind:'faces'};
+  S.geometryEditors.set('hole', {editor:{draft}});
   location.hash = '#job=original';
   await openAddress();
   assert.equal(location.hash, '#job=new');
-  assert.equal(S.geo.editor.draft.kind, 'faces');
+  assert.equal(S.geometryEditors.get('hole').editor.draft, draft);
   assert.equal(root.inert, false);
+  const previousConfirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  t.after(() => { globalThis.confirm = previousConfirm; });
+  location.hash = '#job=original';
+  await openAddress();
+  assert.equal(S.jobId, 'original');
+  assert.ok(S.doc.ops.has('hole'), 'the other job uses the same operation id');
+  assert.equal(S.geometryEditors.size, 0);
+});
+
+test('using another model version drops geometry drafts even when operation ids are preserved', async t => {
+  const {useModel} = await import('../src/app/session.ts');
+  const {geometryEditor, setGeometryEditor} = await import('../src/app/geometry.ts');
+  const {idleEditor, itemsOf, startDraft} = await import('../src/lib/geometryEdit.ts');
+  t.mock.method(api, 'job', async id => snapshot(id, 1, false));
+  t.mock.method(api, 'reimport', async () => ({jobId:'new-model'}));
+  const previousConfirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  t.after(() => { globalThis.confirm = previousConfirm; });
+  await attach('original-model');
+  const op = S.doc.ops.get('hole');
+  const draft = {...startDraft(itemsOf(op.targets, null), 'faces'), faces:[1]};
+  setGeometryEditor(op, {...idleEditor, draft});
+  S.reimport = {product:0, name:'Updated part', report:{}};
+  assert.equal(await useModel(), true);
+  assert.equal(S.jobId, 'new-model');
+  assert.ok(S.doc.ops.has('hole'));
+  assert.equal(geometryEditor(S.doc.ops.get('hole')).draft, null);
 });
 
 test('a late setup geometry reply cannot replace the newer scene', async t => {

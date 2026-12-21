@@ -9,7 +9,7 @@ import { api } from '../api.ts';
 import { S, redraw, toast } from './state.ts';
 import { chain, closePreview, dropPreview, enqueue, holdPreview, refreshSoon, showJob } from './session.ts';
 import { applyHold } from './construct.ts';
-import { geometryForApply, saveDraft } from './geometry.ts';
+import { geometryEditor, geometryForApply, saveDraft } from './geometry.ts';
 import { openTab, opPickStep } from './inspect.ts';
 import { select } from './select.ts';
 import type { Preview } from './state.ts';
@@ -90,14 +90,14 @@ export function applyPreview() {
   // Apply waits behind every pending edit, including ordinary field changes.
   // If one fails, keep its specific refusal visible and let the user retry.
   const rejected = p.rejected;
-  const saving = S.geoSave;
+  const saves = [...S.geometrySaves.values()];
   const picks = [...S.pending.values()];
   editedDuringApply.delete(p);
   p.applying = true;
   redraw();
   return chain(async () => {
     if (p.state !== 'open') return;
-    if (p.rejected !== rejected || (saving && !saving.accepted) || picks.some((pick) => !pick.accepted) || held()) {
+    if (p.rejected !== rejected || saves.some((save) => !save.accepted) || picks.some((pick) => !pick.accepted) || held()) {
       p.applying = false;
       redraw();
       return;
@@ -138,7 +138,8 @@ function held() {
 // What holds Apply, opened and said.
 export function showHold(hold: {why: string, op?: string}) {
   if (hold.op && S.selected !== hold.op && S.doc?.ops.has(hold.op)) select(hold.op);
-  if (hold.op && S.geo?.op === hold.op && S.geo.editor.draft) {
+  const op = hold.op && S.doc?.ops.get(hold.op);
+  if (op && geometryEditor(op).draft) {
     const tab = opPickStep();
     if (tab) openTab(tab);
   }

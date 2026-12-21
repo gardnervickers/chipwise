@@ -2,7 +2,7 @@ import { publishedPlan } from '../../contracts/progress.js';
 import { hasPlan } from '../../contracts/status.js';
 import { S, redraw } from './state.ts';
 import type { MachiningTarget, Op } from '../types.ts';
-import { surfaceAssignmentDraft } from './geometry.ts';
+import { geometryEditor, geometrySaving, surfaceAssignmentDraft } from './geometry.ts';
 
 export interface TargetInspection {target: MachiningTarget, provisional: boolean}
 
@@ -61,7 +61,7 @@ export function inspectCutGaps(op: Op) {
   return Boolean(job && job.jobId === S.jobId && hasPlan(job) && newestRevision() === job.rev &&
     S.selected === op.id && op.enabled !== false && S.doc?.ops.get(op.id) === op &&
     S.preview?.state !== 'forking' && !S.edits.size && !S.pending.size && !S.pendingFields.size &&
-    !(S.geo?.op === op.id && S.geo.editor.draft) &&
+    !geometryEditor(op).draft &&
     ['generated','refused','skipped'].includes(op.status) && op.readouts?.cutOmissions?.causes?.length);
 }
 
@@ -71,7 +71,7 @@ export function inspectTarget(op: Op): TargetInspection | null {
   if (!job || job.jobId !== S.jobId || S.selected !== op.id || op.enabled === false ||
       S.doc?.ops.get(op.id) !== op || S.preview?.state === 'forking' ||
       S.edits.size > 1 || S.edits.size && rev <= S.targetEditRev ||
-      S.geo?.op === op.id && S.geo.editor.draft && !S.geoSave) return null;
+      geometryEditor(op).draft && !geometrySaving(op)) return null;
   const setup = S.doc.opSetup.get(op.id);
   const p = S.progress;
   const proposal: MachiningTarget | undefined = p?.targets?.get(op.id);

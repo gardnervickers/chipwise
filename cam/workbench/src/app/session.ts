@@ -13,6 +13,7 @@ import { loadShop, refreshShop } from './shop.ts';
 import { syncView } from './view.ts';
 import { dial } from './angle.ts';
 import { markTargetEdit, noteTargetRevision, recordTarget } from './machiningTarget.ts';
+import { geometryDraftOperations, reconcileGeometryEditors } from './geometry.ts';
 import type { Job } from '../types.ts';
 import type { EditStep, Preview, QueuedEdit } from './state.ts';
 
@@ -123,7 +124,7 @@ export async function attach(id: string, request = ++opening, model?: object) {
     throw error;
   }
   if (request !== opening || (model && S.reimport !== model)) return;
-  if (!S.preview?.steps && S.geo?.editor.draft && !globalThis.confirm?.('Discard the unfinished geometry selection?')) return;
+  if (!S.preview && geometryDraftOperations().length && !globalThis.confirm?.('Discard unfinished geometry selections?')) return;
   if (!leavePreview()) return;
   const session = ++attached;
   S.unsubscribe?.();
@@ -281,6 +282,7 @@ export function apply(job: Job) {
   }
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
+  reconcileGeometryEditors();
   // Paused on a danger, the rest keeps only what this snapshot still finds.
   collisionStops();
   // What each toolpath was when last planned, shown on its row while a
@@ -458,6 +460,7 @@ export function leavePreview() {
   const p = S.preview;
   if (!p) return true;
   if (p.applying || p.steps && !globalThis.confirm?.('Discard the previewed changes?')) return false;
+  if (!p.steps && geometryDraftOperations().length && !globalThis.confirm?.('Discard unfinished geometry selections?')) return false;
   dropPreview(p, false);
   return true;
 }
@@ -473,7 +476,9 @@ export function dropPreview(p: Preview, same: boolean) {
   // and will start the next preview.
   if (!same) S.pendingFields.clear();
   for (const [token, edit] of S.edits) if (edit.preview === p) S.edits.delete(token);
-  S.geoSave = null;
+  S.geometrySaves.clear();
+  S.geometryEditors.clear();
+  S.geoAim = S.geoHover = null;
   if (shown) {
     showJob(p.baseJob, same, p.baseCut);
     if (S.selected && !S.doc?.ops.has(S.selected)) S.selected = null;

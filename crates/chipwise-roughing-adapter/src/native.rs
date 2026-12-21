@@ -2,6 +2,7 @@
 mod drive;
 mod inputs;
 mod prepared;
+mod proposals;
 mod region;
 mod shoulder;
 mod taper;
@@ -223,12 +224,14 @@ impl Pattern for LivePattern<'_> {
     }
 }
 
-/// Where an operation's planning time went, printed with
-/// `CHIPWISE_CAM_TIMINGS`.
+/// Scratch local to this schedule and all its alternative orders.
 #[derive(Default)]
-struct StageClock([std::time::Duration; 5]);
+struct Preparation {
+    elapsed: [std::time::Duration; 5],
+    proposals: proposals::Proposals,
+}
 
-impl StageClock {
+impl Preparation {
     const STAGES: [&'static str; 5] = [
         "sections",
         "level",
@@ -240,7 +243,7 @@ impl StageClock {
     fn time<T>(&mut self, stage: usize, work: impl FnOnce() -> T) -> T {
         let start = std::time::Instant::now();
         let out = work();
-        self.0[stage] += start.elapsed();
+        self.elapsed[stage] += start.elapsed();
         out
     }
 
@@ -248,7 +251,7 @@ impl StageClock {
         if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
             let stages: Vec<String> = Self::STAGES
                 .iter()
-                .zip(self.0)
+                .zip(self.elapsed)
                 .map(|(name, spent)| format!("{name} {:.0} ms", spent.as_secs_f64() * 1e3))
                 .collect();
             eprintln!("adaptive stages {op}: {}", stages.join(", "));
@@ -358,7 +361,7 @@ impl Trial {
 }
 
 enum LevelAdmission<'a> {
-    Standard,
+    Standard(&'a [inputs::Scheduled]),
     Shoulder {
         accepted: Option<(&'a prepared::Schedule, chipwise_geom::Aabb3)>,
     },
@@ -385,7 +388,7 @@ impl<'a> LevelAdmission<'a> {
     fn target(&self) -> Option<&'a chipwise_geom::Region2> {
         match self {
             Self::Core { target, .. } | Self::Wall { target, .. } => Some(target),
-            Self::Standard | Self::Shoulder { .. } | Self::Continuation(_) => None,
+            Self::Standard(_) | Self::Shoulder { .. } | Self::Continuation(_) => None,
         }
     }
 }
@@ -435,13 +438,13 @@ impl LivePattern<'_> {
             self.tool.clone(),
             self.recipe.goal.frame.axis,
         );
-        let mut clock = StageClock::default();
+        let mut work = Preparation::default();
         let mut stops = self.recipe.floor_stops();
         let inputs::Schedule {
             levels: schedule,
             mut shoulders,
             omitted_floor,
-        } = clock.time(0, || self.recipe.schedule(ctx, &stops))?;
+        } = work.time(0, || self.recipe.schedule(ctx, &stops))?;
         // The stock may already have been faced. The top of the cut
         // schedule is a useful crossing plane even without a picked shelf.
         if let Some(top) = schedule
@@ -502,21 +505,21 @@ impl LivePattern<'_> {
                 && self.recipe.goal.traversal != Traversal::LevelFirst
             {
                 end = base;
-                clock
-                    .time(0, || {
-                        taper::candidate(
-                            &schedule[end],
-                            &schedule[index..end],
-                            ctx.cutter.profile().max_radius(),
-                            ctx.tolerance.total(),
-                        )
-                    })
-                    .map(|slab| Trial::Taper(Box::new(slab)))
+                work.time(0, || {
+                    taper::candidate(
+                        &schedule[end],
+                        &schedule[index..end],
+                        ctx.cutter.profile().max_radius(),
+                        ctx.tolerance.total(),
+                    )
+                })
+                .map(|slab| Trial::Taper(Box::new(slab)))
             } else {
                 None
             };
             let accepted = if let Some(trial) = trial {
                 let prepare = if self.recipe.goal.traversal == Traversal::Compare {
+                    work.proposals = proposals::Proposals::comparing();
                     Self::prepare_compare
                 } else {
                     Self::prepare_direct
@@ -532,8 +535,9 @@ impl LivePattern<'_> {
                     model,
                     &mut prepared,
                     &mut progress,
-                    &mut clock,
+                    &mut work,
                 )?;
+                work.proposals = proposals::Proposals::default();
                 match kept {
                     Some(KeptOrder::DepthFirst) => used.depth_first += 1,
                     Some(KeptOrder::LevelFirst) | None => used.level_first += 1,
@@ -543,18 +547,18 @@ impl LivePattern<'_> {
                 false
             };
             if !accepted {
-                for (index, scheduled) in (first..).zip(&schedule[index..=end]) {
+                for (offset, scheduled) in schedule[index..=end].iter().enumerate() {
                     self.prepare_level(
                         ctx,
                         judge,
-                        index,
+                        first + offset,
                         scheduled,
                         heights,
                         model,
                         &mut prepared,
                         &mut progress,
-                        &mut clock,
-                        LevelAdmission::Standard,
+                        &mut work,
+                        LevelAdmission::Standard(&schedule[index + offset + 1..]),
                     )?;
                 }
             }
@@ -623,7 +627,7 @@ impl LivePattern<'_> {
                     .map_err(|_| "Prepared terminal retract has no clear axial column")?;
             }
         }
-        clock.report(&ctx.op.0);
+        work.report(&ctx.op.0);
         let floor_note = self
             .recipe
             .floor_clearance_note(&prepared.stream, ctx.cutter.profile().max_radius());
@@ -658,7 +662,7 @@ impl LivePattern<'_> {
         model: PostedModel,
         prepared: &mut prepared::Schedule,
         progress: &mut CutProgress,
-        clock: &mut StageClock,
+        work: &mut Preparation,
     ) -> Result<Option<KeptOrder>, PreparationError> {
         let base = usual
             .iter()
@@ -686,7 +690,7 @@ impl LivePattern<'_> {
                 model,
                 prepared,
                 progress,
-                clock,
+                work,
                 bounds,
                 observation_level,
             )
@@ -723,8 +727,8 @@ impl LivePattern<'_> {
                     model,
                     &mut canonical,
                     &mut original,
-                    clock,
-                    LevelAdmission::Standard,
+                    work,
+                    LevelAdmission::Standard(&usual[offset + 1..]),
                 )
                 .map_err(|error| error.into_plan_error(ctx))?;
             }
@@ -787,7 +791,7 @@ impl LivePattern<'_> {
                     model,
                     prepared,
                     progress,
-                    clock,
+                    work,
                     bounds,
                     observation_level,
                 )?
@@ -834,7 +838,7 @@ impl LivePattern<'_> {
         model: PostedModel,
         prepared: &mut prepared::Schedule,
         progress: &mut CutProgress,
-        clock: &mut StageClock,
+        work: &mut Preparation,
     ) -> Result<Option<KeptOrder>, PreparationError> {
         let base = usual
             .iter()
@@ -860,7 +864,7 @@ impl LivePattern<'_> {
                     model,
                     &mut branch,
                     &mut candidate,
-                    clock,
+                    work,
                     bounds,
                     Some(reserve),
                 );
@@ -935,7 +939,7 @@ impl LivePattern<'_> {
         model: PostedModel,
         branch: &mut prepared::Schedule,
         candidate: &mut CutProgress,
-        clock: &mut StageClock,
+        work: &mut Preparation,
         bounds: chipwise_geom::Aabb2,
         direct_reserve: Option<f64>,
     ) -> Result<bool, PreparationError> {
@@ -962,7 +966,7 @@ impl LivePattern<'_> {
                         model,
                         schedule,
                         candidate,
-                        clock,
+                        work,
                         LevelAdmission::Shoulder { accepted },
                     )?;
                     if !accepted {
@@ -1012,7 +1016,7 @@ impl LivePattern<'_> {
             model,
             branch,
             candidate,
-            clock,
+            work,
             LevelAdmission::Core {
                 target: &trial.floor_target,
                 scoped: trial.core.is_some(),
@@ -1040,7 +1044,7 @@ impl LivePattern<'_> {
                 model,
                 branch,
                 candidate,
-                clock,
+                work,
                 LevelAdmission::Wall {
                     target: &wall.section.removable,
                     observe: direct_reserve.is_none(),
@@ -1063,7 +1067,7 @@ impl LivePattern<'_> {
             );
             let mut budget = taper::COVERAGE_BOX_BUDGET;
             for (depth, target) in targets {
-                if !clock.time(2, || {
+                if !work.time(2, || {
                     taper::target_clear(
                         ctx,
                         judge.stock(),
@@ -1093,7 +1097,7 @@ impl LivePattern<'_> {
                 model,
                 branch,
                 candidate,
-                clock,
+                work,
                 LevelAdmission::Continuation(bounds),
             )? {
                 return Ok(false);
@@ -1114,7 +1118,7 @@ impl LivePattern<'_> {
         model: PostedModel,
         prepared: &prepared::Schedule,
         progress: &CutProgress,
-        clock: &mut StageClock,
+        work: &mut Preparation,
         bounds: chipwise_geom::Aabb2,
         observation_level: chipwise_ops_prismatic::adaptive::RoughingLevel,
     ) -> Result<Option<StagedTrial>, PlanError> {
@@ -1135,7 +1139,7 @@ impl LivePattern<'_> {
                     model,
                     &mut branch,
                     &mut candidate,
-                    clock,
+                    work,
                     bounds,
                     None,
                 )
@@ -1197,7 +1201,7 @@ impl LivePattern<'_> {
         model: PostedModel,
         prepared: &mut prepared::Schedule,
         progress: &mut CutProgress,
-        clock: &mut StageClock,
+        work: &mut Preparation,
         admission: LevelAdmission<'_>,
     ) -> Result<bool, PreparationError> {
         ctx.cancellation
@@ -1211,7 +1215,7 @@ impl LivePattern<'_> {
         let wall = matches!(admission, LevelAdmission::Wall { .. });
         let local_core = matches!(admission, LevelAdmission::Core { scoped: true, .. });
         let restricted = wall || local_core;
-        let mut level = clock.time(1, || self.recipe.level(ctx, index, scheduled))?;
+        let mut level = work.time(1, || self.recipe.level(ctx, index, scheduled))?;
         // The judge carries the one stock model: the incoming stock
         // after every accepted move.
         let cut_here = progress.cut_depths.contains(&level.depth.to_bits());
@@ -1225,9 +1229,9 @@ impl LivePattern<'_> {
             if target.components().is_empty() {
                 return Ok(false);
             }
-            clock.time(1, || self.recipe.taper_wall(ctx, judge, &mut level, target))?;
+            work.time(1, || self.recipe.taper_wall(ctx, judge, &mut level, target))?;
         } else if !(self.recipe.goal.rest && level.section.removable_polylines.is_empty()) {
-            clock.time(1, || {
+            work.time(1, || {
                 self.recipe.roll(
                     ctx,
                     judge,
@@ -1250,7 +1254,7 @@ impl LivePattern<'_> {
             // the blank top covers its flute at the raised poses as well.
             let top = heights.blank_top;
             if cap < top
-                && !clock.time(1, || {
+                && !work.time(1, || {
                     let upper_stock = prefix.upper_stock(
                         &self.recipe.goal.frame,
                         bounds,
@@ -1285,15 +1289,25 @@ impl LivePattern<'_> {
         if !shadow.is_empty() {
             level.section = crate::level::shadowed(&level.section, &shadow, level.tool_radius);
         }
-        let plan = clock.time(3, || {
-            crate::level::plan(
-                &level,
-                wall,
-                heights.entry_error,
-                &|| ctx.cancellation.is_cancelled(),
-                &|points, link| heights.level_seconds(&level, points, link),
-            )
-        })?;
+        let following = match admission {
+            LevelAdmission::Standard(rest)
+                if progress.shadows.is_empty() && !cut_here && !cut_below =>
+            {
+                rest
+            }
+            _ => &[][..],
+        };
+        let start = std::time::Instant::now();
+        let plan = work.proposals.plan(
+            ctx,
+            self.recipe,
+            &level,
+            wall,
+            heights,
+            scheduled,
+            following,
+        )?;
+        work.elapsed[3] += start.elapsed();
         let LevelPlan {
             passes,
             entries,
@@ -1305,7 +1319,7 @@ impl LivePattern<'_> {
             // Material outside that scope belongs to the base levels.
             !scheduled.source.refinement() || gap.reason != AdaptiveGapReason::OutsideToolReach
         });
-        let driven = clock.time(4, || {
+        let driven = work.time(4, || {
             self.drive_level(
                 ctx,
                 judge,

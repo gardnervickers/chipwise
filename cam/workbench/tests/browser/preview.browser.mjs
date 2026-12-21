@@ -711,7 +711,7 @@ test('Face Contours keeps its picks, undo and explicit confirmation in a short p
     await page.getByRole('button', {name:'Face Contours', exact:true}).click();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
-      return S.features.get(viewport.active)?.length && S.geo?.editor.draft?.kind === 'faceContours';
+      return S.features.get(viewport.active)?.length && S.geometryEditors.get(S.selected)?.editor.draft?.kind === 'faceContours';
     });
     const filter = page.getByLabel('Loops', {exact:true});
     const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
@@ -726,14 +726,14 @@ test('Face Contours keeps its picks, undo and explicit confirmation in a short p
       const r = viewport.canvas.getBoundingClientRect();
       const detail = {x:r.left + top.x, y:r.top + top.y};
       viewport.dispatchEvent(new CustomEvent('click', {detail}));
-      const faces = S.geo.editor.draft.faces;
+      const faces = S.geometryEditors.get(S.selected).editor.draft.faces;
       select.value = 'outer';
       select.dispatchEvent(new Event('change', {bubbles:true}));
       return faces;
     });
     assert.equal(picked.length, 1);
     const state = () => page.evaluate(() => {
-      const {faces, loops} = window.__workbench.S.geo.editor.draft;
+      const {faces, loops} = window.__workbench.S.geometryEditors.get(window.__workbench.S.selected).editor.draft;
       return {faces, loops};
     });
     assert.deepEqual(await state(), {faces:picked, loops:'outer'});
@@ -756,7 +756,7 @@ test('Face Contours keeps its picks, undo and explicit confirmation in a short p
     const preview = await previewStarted(page);
     const saved = await page.waitForFunction(() => {
       const {S} = window.__workbench;
-      return S.geo?.editor.draft?.message || !S.geo?.editor.draft;
+      return S.geometryEditors.get(S.selected)?.editor.draft?.message || !S.geometryEditors.get(S.selected)?.editor.draft;
     });
     assert.equal(await saved.jsonValue(), true);
     const changed = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops[0].targets?.faceContours?.faces?.length === 1);
@@ -765,7 +765,7 @@ test('Face Contours keeps its picks, undo and explicit confirmation in a short p
     // A saved recipe used to hide every other selection method. Trying a
     // different method can be cancelled without deleting the saved recipe.
     const choices = page.locator('.pbody .geo-choice');
-    for (const name of ['Edges','Faces']) {
+    for (const name of ['Edges','Wall faces']) {
       await choices.getByRole('button', {name, exact:true}).click();
       const replace = selection.getByRole('button', {name:'Replace Face Contours', exact:true});
       await replace.waitFor();
@@ -816,6 +816,78 @@ test('adding the last coplanar face keeps the draft commit target in place', {sk
   }
 });
 
+test('Adaptive floor picks stay with their toolpath across operation switches', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op:rough} = await cube(page, {kind:'adaptive', name:'First roughing', toolId:'em6'});
+    const jobUrl = new URL(`/api/jobs/${jobId}`, url).href;
+    await expectOk(await page.request.post(`${jobUrl}/ops`, {data:{
+      kind:'adaptive', setup:'top', name:'Second roughing', toolId:'em6',
+    }}));
+    const start = await jobWhen(page, url, jobId, (job) => job.setups[0].ops.length === 2);
+    const second = start.setups[0].ops.find(({id}) => id !== rough.id);
+    const original = await documentOf(page, url, jobId);
+    await page.goto(`${url}#job=${jobId}`);
+    const open = async (name) => {
+      await page.getByRole('button', {name}).click();
+      await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+    };
+    const startSet = () => page.locator('.geo-choice').getByRole('button', {name:'Faces', exact:true}).click();
+    const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
+    const draft = () => page.evaluate(() => {
+      const {S} = window.__workbench;
+      return S.geometryEditors.get(S.selected)?.editor.draft ?? null;
+    });
+    await open(/First roughing/);
+    await page.locator('#cube [data-v=top]').click();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.length > 0;
+    });
+    await startSet();
+    const [x, y] = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const {min, max} = S.job.setups[0].partBounds;
+      const p = viewport.project([(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]]);
+      const r = viewport.canvas.getBoundingClientRect();
+      return [r.left + p.x, r.top + p.y];
+    });
+    await page.mouse.click(x, y);
+    const first = await draft();
+    assert.equal(first.faces.length, 1);
+
+    await open(/Second roughing/);
+    assert.equal(await draft(), null);
+    await startSet();
+    await page.mouse.click(x, y);
+    const secondDraft = await draft();
+    assert.equal(secondDraft.faces.length, 1);
+    await open(/First roughing/);
+    assert.deepEqual(await draft(), first);
+    await page.getByRole('button', {name:'Undo pick'}).click();
+    assert.deepEqual((await draft()).faces, []);
+    await page.getByRole('button', {name:'Redo pick'}).click();
+    assert.deepEqual((await draft()).faces, first.faces);
+    await open(/Second roughing/);
+    assert.deepEqual(await draft(), secondDraft);
+    await selection.getByRole('button', {name:'Cancel', exact:true}).click();
+    assert.equal(await draft(), null);
+    await open(/First roughing/);
+    assert.deepEqual((await draft()).faces, first.faces);
+    assert.deepEqual(await documentOf(page, url, jobId), original);
+    const before = await readJob(page, url, jobId);
+    assert.deepEqual([before.rev, before.planRevision], [start.rev, start.planRevision]);
+
+    await page.getByRole('button', {name:'Apply', exact:true}).click();
+    const changed = await jobWhen(page, url, jobId, (job) => job.rev > start.rev);
+    const faceIds = (faces) => faces.map((face) => String(face).replace(/^face-/, ''));
+    assert.deepEqual(faceIds(changed.setups[0].ops.find(({id}) => id === rough.id).targets.faces), faceIds(first.faces));
+    assert.deepEqual(changed.setups[0].ops.find(({id}) => id === second.id).targets, second.targets);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Apply from Passes saves a picked floor in one edit', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
@@ -838,7 +910,7 @@ test('Apply from Passes saves a picked floor in one edit', {skip:!url && 'set CH
     assert.equal(writes[0].commands.length, 1);
     await page.waitForFunction(() => {
       const {S} = window.__workbench;
-      return !S.preview && !S.geo?.editor.draft && !S.selected;
+      return !S.preview && !S.geometryEditors.get(S.selected)?.editor.draft && !S.selected;
     });
   } finally {
     await browser.close();
@@ -854,10 +926,10 @@ test('remove a deselected floor without changing the toolpath settings', {skip:!
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Seats/}).click();
     await page.getByRole('tab', {name:/Geometry/}).click();
-    await page.getByRole('button', {name:'Edit 3 faces', exact:true}).click();
+    await page.getByRole('button', {name:'Edit Floor · 3 faces', exact:true}).click();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
-      return S.features.get(viewport.active)?.length && S.geo?.editor.draft?.faces.length === 3;
+      return S.features.get(viewport.active)?.length && S.geometryEditors.get(S.selected)?.editor.draft?.faces.length === 3;
     });
     // The wide shoulder between two pilots in setup coordinates, projected through the current view.
     const [x,y] = await page.evaluate(() => {
@@ -868,7 +940,7 @@ test('remove a deselected floor without changing the toolpath settings', {skip:!
     const commit = page.getByRole('button', {name:'Preview changes', exact:true});
     const fixed = await commit.boundingBox();
     await page.mouse.click(x,y);
-    await page.waitForFunction(() => window.__workbench.S.geo?.editor.draft?.faces.length === 2);
+    await page.waitForFunction(() => window.__workbench.S.geometryEditors.get(window.__workbench.S.selected)?.editor.draft?.faces.length === 2);
     assert.deepEqual(await commit.boundingBox(), fixed);
     await commit.click();
     const preview = await previewStarted(page);
@@ -1289,7 +1361,7 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     if (first === 'edge-18') await page.keyboard.press('Shift+Tab');
     assert.equal(await aimed(), 'edge-18');
     await page.mouse.click(edgeX,edgeY);
-    const draft = () => page.evaluate(() => window.__workbench.S.geo.editor.draft);
+    const draft = () => page.evaluate(() => window.__workbench.S.geometryEditors.get(window.__workbench.S.selected).editor.draft);
     const firstEdge = (await draft()).chain;
     assert.deepEqual(firstEdge.edges, ['edge-18']);
     const fieldTop = () => page.getByLabel('Start extension').evaluate(el =>

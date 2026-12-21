@@ -1,5 +1,5 @@
-// The Geometry tab's face sets and edge chains on the real part: the one
-// draft (S.geo, drawn by ui/GeometryEditor.tsx from lib/geometryEdit.ts),
+// The Geometry tab's face sets and edge chains on the real part: the
+// operation's draft (drawn by ui/GeometryEditor.tsx from lib/geometryEdit.ts),
 // what a click on the part does to it, saving it, and what the part shows.
 // The draft is the only copy of an item being picked: the toolpath's
 // targets change only when it is added or saved, and a save the server
@@ -26,10 +26,39 @@ import { update } from './view.ts';
 import type { Job } from '../types.ts';
 
 export function geometryEditor(op: any): Editor {
-  return S.geo?.op === op.id ? S.geo.editor : idleEditor;
+  return S.geometryEditors.get(op.id)?.editor ?? idleEditor;
 }
 
-export const geometrySaving = (op: any) => S.geoSave?.op === op.id;
+export const geometrySaving = (op: any) => S.geometrySaves.has(op.id);
+
+// Ordinary planning snapshots replace the operation objects. A draft is
+// tied to its authored selection, setup and model, across those snapshots
+// and across a preview fork. Attaching another job resets the editor map.
+function geometryContext(op: any): string {
+  const setupId = S.doc.opSetup.get(op.id);
+  const setup = S.job?.setups.find(({id}) => id === setupId);
+  const file = S.job?.file;
+  const role = primaryRole(S.manifest?.kind(op.kind)?.schema?.targets) as GeometryRole | undefined;
+  return JSON.stringify([file?.sha256, file?.modelBounds, setupId, setup?.frame,
+    op.kind, op.orientation, selectionMeaning(role, op.params), op.targets, targetsOf(op)]);
+}
+
+export function reconcileGeometryEditors() {
+  for (const [id, entry] of S.geometryEditors) {
+    const op = S.doc.ops.get(id);
+    if (op && geometryContext(op) === entry.context) continue;
+    S.geometryEditors.delete(id);
+    if (S.geoHover?.op === id) S.geoHover = null;
+    if (S.geometryTab === id) S.geoAim = null;
+  }
+}
+
+export function geometryDraftOperations() {
+  return [...S.geometryEditors].flatMap(([id, {editor}]) => {
+    const op = editor.draft && S.doc?.ops.get(id);
+    return op ? [op] : [];
+  });
+}
 
 export function geometryCaps(op: any): Caps {
   const {primary, chain} = geometryWorkflow(op);
@@ -120,7 +149,7 @@ export function geometrySources(op: any) {
 // Clicks on the part go to the draft while the Geometry tab is open and no
 // other selection box or pick has them.
 export function geometryLive(op: any) {
-  return Boolean(op && S.geo?.op === op.id && S.geo.editor.draft && S.geometryTab === op.id
+  return Boolean(op && geometryEditor(op).draft && S.geometryTab === op.id
     && !S.cutLive && !S.live && !S.valuePick && !S.orientPick && !activeChain(op));
 }
 
@@ -131,9 +160,13 @@ function takeClicks() {
 }
 
 export function setGeometryEditor(op: any, next: Editor) {
-  if (next.draft && !geometryEditor(op).draft) takeClicks();
-  if (!next.draft || next.draft !== geometryEditor(op).draft) S.geoHover = null;
-  S.geo = {op:op.id, editor:next};
+  const previous = S.geometryEditors.get(op.id);
+  if (next.draft && !previous?.editor.draft) takeClicks();
+  if (!next.draft || next.draft !== previous?.editor.draft) S.geoHover = null;
+  if (next.draft || next.hideSaved) {
+    const context = next.draft && previous?.editor.draft ? previous.context : geometryContext(op);
+    S.geometryEditors.set(op.id, {editor:next, context});
+  } else S.geometryEditors.delete(op.id);
   S.geoAim = null;
   showPicks();
   update();
@@ -312,7 +345,7 @@ export function reuseSurfaceAssignmentFaces(op: any, faces: FaceId[]) {
 
 export function saveSurfaceAssignment(op: any, job: Job) {
   const draft = surfaceAssignmentDraft(op);
-  if (!draft) return;
+  if (!draft || geometrySaving(op)) return;
   const faces = surfaceMembership(op, draft.faces);
   if (!faces) return;
   const stored: GroupOverride[] = op.groupOverrides ?? [];
@@ -336,13 +369,13 @@ export function saveSurfaceAssignment(op: any, job: Job) {
   } else rows.push(entry);
   const write = writeGeometryGroups(op, rows, `Edit ${surfaceActions[draft.role]} group`, job);
   if (!write) return;
-  const save = {op:op.id, accepted:false};
-  S.geoSave = save;
+  const save = {accepted:false};
+  S.geometrySaves.set(op.id, save);
   update();
   void write.then((result) => {
     save.accepted = Boolean(result);
-    if (S.geoSave !== save) return;
-    S.geoSave = null;
+    if (S.geometrySaves.get(op.id) !== save) return;
+    S.geometrySaves.delete(op.id);
     if (result && surfaceAssignment === draft) {
       surfaceAssignment = null;
       selectGeometryGroup(op, entry);
@@ -806,12 +839,13 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
 
 // ---------- saving ----------
 
-// Apply can submit the selected item directly when there's a single clear
-// choice. Keep the explicit choices for replacing geometry and widening a seat.
+// Apply can submit one draft directly while its operation is selected.
+// Additional drafts and choices such as replacing geometry require confirmation.
 export function geometryForApply() {
-  const op = S.geo && S.doc?.ops.get(S.geo.op);
+  const drafts = geometryDraftOperations();
+  const op = drafts.length === 1 && drafts[0].id === S.selected ? drafts[0] : null;
   const draft = op && geometryEditor(op).draft;
-  if (!draft || S.geoSave || S.orientPick || !ready(draft, geometryCaps(op))) return null;
+  if (!draft || S.geometrySaves.size || S.orientPick || !ready(draft, geometryCaps(op))) return null;
   const targets = targetsOf(op);
   if (replacesGeometry(draft, targets) || seatPicks(op)) return null;
   const edit = applyDraft(targets, geometryItems(op), draft);
@@ -840,34 +874,40 @@ export function reverseSavedChain(op: any, index: number) {
 }
 
 export function saveDraft(op: any, edit: TargetEdit, draft: Draft, alignment?: Draft['alignment']) {
+  if (geometrySaving(op) || geometryEditor(op).draft !== draft) return;
   const baseRev = S.preview ? null : S.job?.rev;
-  const save = {op:op.id, accepted:false};
-  S.geoSave = save;
+  const save = {accepted:false};
+  S.geometrySaves.set(op.id, save);
+  const active = () => S.geometrySaves.get(op.id) === save && geometryEditor(op).draft === draft;
+  const currentGeometry = () => {
+    const current = S.doc?.ops.get(op.id);
+    return active() && current && geometryContext(current) === S.geometryEditors.get(op.id)?.context;
+  };
   let message = '';
   update();
   const label = alignment ? 'Align tool and select floor' : draft.index == null ? 'Add geometry' : 'Change geometry';
   void previewEdit(label, async (id) => {
     try {
       if (baseRev != null && S.preview?.baseRev !== baseRev) throw new Error('The job changed while this geometry was being picked.');
+      if (!currentGeometry()) throw new Error('The job changed. Pick the geometry again.');
       if (alignment) {
-        const active = () => S.geoSave === save && S.geo?.editor.draft === draft;
         if (baseRev == null && S.job?.rev !== alignment.revision) throw new Error('The job changed. Pick the floor again.');
-        return await writeDirection(id, op.id, {face:`face-${faceKey(alignment.face)}`}, {active, also:edit});
+        return await writeDirection(id, op.id, {face:`face-${faceKey(alignment.face)}`}, {active:currentGeometry, also:edit});
       }
-      return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]);
+      return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}], S.job?.rev);
     }
     catch (error: any) { message = error.message; throw error; }
   }).then((result) => {
     save.accepted = Boolean(result);
-    if (S.geoSave !== save) return;
-    S.geoSave = null;
-    const editor = geometryEditor(op);
-    if (result) {
-      if (editor.draft === draft) S.geo = {op:op.id, editor:{...editor, draft:null}};
-    } else if (editor.draft === draft) {
-      S.geo = {op:op.id, editor:{...editor, draft:{...draft, message:message || 'Not saved.'}}};
+    if (S.geometrySaves.get(op.id) !== save) return;
+    S.geometrySaves.delete(op.id);
+    const entry = S.geometryEditors.get(op.id);
+    if (entry?.editor.draft === draft) {
+      if (!result) entry.editor = {...entry.editor, draft:{...draft, message:message || 'Not saved.'}};
+      else if (entry.editor.hideSaved) entry.editor = {...entry.editor, draft:null};
+      else S.geometryEditors.delete(op.id);
     }
-    S.geoAim = null;
+    if (S.geometryTab === op.id) S.geoAim = null;
     showPicks();
     update();
   });

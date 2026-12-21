@@ -37,6 +37,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
       {action:'settings', body:{machine:{profileId:'generic-mill'}}},
       {action:'setup', body:{side:'top'}},
       {action:'add', body:{kind:'contour', setup:'top', toolId:'em6', name:'Profile'}},
+      {action:'add', body:{kind:'facing', setup:'top', toolId:'em6', name:'Face coupon'}},
     ]}}));
     const profileOf = (snapshot) => snapshot.setups.flatMap((s) => s.ops).find((op) => op.name === 'Profile');
     const targets = async (id = jobId) => profileOf(await readJob(page, url, id)).targets ?? null;
@@ -82,6 +83,15 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await page.mouse.move(first.x, first.y);
     await rung.filter({hasText:'+1 edge'}).waitFor();
     await page.mouse.click(first.x, first.y);
+    await shows('1 edge', 'Open');
+
+    await page.getByRole('button', {name:/Face coupon/}).click();
+    await tab.click();
+    await draft.waitFor({state:'detached'});
+    assert.deepEqual(await targets(), before);
+    assert.equal(await shownPreview(page), null);
+    await profile.click();
+    await tab.click();
     await shows('1 edge', 'Open');
 
     // Hover proposes the route along the top face and leaves the draft alone.

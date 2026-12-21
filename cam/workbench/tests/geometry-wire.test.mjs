@@ -15,7 +15,8 @@ const geo = await import('../src/app/geometry.ts');
 const { applyDraft, closeDraft, flipDraftSide, heldFaces, offsetDraft, pickFaces, pickWallRun, placeDraft, reverseDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
 const { opAction } = await import('../src/app/edits.ts');
-const { targetSpec } = await import('../src/app/inspect.ts');
+const { openTab, targetSpec } = await import('../src/app/inspect.ts');
+const { select } = await import('../src/app/select.ts');
 const { onKey } = await import('../src/app/keys.ts');
 
 // A square floor 0..10 in X and Y, its rim as four edges, an upright wall
@@ -39,7 +40,7 @@ const view = {
   setPicking(on, picker) { this.picking = on; this.activePicker = picker; },
   setHighlight(saved = [], hover = [], draft = []) { this.lit = [saved, hover, draft]; },
   setLines(saved = [], labels = [], draft = [], proposed = []) { this.lines = {saved, labels, draft, proposed}; },
-  setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {},
+  setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, emphasize() {},
 };
 setViewport(view);
 
@@ -561,6 +562,51 @@ test('a draft waits while another tab is open and takes clicks again on return',
   assert.deepEqual(draftOf(op).chain.edges, ['edge-0', 'edge-1']);
   assert.deepEqual(op.targets, {});
 });
+
+for (const kind of ['faces', 'chain']) {
+  test(`an unapplied ${kind} draft waits while another toolpath is open`, (t) => {
+    const op = open(false);
+    const other = {...op, id:'other'};
+    S.doc.ops.set(other.id, other);
+    S.doc.opSetup.set(other.id, 'top');
+    S.job.setups[0].ops.push(other);
+    if (kind === 'faces') {
+      const adaptive = {id:'adaptive', name:'Adaptive Roughing', schema:{
+        targets:{faces:['floor'], geometry:geometry('area', 'Machining area')},
+      }};
+      S.manifest.kinds.set(adaptive.id, adaptive);
+      op.kind = adaptive.id;
+    }
+    S.job.planRevision = S.job.rev;
+    const plan = S.cut = {rev:S.job.rev};
+    const job = structuredClone(S.job);
+    const commands = t.mock.method(api, 'commands', async () => assert.fail('Unexpected write'));
+    start(op, kind);
+    view.under = kind === 'faces' ? 'face-1' : null;
+    click(kind === 'faces' ? pointer(5, 5) : pointer(5, 0));
+    const draft = draftOf(op);
+    assert.deepEqual(kind === 'faces' ? draft.faces : draft.chain.edges, kind === 'faces' ? ['face-1'] : ['edge-0']);
+
+    select(other.id);
+    openTab('geometry');
+    assert.equal(draftOf(other), null);
+    assert.equal(view.lit[2].length, 0);
+    assert.equal(view.lines?.draft?.length ?? 0, 0);
+    assert.equal(geo.geometryForApply(), null);
+
+    select(op.id);
+    openTab('geometry');
+    assert.equal(draftOf(op), draft);
+    assert.equal(pickBox(op), 'geometry');
+    assert.equal(geo.geometryHistory(op, false), true);
+    assert.equal(geo.geometryHistory(op, true), true);
+    assert.deepEqual(draftOf(op).faces, draft.faces);
+    assert.deepEqual(draftOf(op).chain, draft.chain);
+    assert.deepEqual(S.job, job);
+    assert.equal(S.cut, plan);
+    assert.equal(commands.mock.callCount(), 0);
+  });
+}
 
 test('the features box shows where the kind declares what a click in it takes, and keeps picks it holds', () => {
   const op = open();

@@ -12,7 +12,7 @@ import { ApiError, api, shapeOpWrites } from '../api.ts';
 import { changeCommands, changeOffer, draftEdit, draftNeeds, incomplete, needsLine, newToolpath, pickedTargets } from '../../contracts/construct.js';
 import { kindChoice } from '../../contracts/features.js';
 import { previewEdit } from './preview.ts';
-import { currentSurfaceAssignment } from './geometry.ts';
+import { currentSurfaceAssignment, geometryDraftOperations } from './geometry.ts';
 import { S, redraw } from './state.ts';
 import type { Preview } from './state.ts';
 import { select } from './select.ts';
@@ -64,8 +64,10 @@ export function applyHold(): {why: string, op?: string, queued?: boolean} | null
     return phase === 'ready' ? {op, why:'Pick a tool direction or cancel the selection'}
       : {op, why:'Checking the tool direction', queued:true};
   }
-  if (S.geoSave && S.doc?.ops.has(S.geoSave.op)) return {why:'Saving geometry', op:S.geoSave.op, queued:true};
-  const picking = S.geo?.editor?.draft && S.doc?.ops.get(S.geo.op);
+  const saving = [...S.geometrySaves.keys()].find((id) => S.doc?.ops.has(id));
+  if (saving) return {why:'Saving geometry', op:saving, queued:true};
+  const picks = geometryDraftOperations();
+  const picking = picks.find(({id}) => id === S.selected) ?? picks[0];
   if (picking) return {why:`${picking.name}: add or cancel the geometry being picked`, op:picking.id};
   const surfaceDraft = currentSurfaceAssignment();
   const surface = surfaceDraft && S.doc?.ops.get(surfaceDraft.op);
