@@ -288,6 +288,162 @@ fn faces_up(triangles: &[Tri]) -> bool {
     z > 0.0
 }
 
+/// Resolve explicit strip bevels from the retained STEP faces. The reported
+/// feature inventory can depend on other solids in the imported product.
+pub(crate) fn picked_planar_chamfers(
+    part: &crate::Part,
+    setup: &Value,
+    picked_faces: &[u64],
+    picked_edges: impl Iterator<Item = usize>,
+) -> Vec<Value> {
+    let edges: std::collections::BTreeSet<_> = picked_edges.collect();
+    if (picked_faces.is_empty() && edges.is_empty()) || part.mesh.get("face_wires").is_none() {
+        return Vec::new();
+    }
+    // Already-resolved templates may be queried without a setup transform.
+    // An explicit proof from the STEP geometry needs that transform.
+    let Ok(project) = setup_transform(setup) else {
+        return Vec::new();
+    };
+    let Ok(rows) = serde_json::from_value(setup["rotation"].clone()) else {
+        return Vec::new();
+    };
+    let faces: HashMap<_, _> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| Some((face["id"].as_u64()?, face)))
+        .collect();
+    let candidates: std::collections::BTreeSet<_> = picked_faces
+        .iter()
+        .copied()
+        .chain(edges.iter().flat_map(|&edge| {
+            part.mesh["edge_face_ids"][edge]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+        }))
+        .collect();
+    candidates
+        .into_iter()
+        .filter_map(|face| {
+            let (lower, upper, group) = planar_strip(part, &faces, face, rows, &project)?;
+            (picked_faces.contains(&face) || edges.contains(&lower) || edges.contains(&upper))
+                .then(|| group.operation())
+        })
+        .collect()
+}
+
+fn planar_strip(
+    part: &crate::Part,
+    faces: &HashMap<u64, &Value>,
+    face: u64,
+    rows: Rows,
+    project: &impl Fn(V3) -> V3,
+) -> Option<(usize, usize, Group)> {
+    // These endpoints and convex-side records come from the B-rep, not
+    // the display polyline. Allow rounding in the setup transform only.
+    const POINT_EPS: f64 = 1e-6;
+    let normal = |id| {
+        let surface = faces.get(&id)?;
+        (surface["kind"] == "plane")
+            .then(|| v3(&surface["direction"]).ok())
+            .flatten()
+            .map(|normal| rotate(&rows, normal))
+    };
+    let slope = normal(face)?;
+    if slope[2] <= 0.01 || slope[2] >= 0.9999 {
+        return None;
+    }
+    let outward = unit([slope[0], slope[1], 0.]).ok()?;
+    let [wire] = part.mesh["face_wires"][face as usize]
+        .as_array()?
+        .as_slice()
+    else {
+        return None;
+    };
+    let [a, b, c, d] = wire.as_array()?.as_slice() else {
+        return None;
+    };
+    let mut level = Vec::new();
+    for edge in [a, b, c, d] {
+        let id = usize::try_from(edge[0].as_u64()?).ok()?;
+        let geometry: EdgeGeometry =
+            serde_json::from_value(part.mesh["chamfer_edges"][id].clone()).ok()?;
+        if geometry.circle.is_some() {
+            return None;
+        }
+        let [a, b] = [project(geometry.start), project(geometry.end)];
+        if (a[2] - b[2]).abs() <= POINT_EPS {
+            level.push((id, a, b, geometry.sides));
+        }
+    }
+    level.sort_by(|a, b| a.1[2].total_cmp(&b.1[2]));
+    let Ok(
+        [
+            (lower, mut a, mut b, lower_sides),
+            (upper, mut c, mut d, upper_sides),
+        ],
+    ): Result<[_; 2], _> = level.try_into()
+    else {
+        return None;
+    };
+    let along = [-outward[1], outward[0], 0.];
+    if dot(along, a) > dot(along, b) {
+        std::mem::swap(&mut a, &mut b);
+    }
+    if dot(along, c) > dot(along, d) {
+        std::mem::swap(&mut c, &mut d);
+    }
+    let depth = c[2] - a[2];
+    let width = dot(outward, a) - dot(outward, c);
+    if depth <= POINT_EPS
+        || width <= POINT_EPS
+        || dot(along, b) - dot(along, a) <= POINT_EPS
+        || (dot(along, a) - dot(along, c)).abs() > POINT_EPS
+        || (dot(along, b) - dot(along, d)).abs() > POINT_EPS
+    {
+        return None;
+    }
+    let angle = chipwise_trig::atan2(width, depth).to_degrees();
+    if !(1. ..89.).contains(&angle)
+        || !upper_sides
+            .iter()
+            .any(|side| side.wall == face && dot(rows[2], side.top_normal) >= 1. - AXIS_TOLERANCE)
+        || !lower_sides.iter().any(|side| {
+            dot(rotate(&rows, side.top_normal), slope) >= 1. - AXIS_TOLERANCE
+                && normal(side.wall).is_some_and(|n| dot(n, outward) >= 1. - AXIS_TOLERANCE)
+        })
+    {
+        return None;
+    }
+    // This direction leaves the material on the left of the lower trim.
+    let path = ChamferPath {
+        edge_id: lower.to_string(),
+        upper_edges: vec![upper.to_string()],
+        start: [a[0], a[1]],
+        end: [b[0], b[1]],
+        arc: None,
+        faces: vec![face],
+        features: Vec::new(),
+        wall_draft: None,
+    };
+    Some((
+        lower,
+        upper,
+        Group {
+            top: c[2],
+            width,
+            angle,
+            filter: "edgeSelection",
+            modeled: true,
+            paths: vec![path],
+            ..Group::default()
+        },
+    ))
+}
+
 fn modeled(
     section: &Section<'_>,
     edges: &[Edge],

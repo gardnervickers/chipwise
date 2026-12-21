@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 mod chamfer;
 mod wall;
-pub(crate) use chamfer::chamfer_edge_data;
+pub(crate) use chamfer::{chamfer_edge_data, picked_planar_chamfers};
 pub(crate) use wall::{picked_counterbore_walls, picked_exterior};
 
 struct Level {

@@ -20,7 +20,7 @@ import { operationPartBounds } from '../app/picking.ts';
 import { inspectCutGaps, inspectTarget } from '../app/machiningTarget.ts';
 import { planWarning, previousTimes } from '../app/feedback.ts';
 import { activeDial, angleInputs, closeDial, commitAngle, dial, directionIndex, toggleDialTurn } from '../app/angle.ts';
-import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolField, toolpathFieldWarnings } from '../app/inspect.ts';
+import { cutData, indexes, needsTargets, openStep, openTab, opGroups, opPickStep, toolChosen, toolField, toolpathFieldWarnings } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { toolTypes } from '../app/shop.ts';
 import { needsLine, scopeSummary } from '../../contracts/construct.js';
@@ -29,7 +29,7 @@ import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
-import { surfaceGroupRole } from '../app/geometry.ts';
+import { partScene, surfaceGroupRole } from '../app/geometry.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
 import { IconButton, Input, cx } from './kit.tsx';
@@ -160,6 +160,9 @@ function Status({op, kind}: {op: any, kind: any}) {
   const entry = r?.code === 'entry_blocked';
   const {xyz:located, attempt, contact} = refusalLocation(r, S.doc.opSetup.get(op.id));
   const motion = attempt?.points?.length > 1;
+  const pickStep = r && !located && !attempt && !contact ? opPickStep() : null;
+  const geometry = pickStep ? partScene(op) : null;
+  const selectedGeometry = geometry && (geometry.saved.length || geometry.savedLines.length) ? geometry : null;
   const cutter = Boolean(attempt?.revolved);
   const reach = r?.entryBlock === 'holder' || r?.entryBlock === 'withdrawal';
   const cutterField = entry && toolField(op)?.key;
@@ -177,8 +180,12 @@ function Status({op, kind}: {op: any, kind: any}) {
         {!motion && !cutter && !contact && located && ' Only the failure location is available.'}
         {contact && ' The red marker shows the clearance witness.'}
       </p>}
-      {(reach || reviewCutter || located || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
+      {(reach || reviewCutter || located || selectedGeometry || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
         {located && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>{motion ? 'Zoom to rejected motion' : cutter ? 'Zoom to checked cutter' : 'Zoom to location'}</button>}
+        {pickStep && selectedGeometry && <button class="btn small" onClick={() => {
+          openTab(pickStep);
+          viewport.dive(selectedGeometry.saved, selectedGeometry.savedLines.flat());
+        }}>Show selected geometry</button>}
         {(reach || reviewCutter) && <button class="btn small" onClick={() => openTools(op)}>{reach ? 'Compare cutters…' : reviewCutter.label}</button>}
         {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup || a.commands ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
       </div>}
@@ -319,7 +326,7 @@ export function OpPane({op: raw}: {op: any}) {
     }
   }
   const setup = S.doc.opSetup.get(op.id);
-  const incomplete = currentPath && op.readouts?.chamferNotes?.length
+  const incomplete = current && op.readouts?.chamferNotes?.length
     ? chamferGaps(op.readouts.chamferNotes, S.job?.setups.find(row => row.id === setup)?.frame)
     : [];
   const cutsCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
@@ -432,8 +439,8 @@ export function OpPane({op: raw}: {op: any}) {
     <div class="pbody">
       {body}
       {incomplete.length > 0 && <div class="sec">
-        <details class="callout">
-          <summary>{op.warning?.text ?? 'Incomplete chamfer'}</summary>
+        <details class="callout" open={op.status === 'skipped'}>
+          <summary>{op.status === 'skipped' ? 'Chamfer omitted' : op.warning?.text ?? 'Incomplete chamfer'}</summary>
           {incomplete.map(({reason, location}) => <p class="note">
             {location && <><b>{location}</b><br /></>}{reason}
           </p>)}

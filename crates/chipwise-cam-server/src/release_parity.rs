@@ -51,7 +51,8 @@ fn compare_release(
         .verify(&document, &plan, &Default::default())
         .unwrap();
 
-    let (job, draft) = crate::read_job_with_draft(part, bytes).unwrap();
+    let (job, draft, machined) = crate::read_job_with_draft(part, bytes).unwrap();
+    let part = machined.as_ref().unwrap_or(part);
     assert_eq!(job.setups[0].work_offset, wcs);
     let web_plan = crate::plan_for_part(part, "cube.step", job).unwrap();
     let planned = &web_plan;

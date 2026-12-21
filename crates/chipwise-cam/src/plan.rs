@@ -20,6 +20,7 @@ mod through_exit;
 pub use operation_geometry::indexed_roughing_floors;
 pub(crate) use operation_geometry::{
     chamfer_edge_data, picked_counterbore_walls, picked_exterior, picked_flats,
+    picked_planar_chamfers,
 };
 pub(crate) use picked_holes::picked_seats;
 pub(crate) use prongs::join_prongs;

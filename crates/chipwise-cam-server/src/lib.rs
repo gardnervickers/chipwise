@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, Planner};
+use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, Planner, bodies};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -160,7 +160,7 @@ pub(crate) fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<J
 
 /// Parse a standalone engine job or the workbench file returned by the HTTP API.
 pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
-    read_job_with_draft(part, bytes).map(|(job, _)| job)
+    read_job_with_draft(part, bytes).map(|(job, _, _)| job)
 }
 
 /// Read a saved workbench draft upload through the versioned job reader.
@@ -169,13 +169,17 @@ fn read_saved_draft(bytes: &[u8]) -> Result<draft::Draft, ApiError> {
     draft::read_draft(file).map_err(ApiError::job_file)
 }
 
-fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::Draft>), String> {
+fn read_job_with_draft(
+    part: &Part,
+    bytes: &[u8],
+) -> Result<(Job, Option<draft::Draft>, Option<Part>), String> {
     let file: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if !file["engine"].is_object() {
         let job =
             chipwise_cam::authoring::read_job_value(file).map_err(|error| error.to_string())?;
         job.check_step_frame(part)?;
-        return Ok((job, None));
+        let machined = bodies::machined(part, &job.bodies)?;
+        return Ok((job, None, machined));
     }
     let draft = draft::read_draft(file).map_err(|error| error.to_string())?;
     draft.engine.check_step_frame(part)?;
@@ -187,7 +191,12 @@ fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::
             .collect::<Vec<_>>()
             .join("\n"));
     }
-    Ok((draft.prepare_for_plan(part)?, Some(draft)))
+    // As with a reopened workbench job, resolve picks and setup geometry
+    // against the retained part. Planning separately applies stock and
+    // fixture roles to the job.
+    let machined = bodies::machined(part, &draft.engine.bodies)?;
+    let job = draft.prepare_for_plan(machined.as_ref().unwrap_or(part))?;
+    Ok((job, Some(draft), machined))
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
@@ -281,7 +290,8 @@ fn post_job(
 }
 
 pub fn post_for_part(part: &Part, filename: &str, job: Job) -> Result<PostResult, String> {
-    post_for_part_with_draft(part, filename, job, None)
+    let machined = bodies::machined(part, &job.bodies)?;
+    post_for_part_with_draft(machined.as_ref().unwrap_or(part), filename, job, None)
 }
 
 /// Post a standalone or saved workbench job with its operation display labels.
@@ -291,11 +301,16 @@ pub fn post_job_file_for_part(
     bytes: &[u8],
     post: Option<&str>,
 ) -> Result<PostResult, String> {
-    let (mut job, draft) = read_job_with_draft(part, bytes)?;
+    let (mut job, draft, machined) = read_job_with_draft(part, bytes)?;
     if let Some(post) = post {
         job.postprocessor = post.into();
     }
-    post_for_part_with_draft(part, filename, job, draft.as_ref())
+    post_for_part_with_draft(
+        machined.as_ref().unwrap_or(part),
+        filename,
+        job,
+        draft.as_ref(),
+    )
 }
 
 fn post_for_part_with_draft(

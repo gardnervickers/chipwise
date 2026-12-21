@@ -32,7 +32,8 @@ pub fn write_aligned_job_parts(
     job_file: &[u8],
     out: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let (job, draft) = read_job_with_draft(part, job_file)?;
+    let (job, draft, machined) = read_job_with_draft(part, job_file)?;
+    let part = machined.as_ref().unwrap_or(part);
     let planned = plan_for_part(part, filename, job)?;
     let labels = DiagnosticLabels::new(draft.as_ref(), Some(&planned));
     write_alignment(part, &planned, &labels, out)

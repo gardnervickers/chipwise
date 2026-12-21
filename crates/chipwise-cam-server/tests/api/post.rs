@@ -111,7 +111,12 @@ fn cli_post_refuses_an_operation_of_an_unknown_kind() {
 
 /// Post the saved job through the web workbench and the CLI library entry
 /// and require one decision: the same blocked reasons, or the same NC.
-async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
+async fn assert_web_and_cli_release_agree(
+    job: &Job,
+    revision: u64,
+    step: &[u8],
+    filename: &str,
+) -> Value {
     let report = job.verify(revision).await;
     // Post as the workbench does: its program number and file name, and no
     // post options, so the job's own are the ones posted and replayed.
@@ -120,7 +125,7 @@ async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
     let web = json_request(
         "POST",
         &job.path("/post"),
-        json!({"programNumber":"O1001", "fileName":"test-cube", "split":"perSetup",
+        json!({"programNumber":"O1001", "fileName":filename.strip_suffix(".step").unwrap(), "split":"perSetup",
             "post":post}),
         Some(revision),
         StatusCode::OK,
@@ -136,8 +141,8 @@ async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
         );
     }
     let saved = serde_json::to_vec(&get(&job.path("/file")).await).unwrap();
-    let part = chipwise_cam::analyse_step(CUBE).unwrap();
-    let cli = chipwise_cam_server::post_job_file_for_part(&part, "test-cube.step", &saved, None);
+    let part = chipwise_cam::analyse_step(step).unwrap();
+    let cli = chipwise_cam_server::post_job_file_for_part(&part, filename, &saved, None);
     let export = &web["export"];
     if export["eligible"] == true {
         let cli = cli.unwrap_or_else(|error| panic!("CLI blocked what the web posted: {error}"));
@@ -186,7 +191,44 @@ async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
 async fn web_and_cli_export_share_one_release_decision() {
     let job = Job::cube().await;
     job.plan(1).await;
-    let posted = assert_web_and_cli_release_agree(&job, 1).await;
+    let posted = assert_web_and_cli_release_agree(&job, 1, CUBE, "test-cube.step").await;
+    assert_eq!(posted["export"]["eligible"], true, "{}", posted["export"]);
+}
+
+#[tokio::test]
+async fn compound_stock_body_chamfer_posts_the_same_program_in_web_and_cli() {
+    const STEP: &[u8] = include_bytes!("../fixtures/interrupted-bevel-stock.step");
+    let filename = "interrupted-bevel-stock.step";
+    let job = Job::upload_empty(filename, STEP).await;
+    job.planned(1).await;
+    let stock = job.edit("PUT", "/bodies", json!({"stock":"0.1"}), 1).await;
+    let added = job
+        .edit(
+            "POST",
+            "/commands",
+            json!({"commands":[
+                {"action":"settings","body":{"machine":{"profileId":"generic-mill"},"workholding":"none"}},
+                {"action":"setup","body":{"side":"top"}},
+                {"action":"add","body":{"kind":"chamfer","setup":"top","toolId":"cm6"}}
+            ]}),
+            rev(&stock),
+        )
+        .await;
+    let opened = job.planned(rev(&added)).await;
+    let id = opened["setups"][0]["ops"][0]["id"].as_str().unwrap();
+    let selected = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"targets":{"faces":["face-2","face-8"]}}),
+            rev(&opened),
+        )
+        .await;
+    let revision = rev(&selected);
+    let planned = job.plan(revision).await;
+    let op = &planned["setups"][0]["ops"][0];
+    assert_eq!(op["status"], "generated", "{op}");
+    let posted = assert_web_and_cli_release_agree(&job, revision, STEP, filename).await;
     assert_eq!(posted["export"]["eligible"], true, "{}", posted["export"]);
 }
 
