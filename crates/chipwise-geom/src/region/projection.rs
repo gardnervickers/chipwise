@@ -94,6 +94,7 @@ pub(crate) fn union(
         intersections: BTreeMap::new(),
     };
     let mut events = Vec::new();
+    let mut shadows = Vec::new();
     for (mut edge, sides) in incidence {
         match sides {
             1 => {}
@@ -101,11 +102,20 @@ pub(crate) fn union(
             _ => continue,
         }
         let candidate = Candidate::new(edge, &vertices);
+        shadows.clear();
+        covering_triangles.overlapping(&candidate.bounds, &mut |triangle| {
+            if let Some(s) = Shadow::new(candidate.points, &vertices, triangle) {
+                shadows.push(s);
+            }
+        });
+        if remove_hidden(&mut shadows) {
+            continue;
+        }
         events.clear();
         events.extend(candidate.endpoints().map(|at| Event { at, change: 0 }));
-        covering_triangles.overlapping(&candidate.bounds, &mut |triangle| {
-            candidate.events(triangle, &mut points, &mut events)
-        })?;
+        for shadow in &shadows {
+            candidate.events(shadow.triangle, &mut points, &mut events)?;
+        }
 
         events.sort_unstable_by(|a, b| {
             candidate
@@ -128,6 +138,122 @@ pub(crate) fn union(
     }
 
     stitch(outline, &points, scale)
+}
+
+// Clip a + t*(b-a) against a triangle. With CCW vertices each
+// half-plane requires its affine determinant to be nonnegative.
+#[derive(Clone, Copy)]
+struct Interval {
+    lo: f64,
+    hi: f64,
+}
+
+impl Interval {
+    const ALL: Self = Self { lo: 0., hi: 1. };
+
+    // u and v bound the half-plane determinant at each endpoint.
+    // Bound its zero inward for a proof of coverage, outward for a
+    // possible intersection. Round the positive divisor first and the
+    // ratio second. Neither bound is used as a boundary coordinate.
+    fn clip(&mut self, u: f64, v: f64, inside: bool) {
+        if u < 0.0 && v < 0.0 {
+            self.hi = -1.0;
+        } else if u < 0.0 {
+            self.lo = self.lo.max(if inside {
+                (-u / (v - u).next_down()).next_up()
+            } else {
+                (-u / (v - u).next_up()).next_down()
+            });
+        } else if v < 0.0 {
+            self.hi = self.hi.min(if inside {
+                (u / (u - v).next_up()).next_down()
+            } else {
+                (u / (u - v).next_down()).next_up()
+            });
+        }
+    }
+}
+
+struct Shadow<'a> {
+    triangle: &'a ProjectedTriangle,
+    // All possible events, including collinear splits and point touches.
+    outer: Interval,
+    // Strictly inside all three half-planes, or empty.
+    inner: Interval,
+}
+
+impl<'a> Shadow<'a> {
+    fn new(
+        edge: [Point2; 2],
+        vertices: &[Point2],
+        triangle: &'a ProjectedTriangle,
+    ) -> Option<Self> {
+        let mut outer = Interval::ALL;
+        let mut inner = Interval::ALL;
+        for [i, j] in triangle_edges(triangle.ids) {
+            let a = vertices[i];
+            let b = vertices[j];
+            // Each product has three roundings (two differences and
+            // a multiplication), followed by one subtraction. Even
+            // allowing an EPSILON per rounding, the absolute error is
+            // below 8 EPSILON times the sum of the rounded magnitudes.
+            // The power-of-two normalization in union keeps nonzero
+            // differences >= 2^-200 and products >= 2^-400. Use twice
+            // that error bound and round out, including at exact zero.
+            let [u, v] = edge.map(|p| {
+                let left = (b.x - a.x) * (p.y - a.y);
+                let right = (b.y - a.y) * (p.x - a.x);
+                let det = left - right;
+                let err = 16.0 * f64::EPSILON * (left.abs() + right.abs());
+                [(det - err).next_down(), (det + err).next_up()]
+            });
+            outer.clip(u[1], v[1], false);
+            if outer.hi < outer.lo {
+                return None;
+            }
+            inner.clip(u[0], v[0], true);
+        }
+        Some(Self {
+            triangle,
+            outer,
+            inner,
+        })
+    }
+}
+
+// Remove triangles only where a retained triangle, or a chain of
+// overlapping ones, proves the candidate strictly inside their union.
+fn remove_hidden(shadows: &mut Vec<Shadow<'_>>) -> bool {
+    shadows.sort_unstable_by(|a, b| {
+        a.outer
+            .lo
+            .total_cmp(&b.outer.lo)
+            .then_with(|| b.outer.hi.total_cmp(&a.outer.hi))
+    });
+    // Keep just one connected span. Forgetting a span costs extra
+    // exact checks, never coverage. Process wider ties first so a
+    // dense fan can discard the crossings buried in its interior.
+    let mut cover: Option<Interval> = None;
+    shadows.retain(|s| {
+        if let Some(c) = cover
+            && c.lo <= s.outer.lo
+            && s.outer.hi <= c.hi
+        {
+            return false;
+        }
+        let r = s.inner;
+        if r.lo < r.hi {
+            cover = Some(match cover {
+                Some(c) if c.hi >= r.lo && r.hi >= c.lo => Interval {
+                    lo: c.lo.min(r.lo),
+                    hi: c.hi.max(r.hi),
+                },
+                _ => r,
+            });
+        }
+        true
+    });
+    cover.is_some_and(|c| c.lo == 0.0 && c.hi == 1.0)
 }
 
 fn triangle_edges([a, b, c]: [usize; 3]) -> [Edge; 3] {
@@ -191,29 +317,24 @@ impl<'a> TriangleIndex<'a> {
         }
     }
 
-    fn overlapping(
-        &self,
-        bounds: &Aabb2,
-        visit: &mut impl FnMut(&ProjectedTriangle) -> Result<(), GeomError>,
-    ) -> Result<(), GeomError> {
+    fn overlapping(&self, bounds: &Aabb2, visit: &mut impl FnMut(&'a ProjectedTriangle)) {
         if !self.bounds.intersects(bounds) {
-            return Ok(());
+            return;
         }
         match &self.kind {
             NodeKind::Leaf(triangles) => {
                 for triangle in *triangles {
                     if triangle.bounds.intersects(bounds) {
-                        visit(triangle)?;
+                        visit(triangle);
                     }
                 }
             }
             NodeKind::Branch(children) => {
                 for child in children.iter() {
-                    child.overlapping(bounds, visit)?;
+                    child.overlapping(bounds, visit);
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -477,5 +598,55 @@ fn open_outline() -> GeomError {
     GeomError::Degenerate {
         what: "unresolved mesh silhouette junction",
         value_mm: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_strict_coverage_can_hide_crossings_or_a_whole_edge() {
+        // Horizontal candidate from x=0 to 1. The first triangle ends
+        // at 0.5. The second starts at seam, leaving a possible slit.
+        // The small third triangle lies entirely inside the first.
+        let p = Point2::new;
+        let edge = [p(0., 0.), p(1., 0.)];
+        for (seam, covered) in [
+            (0.4, true),
+            (0.5, false),
+            (0.5_f64.next_up(), false),
+            (0.6, false),
+        ] {
+            let vertices = [
+                p(-1., 0.),
+                p(0.5, -1.),
+                p(0.5, 1.),
+                p(seam, -1.),
+                p(2., 0.),
+                p(seam, 1.),
+                p(0.1, -0.1),
+                p(0.3, 0.),
+                p(0.1, 0.1),
+            ];
+            let cells = vertices
+                .chunks_exact(3)
+                .enumerate()
+                .map(|(i, t)| ProjectedTriangle {
+                    ids: [i * 3, i * 3 + 1, i * 3 + 2],
+                    bounds: Aabb2::from_points(t.iter().copied()),
+                })
+                .collect::<Vec<_>>();
+            for edge in [edge, [edge[1], edge[0]]] {
+                let mut shadows = cells
+                    .iter()
+                    .rev()
+                    .map(|triangle| Shadow::new(edge, &vertices, triangle).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(remove_hidden(&mut shadows), covered);
+                assert_eq!(shadows.len(), 2);
+                assert!(shadows.iter().all(|s| s.triangle.ids[0] != 6));
+            }
+        }
     }
 }
