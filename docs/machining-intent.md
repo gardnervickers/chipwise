@@ -50,6 +50,24 @@ the wires. Filtering holes by diameter keeps the rule, its seeds and its
 exclusions. Matching a cylinder is useful here because the drill needs its
 axis and span. Following an edge should never require recognizing a boss.
 
+Loops derived from a face describe its selected support. An independently
+authored containment chain still limits the cutter when it follows that same
+outline. For example, an inside-footprint limit can keep the cutter away from
+a selected floor rim that would otherwise allow overhang. A wrapped pocket
+with an independent footprint cuts within the intersection of that footprint
+and the selected support.
+
+For supported STEP selections, placed trims and oriented edge uses establish
+the boundary. A shared edge can join selected faces when its uses mate on the
+same solid. A seam in a cylindrical chart can split the drawing of an opening
+while leaving the physical opening intact. The resolver preserves supported
+analytic circles and bounds the deviation of supported projected spline and
+conic limits in the machining chart. An unresolved projection can refuse the
+selection. Use display triangles to present the region. Flat Finish evaluates
+the whole unobstructed opening before applying the cutter limit. A nominal
+circular aperture uses its placed diameter. The comparison must resolve before
+it can authorize bridging.
+
 2D Contour accepts wall faces, face loops and edge chains. A guide that
 matches a wall can carry its local depth and clear side. An explicit change
 of side, offset or extension can instead define an independent profile.
@@ -79,6 +97,29 @@ Plan again only after the operator repairs or clears them.
 ## Geometry by family
 
 All lengths are millimetres. A plane maps local chart coordinates into the part. A cylinder also needs an axis, seam and reference radius. A datum on a tilted setup is meaningful in that frame even when the cutter later tilts away from its nominal direction.
+
+For selected Parallel, Waterline and Scallop contact, eligible endpoint
+witnesses also need a connected track across the selected domain. STEP paths
+use trim evidence and placed incidence where needed. An indexed mesh supplied
+directly uses its own edges. Continuous height and slope checks are supported
+on planar and cylindrical charts. In a cylindrical chart the height is the
+signed radial distance from the reference cylinder and slope uses the local
+radial normal. Ambiguous intervals can split a pass or leave no admissible
+path. Typed surface guides with changing axes can ask the contact locator
+to certify additional stations near a trim. Each resulting interval needs
+its own track evidence. Cutter contact, stock, shank and holder clearance
+still depend on the machining scene.
+
+The reusable chart pattern for parallel lines needs a uniform metric at
+the selected level to set physical stepover. This includes constant skew.
+For a varying nonperiodic chart, a Rust caller can supply level polylines
+at physically chosen stations and use check-only projection with zero-offset
+centre containment. A certified lift bounds each retained path relative to
+its source. The caller supplies the spacing, and the check applies to the
+centre path. A generated connector with an active limit and no chart bound
+for its motion needs full cutter clearance on current stock. See the
+[chart contract](../crates/chipwise-camcore/README.md) for the supported path
+and projection types.
 
 | Objective | Resolve before making passes | Leave to generation and the chain |
 | --- | --- | --- |

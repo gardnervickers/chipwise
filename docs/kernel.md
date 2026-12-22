@@ -25,7 +25,7 @@ Consider two finish rows on opposite sides of a slot. Moving a start can invalid
 
 | Question | Shared implementation | What the caller decides |
 | --- | --- | --- |
-| Is the proposed order legal? | [Schedule obligations](../crates/chipwise-camcore/src/link/order.rs) check each directed visit and its required predecessors. | Which routes to explore, when two clipped strips are independent and how to rank feasible orders. |
+| Is the proposed order legal? | [Schedule obligations](../crates/chipwise-camcore/src/link/order.rs) check each directed visit and its required predecessors. | Which visits may move, reverse or change seam, within the strategy and authored constraints. |
 | Do these ends fit this cut? | [Attachment](../crates/chipwise-camcore/src/link/attachment.rs) checks the directed poses and joins. [Subdivision](../crates/chipwise-camcore/src/link/conformance.rs) checks the prescribed line or level arc when moving a seam. | Which entry and exit choices can be used together, their heights, grades and approach geometry. |
 | May this connector be tried? | [Transfer](../crates/chipwise-camcore/src/link/links/transfer.rs) limits tip travel along a low return. Cutting steps must also fit the directed endpoints and any separate tangent allowance. | Generate candidates and evaluate eligible ones against the scene, stock and machine. |
 | Which earlier motions can this attempt rely on? | [Motion trials](../crates/chipwise-camcore/src/motion.rs) bind each checkpoint to a specific accepted prefix. Even an air move advances it. | Audit actual moves in sequence, keep the prefix immutable and publish a complete successful suffix through its owner. |
@@ -33,6 +33,17 @@ Consider two finish rows on opposite sides of a slot. Moving a start can invalid
 | Where is there material? | [Stock queries](../crates/chipwise-stockview/README.md#choosing-a-stock-query) distinguish a witness on a swept band, a sampled estimate of excess and evidence about a whole cell. | Define the physical volume, threshold and response to uncertainty. |
 
 The linking helpers are internal. A strategy can share them by using the standard linker or a prepared motion judge. A new stock model can supply whole-cell evidence through the stock provider. None of these checks by itself establishes that the finished part meets a drawing.
+
+The standard linker compares eligible visits and connections through final
+withdrawal. Every alternative starts at the same incoming stock and checks
+its own accepted motion in order. Only the selected route advances stock for
+the next operation. Alternatives must preserve directed cuts and precedence
+within the granted permissions. Coverage is tracked by visit and delivered
+source interval. A partial replacement must keep the intervals already covered.
+Recovery can try the opposite direction on eligible open strokes at their
+actual place in the stock history. Earlier choices can still block a later
+stroke. A closed outside profile with an automatic start may try a new seam
+and recheck both leads. An explicit start keeps its attachment.
 
 ### Blind caller review
 
@@ -62,6 +73,30 @@ Keep one control for each independent choice. Show uncommon options under the mo
 - Machine and setup constrain reach, fixtures, travel, winding and when an axis may turn.
 
 Hold the same pocket, cutter and allowance fixed. A locked orientation permits one approach. Indexing can change it between cuts. A moving axis can change it during a cut. A continuous-capable machine may still do best at a locked index. Apply constraints during generation and checking. Identify the physical assumption or measured advantage behind a specialization. Give it to any machine satisfying that assumption.
+
+An authored index sets orientation. Lowering can choose equivalent turns on
+eligible continuous axes within travel and clearance limits. Low-level
+`LowerOptions::exact_index_windings` pins the specified physical turn, and
+`Setup::start_joints` specifies the incoming joints. A later operation can
+make an earlier equivalent turn preferable. The
+[continuation search](../crates/chipwise-kinematics/README.md#continuation-between-operations)
+compares checked sequences under those arrival assumptions and keeps setup
+and operation order.
+
+The Rust `Engine`, HTTP workbench and CLI share rotary route selection.
+After certain lowering refusals they can retry a complete job with another
+authorized route and recompute downstream stock. A qualified plan carries the
+exact selected joint motion into verification, replay and posting with matching
+inputs. `Plan::rotary_index` and the workbench show the bound turn for indexed
+operations. Saved jobs are planned again when reopened.
+The engine uses reposition boundaries to move between equivalent turns. A
+continuous cut must solve without a generated mid-cut rewind. The returned plan
+supersedes provisional previews. Program emission and readback still check
+rounded motion and release decisions. The search is bounded. A refused
+transition rules out that attempt, and unresolved clearance or exhausted
+search leaves other possibilities open. Direct `chipwise_cam::Planner` calls
+provide geometric planning. Use the shared machine-aware entry point to
+qualify and retain a machine solution.
 
 ### Frames and numerical decisions
 

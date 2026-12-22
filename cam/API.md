@@ -584,7 +584,9 @@ The footprint covers the cutter at its resolved pose. Holder and shank clearance
 are separate checks. With stock allowance, the engine's contact witness is a
 point on the design surface and can differ from the physical contact on the
 remaining stock. Entries, withdrawals and links may start or travel outside a
-cutting boundary.
+cutting boundary where the cutter has proved clearance on current stock.
+The selected containment and exclusions also apply to material-removing
+parts of these moves. Fixture, avoid, shank and holder checks still apply.
 
 Saved `containment:{minX,maxX,minY,maxY}` rectangles retain their centre-inside,
 zero-offset meaning. Use `{"reset":["boundary","containment"]}` to clear either spelling. Clearing it
@@ -598,22 +600,31 @@ and reports an `invalid_selection` refusal with a reset action in the inspector.
 - `slopeMin` and `slopeMax` are in degrees from horizontal in the operation frame. The planner uses the contact normal. Workbench shading estimates slope from mesh triangles.
 - `avoid:[{"name":"Step wall","faces":["face-17"],"clearance":2}]` keeps cutting surfaces clear of the named part faces. Clearance is in millimetres and defaults to zero, which still excludes touching. The native `geometry` form accepts `{"faces":[17]}`, `{"volume":<closed part-frame TriMesh>}` for whole-assembly clearance, or `{"boundary":{"contour":<closed operation-XY Contour2>,"tool":"exterior_only"}}` for a chart-space exclusion on cutting passes. All zones and applicable job fixtures apply together.
 - Generated finishing operations report `readouts.trimmed` with counts for `boundary`, `avoid`, `faces`, `height` and `slope`. These count resolver rejections of sampled poses or connecting chords. The `boundary` count includes chart-region exclusions from avoid zones. The `avoid` count is for 3D avoid checks, which can also refuse the entire operation. A zero is possible when pass generation already clipped the input. Counts depend on sampling and do not measure removed area or toolpath length.
+- Selected Parallel, Waterline and Scallop can also report
+  `readouts.trimmed.uncertain_tracks` and `readouts.trimmed.first_uncertain_track`
+  when continuous contact could not be established. The first record gives
+  the pass, incoming chord index and reason. An omitted interval needs
+  inspection before treating the pass as complete.
 
 Set `orientation` on a fixed-axis operation in a rotary setup with
 `{"kind":"rotary","a":90}`, `{"kind":"rotary","a":35,"c":25}`, or
 `{"kind":"tool_axis","axis":[0,0.6,0.8]}`. Rotary angles are in degrees
 and use the machine's joint letters `a`, `b`, and `c`. A tool-axis vector
 is in model coordinates and points from the tip toward the spindle.
-Rotary angles specify a direction. The planner selects an equivalent machine
-position within travel limits using the preceding operation's index.
+Rotary angles specify orientation. For example, A120 and A−240 have the
+same orientation and leave different travel available for the next move.
 Send `"orientation":null` to restore the setup's default orientation.
 The operation snapshot includes the authored `orientation` and the planned
-physical positions in `readouts.rotaryIndex`, keyed by uppercase joint
-letter. When the index resolves, `readouts.selectionFrame` has the same
+index in `readouts.rotaryIndex`, keyed by uppercase joint letter. On a
+qualified plan this readout gives the physical turn chosen for verification,
+replay and posting.
+When the index resolves, `readouts.selectionFrame` has the same
 `originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes` and say in `tcp` whether the controller has tool centre point control; without it the post does the pivot arithmetic. A job snapshot on such a machine carries the same `rotaryAxes`.
 The Tool axis panel previews a planar STEP face's outward normal, its flipped
 normal, or authored joint angles. The read-only preview returns the exact
-`orientation` for PATCH. The requested `axis` and `nearestAxis` are in model
+`orientation` for PATCH. It reports the bound turn for the current qualified
+orientation. A proposed edit uses a local orientation check. The requested
+`axis` and `nearestAxis` are in model
 coordinates. On an unreachable request, `angles` gives the nearest rotary
 position and `errorDeg` gives its angular deviation. The check covers rotary
 orientation only. Linear travel and clearance require planning and verification.
