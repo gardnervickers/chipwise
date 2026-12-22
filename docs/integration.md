@@ -40,3 +40,20 @@ The default check reports Rust tests over 5 seconds and flags those over 60 seco
 On an isolated test host, set `CHIPWISE_TEST_JOBS` explicitly to select the number of concurrent nextest processes. Without it, the gate uses `RUST_TEST_THREADS`, which can also affect ordinary Rust test binaries. `RAYON_NUM_THREADS` controls parallel work inside each nextest process. `CARGO_BUILD_JOBS` controls compilation, and `CHIPWISE_ACCEPTANCE_THREADS` controls the separate fast CAM comparison. Size these for both CPU and available memory, and report the settings with suite timings.
 
 For remote builds, use a separate source directory and verify its commit or source manifest. An existing build cache speeds compilation. A passing test against an older checkout cannot validate pending edits. Cargo's `quick` and `ci` profiles have separate build products.
+
+## Workstation cleanup
+
+An SSH disconnect can leave a workbench holding several GiB even when the CPU is idle. Check available memory, disk space and active builds before dispatch. Give each trial a private workspace. Save jobs and evidence worth keeping under `~/.local/state/chipwise/` or copy them back before retiring scratch.
+
+For a temporary NixOS review, choose an unused port and a lifetime that covers the review. This example runs in the foreground with a two-hour backstop. Set `server` to the absolute executable path, `workspace` to the private job directory and `port` to the chosen port. Keep the printed unit name for teardown.
+
+```sh
+unit="chipwise-review-$(date +%s)-$$"
+printf '%s\n' "$unit"
+systemd-run --user --pipe --wait --collect --unit="$unit" \
+  --property=RuntimeMaxSec=2h --property=KillMode=control-group \
+  --working-directory="$PWD" "$server" serve --host 127.0.0.1 \
+  --port "$port" --workspace "$workspace"
+```
+
+Finish early with `systemctl --user stop "$unit"` from another shell using the recorded name. Confirm the port is free and the saved job reopens before removing a disposable copy. A test harness that starts its own server should stop and reap the child on success, cancellation and failure. Verify ownership and inactivity before removing private build output. Preserve other sessions, dirty checkouts, active review windows and shared caches.
