@@ -32,6 +32,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Admissible, Error, Joints, Kinematics, MachineModel, Setup, straight::LinearWords};
 
+#[path = "lower_continuations.rs"]
+mod continuations;
 #[path = "lower_finding.rs"]
 mod finding;
 #[path = "lower_links.rs"]
@@ -68,8 +70,8 @@ pub struct LowerOptions {
     /// A leading reposition may start at the preceding operation's index.
     pub indexed_rotaries: BTreeMap<String, Joints>,
     /// Send pinned rotaries to their windings exactly as given. Otherwise
-    /// a continuous rotary that does not prefer to unwind takes the angle
-    /// equivalent to its index that is nearest where it stands.
+    /// a continuous rotary that does not prefer to unwind first tries the
+    /// nearest equivalent and can use another turn for a checked continuation.
     pub exact_index_windings: bool,
     /// Initial withdrawal in mm for generated reposition clearance.
     pub rewind_distance_mm: f64,
@@ -455,6 +457,12 @@ pub enum LoweringError {
         /// Reason for the timing failure.
         message: &'static str,
     },
+    /// Lookahead stopped without a checked trajectory. Preserve the first
+    /// physical failure, including its source and any collision witness.
+    ContinuationLimit {
+        /// What blocked the preferred trajectory.
+        witness: Box<LoweringError>,
+    },
     /// The requested motion exceeds a bounded internal work limit.
     WorkLimit {
         /// Source location.
@@ -502,6 +510,10 @@ impl fmt::Display for LoweringError {
                 position,
             } => write!(f, "Joint {joint} exceeds travel at {position} ({at})"),
             Self::Timing { at, message } => write!(f, "{message} at {at}"),
+            Self::ContinuationLimit { witness } => write!(
+                f,
+                "Rotary search limit reached. First route failed. {witness}"
+            ),
             Self::WorkLimit { at } => write!(f, "Lowering work limit exceeded at {at}"),
         }
     }
@@ -718,6 +730,19 @@ pub enum LoweringFinding {
     },
 }
 
+/// Scope of cross-operation lookahead. Successful lowering is a checked
+/// witness, never a claim of global optimality.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ContinuationReport {
+    /// Additional operation extensions including failed and cached ones.
+    pub extra_operations: usize,
+    /// At least one extension was omitted or unresolved by a work limit.
+    pub limited: bool,
+    /// At least one operation uses a different terminal state than its
+    /// preferred local solution. Its motion depends on the suffix.
+    pub changed: bool,
+}
+
 /// Complete ordered TCP program and its verification data.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lowered {
@@ -747,6 +772,9 @@ pub struct Lowered {
     /// when it was lowered one operation at a time.
     #[serde(skip)]
     pub spans: Vec<OperationSpan>,
+    /// Search evidence for this invocation, separate from emitted motion.
+    #[serde(skip)]
+    pub continuation: ContinuationReport,
 }
 
 impl Lowered {
@@ -881,9 +909,7 @@ pub fn lower_reusing(
         principal: principal.as_ref(),
         admissible: &admissible,
     };
-    let mut machine_checkers = [None, None];
-    let mut result = Lowered::default();
-    let mut carried = Carried {
+    let initial = Carried {
         current: setup.start_joints.map(|mut joints| {
             for (i, value) in joints.iter_mut().enumerate().skip(3) {
                 if !machine.rotaries().iter().any(|axis| axis.name.index() == i) {
@@ -897,40 +923,7 @@ pub fn lower_reusing(
         started: false,
         park_after: false,
     };
-    for (op, path) in toolpaths.iter().enumerate() {
-        control.check()?;
-        carried.park_after = (options.xyz_entry_clearance_z.is_some() && op + 1 == toolpaths.len())
-            || options.table_clearance_z.is_some()
-                && toolpaths.get(op + 1).is_none_or(|next| {
-                    next.tool != path.tool
-                        || next
-                            .spans
-                            .iter()
-                            .take_while(|span| matches!(span, Span::Event(_)))
-                            .any(|span| {
-                                matches!(span, Span::Event(MachineEvent::ToolChange { .. }))
-                            })
-                });
-        let lowered = match store.and_then(|store| store.load(op, &carried)) {
-            Some(known) => known,
-            None => {
-                let fresh = env
-                    .operation(path, &carried, op, &mut machine_checkers)
-                    .map_err(|error| error.at_operation(op))?;
-                let fresh = std::sync::Arc::new(fresh);
-                if let Some(store) = store {
-                    store.save(op, &carried, &fresh);
-                }
-                fresh
-            }
-        };
-        result.append(&lowered.lowered)?;
-        result.spans.push(OperationSpan {
-            items: lowered.lowered.items.len(),
-            entry: carried.clone(),
-        });
-        carried.clone_from(&lowered.exit);
-    }
+    let (mut result, carried) = env.schedule(toolpaths, initial, store)?;
     let current = carried.current;
     result.max_winding_deg = machine
         .rotaries()
@@ -976,6 +969,7 @@ impl<'a> Env<'a> {
         carried: &Carried,
         op: usize,
         machine_checkers: &mut [Option<MachineBodyChecker<'a>>; 2],
+        skipped: &[Joints],
     ) -> Result<OperationLowering, LoweringError> {
         let control = self.control;
         let options = self.options;
@@ -993,10 +987,10 @@ impl<'a> Env<'a> {
             }
         }
         control.report(op, LowerStage::Validate, 1.0)?;
-        let mut search = select::Search::default();
+        let mut search = select::Search::new(skipped);
         let mut witness = None;
-        let can_retry = !self.machine.rotaries().is_empty()
-            && !options.indexed_rotaries.contains_key(&path.op.0);
+        let pinned = options.indexed_rotaries.contains_key(&path.op.0);
+        let can_retry = !self.machine.rotaries().is_empty();
         loop {
             control.check()?;
             match self.attempt(path, carried, op, machine_checkers, &mut search) {
@@ -1005,8 +999,17 @@ impl<'a> Env<'a> {
                 // connected solution from exactly the same incoming state.
                 Err(
                     error @ (LoweringError::MachineCollision { .. }
-                    | LoweringError::TravelExceeded { .. }),
-                ) if can_retry && search.reject() => {
+                    | LoweringError::TravelExceeded { .. }
+                    | LoweringError::RepositionBlocked { .. }),
+                ) if can_retry && !search.selected.is_empty() => {
+                    if pinned && !search.more {
+                        return Err(witness.unwrap_or(error));
+                    }
+                    if !search.reject(pinned) {
+                        return Err(LoweringError::ContinuationLimit {
+                            witness: Box::new(witness.unwrap_or(error)),
+                        });
+                    }
                     witness.get_or_insert(error);
                 }
                 // Exclusions can exhaust the graph. Report the actual
@@ -1133,7 +1136,7 @@ impl<'a> Env<'a> {
             .unwrap_or(options.allow_rewind);
         control.report(op, LowerStage::Select, 0.0)?;
         search.selected = match options.indexed_rotaries.get(&path.op.0) {
-            Some(&index) => select::pinned(&context, &nodes, current.as_ref(), index)?,
+            Some(&index) => select::pinned(&context, &nodes, current.as_ref(), index, search)?,
             None => select::select(&context, &nodes, current.as_ref(), allow_rewind, search)?,
         };
         control.report(op, LowerStage::Select, 1.0)?;
@@ -1282,7 +1285,23 @@ impl<'a> Env<'a> {
         }
         control.report(op, LowerStage::Emit, 1.0)?;
         let spindle = context.spindle;
+        let (interruptions, costly) = if machine.rotaries().is_empty() {
+            (0, false)
+        } else {
+            let interruptions = search
+                .selected
+                .iter()
+                .filter(|visit| visit.rewind.is_some())
+                .count();
+            (
+                interruptions,
+                interruptions != 0 || result.has_long_turn(machine),
+            )
+        };
         Ok(OperationLowering {
+            interruptions,
+            costly,
+            more: search.more,
             lowered: result,
             exit: Carried {
                 current: prior.or(current),

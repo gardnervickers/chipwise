@@ -225,8 +225,12 @@ impl NextPlanner for Planner {
             })
             .collect::<Result<Vec<_>, NextPlanError>>()?;
         let op_id = OpId(op.id().into());
-        let resolve_floors = |target: &Target| -> Result<_, NextPlanError> {
-            FloorResolution::resolve(
+        let mut widths =
+            crate::region::planar::Widths::new(input.part, resolved, input.cancellation());
+        let resolve_floors = |target: &Target,
+                              widths: &mut crate::region::planar::Widths<'_>|
+         -> Result<_, NextPlanError> {
+            let floors = FloorResolution::resolve(
                 &env.part,
                 resolved.frame,
                 env.tolerance.total(),
@@ -236,10 +240,19 @@ impl NextPlanner for Planner {
                 &op_id,
                 input.cancellation(),
             )?
-            .with_groups(&groups, &op_id)
-            .map_err(Into::into)
+            .with_groups(&groups, &op_id)?;
+            floors
+                .with_opening_limits(
+                    opening_mode,
+                    selection.height,
+                    &env.tolerance,
+                    &op_id,
+                    input.cancellation(),
+                    |plane, hole, maximum| widths.accepts(plane, hole, maximum),
+                )
+                .map_err(Into::into)
         };
-        let floors = resolve_floors(&selection.target)?;
+        let floors = resolve_floors(&selection.target, &mut widths)?;
         let opening_floor_faces =
             if let FloorOpeningMode::OverAndInto { max_width_mm } = opening_mode {
                 floors.opening_floor_faces(
@@ -248,6 +261,7 @@ impl NextPlanner for Planner {
                     &env.tolerance,
                     &op_id,
                     input.cancellation(),
+                    |face, z| widths.lower(face, z),
                 )?
             } else {
                 Default::default()
@@ -260,7 +274,7 @@ impl NextPlanner for Planner {
             };
             target.extend(opening_floor_faces.iter().copied());
             target.sort_unstable();
-            resolve_floors(&selection.target)?
+            resolve_floors(&selection.target, &mut widths)?
         };
         if !authored.is_empty() {
             let planes = floors.planes();
@@ -314,6 +328,7 @@ impl NextPlanner for Planner {
             direction,
             opening_mode,
             opening_floor_faces: opening_floor_faces.into_iter().collect(),
+            opening_widths: widths.decisions,
         };
         input.plan_intent(tool_id, objective, chain, |goal| {
             let chart = goal.frame.chart();

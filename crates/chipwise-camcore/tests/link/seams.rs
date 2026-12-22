@@ -393,3 +393,257 @@ fn requested_seam_divides_one_directed_edge_and_keeps_coverage() {
         assert!((cuts.iter().map(|m| m.curve.length()).sum::<f64>() - 30.).abs() < 1e-8);
     }
 }
+
+#[test]
+fn a_ranked_or_positioned_seam_must_still_prove_an_open_approach() {
+    let mill = tool(CutterShape::Flat { diameter: 0.5 });
+    let loop_cut = rectangle(DQuat::IDENTITY, 0.);
+    let run = |stock: &AnalyticStock, rank, mode, free| {
+        let mut options = entry_options(vec![EntryStyle::FromOutsideStock { max_distance: 3. }]);
+        options.schedule.allow_reseam = free;
+        options.schedule.preferred_end = Some(Point3::new(-4.8, 0., 0.));
+        options.runtime.route_rank = rank;
+        options.stock.linking = mode;
+        linked_pattern(
+            &mill,
+            Some(stock),
+            &[],
+            DQuat::IDENTITY,
+            options,
+            Some(stock),
+            &loop_cut,
+        )
+    };
+    let covered = AnalyticStock::new(
+        StockBlank::Box(bounds([-5.5, -5.5, -0.5], [5.5, 0.5, 0.5])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let rib = AnalyticStock::new(
+        StockBlank::Box(bounds([-3.5, -6., -0.5], [3.5, 0.5, 0.5])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    assert!(rib.occupied(Point3::ZERO).unwrap().inside);
+    for mode in [
+        StockLinking::Incoming,
+        StockLinking::Rolling,
+        StockLinking::OnDemand,
+    ] {
+        assert!(run(&rib, 0, mode, false).is_err());
+        for rank in 0..=4 {
+            assert!(run(&covered, rank, mode, true).is_err());
+            let (path, report) = run(&rib, rank, mode, true).unwrap();
+            let visits = &report.pieces;
+            assert_eq!(visits.len(), 1);
+            assert_eq!(visits[0].entry, Some(EntrySelection::Air));
+            let cuts: Vec<_> = fixed_moves(&path)
+                .filter(|m| m.kind == MoveKind::Cut)
+                .collect();
+            let start = cuts.first().unwrap().curve.start();
+            assert_eq!(cuts.last().unwrap().curve.end(), start);
+            assert!((cuts.iter().map(|m| m.curve.length()).sum::<f64>() - 30.).abs() < 1e-9);
+            // The whole vertical column at this station lies outside the
+            // stock rib by the radius and the requested clearance margin.
+            assert!(start.x.abs() - 3.5 > 0.25 + 0.12, "{start:?}");
+            for movement in fixed_moves(&path).filter(|m| m.kind != MoveKind::Cut) {
+                for p in [movement.curve.start(), movement.curve.end()] {
+                    assert!(p.x.abs() - 3.5 > 0.25 + 0.12);
+                    assert!((p.x - start.x).abs() < 1e-9 && (p.y - start.y).abs() < 1e-9);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reversal_cannot_introduce_a_short_extension_from_the_other_end() {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([-4., -1., -0.5], [4., 1., 0.5])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let mill = tool(CutterShape::Flat { diameter: 0.5 });
+    let pass = Row::new([Point3::ZERO, 3.5 * Vec3::X], Unit3::Z);
+    let run = |rank, ramp| {
+        let mut options = entry_options(vec![EntryStyle::FromOutsideStock { max_distance: 2. }]);
+        if ramp {
+            options.entry.styles.push(EntryStyle::RampAlongPass {
+                ramp_angle: 15_f64.to_radians(),
+            });
+        }
+        options.schedule.ordering = chipwise_camcore::link::OrderingMode::ShortestLink;
+        options.schedule.allow_reverse = true;
+        options.runtime.route_rank = rank;
+        linked_pattern(
+            &mill,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            options,
+            Some(&stock),
+            &pass,
+        )
+    };
+    // A backwards extension off the right-hand end would cut a
+    // half-millimetre of material outside the supplied line.
+    assert!(stock.occupied(Point3::new(3.8, 0., 0.)).unwrap().inside);
+    for rank in 0..=4 {
+        assert!(run(rank, false).is_err());
+        let (path, report) = run(rank, true).unwrap();
+        assert!(!report.pieces[0].reversed);
+        assert_eq!(
+            report.pieces[0].entry,
+            Some(EntrySelection::Style { index: 1 })
+        );
+        for m in fixed_moves(&path).filter(|m| m.kind.is_cutting()) {
+            for p in [m.curve.start(), m.curve.end()] {
+                assert!((0.0..=3.5).contains(&p.x));
+            }
+        }
+    }
+}
+
+#[test]
+fn after_a_long_air_prefix_a_preferred_exit_must_not_open_an_uncut_wall() {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([1.5, -3.5, -0.5], [6., 0.5, 0.25])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let mill = tool(CutterShape::Flat { diameter: 0.3 });
+    let point = |i: usize| Vec3::X * (i as f64 / 258.);
+    let mut rows = Rows(
+        (0..258)
+            .map(|i| Row::new([point(i), point(i + 1)], Unit3::Z))
+            .collect(),
+    );
+    rows.0.push(Row::new(
+        [
+            (3.75, 0.),
+            (5.5, 0.),
+            (5.5, -3.),
+            (2., -3.),
+            (2., 0.),
+            (3.75, 0.),
+        ]
+        .map(|(x, y)| Vec3::new(x, y, 0.)),
+        Unit3::Z,
+    ));
+    let run = |rank, free| {
+        let mut options = entry_options(vec![
+            EntryStyle::FromOutsideStock { max_distance: 1.5 },
+            EntryStyle::RampAlongPass {
+                ramp_angle: 25_f64.to_radians(),
+            },
+        ]);
+        options.schedule.allow_reseam = free;
+        options.schedule.preferred_end = Some(Point3::new(2.15, 0., 0.));
+        options.stock.linking = StockLinking::Incoming;
+        options.runtime.route_rank = rank;
+        linked_pattern(
+            &mill,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            options,
+            Some(&stock),
+            &rows,
+        )
+        .unwrap()
+    };
+    let (locked, proof) = run(0, false);
+    assert_eq!(proof.pieces.len(), 259);
+    assert_eq!(
+        proof.pieces[258].entry,
+        Some(EntrySelection::Style { index: 1 })
+    );
+    for rank in 0..=2 {
+        let (trial, report) = run(rank, true);
+        assert!(report.omitted.is_empty());
+        assert_eq!(report.pieces.len(), 259);
+        // Earlier transfers may retract. The terminal loop and the way
+        // into it still have to be the original checked approach.
+        let terminal = |path: &Toolpath| {
+            fixed_moves(path)
+                .filter(|m| m.kind.is_cutting() && m.tag.pass == Some(259))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let expected = terminal(&locked);
+        assert!(expected.len() >= 5);
+        assert_eq!(terminal(&trial), expected);
+    }
+}
+
+/// A preferred exit is a preference on a free loop. A fixture can make
+/// every interior station tried along the contour unreachable, while an
+/// existing sharp join admits an open column with no extra cutting.
+#[test]
+fn an_exit_pick_cannot_lock_out_a_reachable_source_station() {
+    let tilt = DQuat::from_rotation_y(0.41) * DQuat::from_rotation_x(-0.31);
+    let axis = Unit3::new(tilt * Vec3::Z).unwrap();
+    let stock = AnalyticStock::new(
+        StockBlank::Cylinder {
+            start: tilt * Vec3::new(0., 0., -2.),
+            end: tilt * Vec3::new(0., 0., -0.65),
+            radius: 11.,
+        },
+        0.005,
+    )
+    .unwrap();
+    let cutter = tool(CutterShape::Ball { diameter: 0.3 });
+    let ring = rectangle(tilt, 0.);
+    let slab = |x0, y0, x1, y1| bounds([x0, y0, 5.5], [x1, y1, 6.0]);
+    let run = |fixtures: &[Aabb3], free| {
+        let mut options = entry_options(vec![]);
+        options.schedule.allow_reseam = free;
+        options.schedule.preferred_end = Some(START);
+        options.clearance.surface = chipwise_camcore::link::ClearanceChoice::Explicit(
+            chipwise_toolpath::Clearance::Plane {
+                point: 9. * axis.get(),
+                normal: axis,
+            },
+        );
+        linked_pattern(
+            &cutter,
+            Some(&stock),
+            fixtures,
+            tilt,
+            options,
+            Some(&stock),
+            &ring,
+        )
+    };
+    for x in [-5., 5.] {
+        let left = x - 0.45;
+        let right = x + 0.45;
+        let fixtures = [
+            slab(-8., -8., left, 8.),
+            slab(right, -8., 8., 8.),
+            slab(left, -4.55, right, 8.),
+            slab(left, -8., right, -5.45),
+        ];
+        assert!(run(&fixtures, false).is_err());
+        let (path, report) = run(&fixtures, true).unwrap();
+        assert!(report.omitted.is_empty());
+        let cuts: Vec<_> = fixed_moves(&path)
+            .filter(|m| m.kind == MoveKind::Cut)
+            .collect();
+        let station = tilt * Vec3::new(x, -5., 0.);
+        assert_eq!(cuts[0].curve.start(), station);
+        assert_eq!(cuts.last().unwrap().curve.end(), station);
+        assert_eq!(cuts.len(), ring.0.len() - 1);
+        for pair in ring.0.windows(2) {
+            assert!(cuts.iter().any(|m| m.curve.start() == pair[0].tip
+                && m.curve.end() == pair[1].tip
+                && m.feed == pair[1].feed));
+        }
+        for m in fixed_moves(&path).filter(|m| m.kind != MoveKind::Cut) {
+            for tip in [m.curve.start(), m.curve.end()] {
+                assert!((tip - station).cross(axis.get()).length() < 1e-9);
+            }
+        }
+    }
+    assert!(run(&[slab(-8., -8., 8., 8.)], true).is_err());
+}

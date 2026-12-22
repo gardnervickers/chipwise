@@ -15,7 +15,7 @@ mod encoding;
 
 /// Camcore cache version. Bump the suffix when key encoding or planning
 /// behavior changes incompatibly within the same package version.
-pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/16");
+pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/17");
 
 /// A 32-byte SHA-256 content key, serialized as lowercase hexadecimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -318,6 +318,10 @@ fn operation_hasher(
         h.mesh(obstacle.source.fingerprint_mesh()?);
     }
     h.mesh(env.part);
+    if let Some(domain) = job.pattern.contact_domain() {
+        h.write_str("directed-trims-v1");
+        h.write_value(domain);
+    }
     if let Some(drive) = job.pattern.drive_surface() {
         h.write_str("drive-surface");
         h.mesh(drive.mesh());

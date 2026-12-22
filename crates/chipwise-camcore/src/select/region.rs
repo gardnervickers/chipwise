@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 use chipwise_contact::DistanceSource;
 use chipwise_geom::{
     Aabb2, Aabb3, FaceId, Point2, Point3, Polyline3, TriMesh, Vec2,
+    glam::DMat2,
     plane2d::{BooleanOp, Contour2, OffsetOptions, Plane2dError, Region2, Seg2},
     region::restrict_faces,
     tolerance::ToleranceStage,
@@ -23,6 +24,7 @@ pub(crate) struct SelectionRegion {
     pub(crate) region: Option<Region2>,
     pub(crate) on: Vec<Contour2>,
     pub(crate) deviation_mm: f64,
+    pub(crate) level_stretches: Option<[f64; 2]>,
     area: Vec<Rule>,
     footprints: Vec<FootprintRule>,
     target: Option<Region2>,
@@ -78,6 +80,45 @@ impl SelectionRegion {
                 }))
             },
         )
+    }
+
+    /// Intersect directed chart intervals with every original area rule.
+    /// A Boolean pattern seed may have snapped or flattened its boundaries.
+    /// Never transfer that approximation to the authorized lift.
+    pub(crate) fn line_intervals(
+        &self,
+        line: Seg2,
+    ) -> Result<Vec<std::ops::Range<f64>>, Plane2dError> {
+        let mut kept = Vec::from_iter(std::iter::once(0.0_f64..1.0));
+        for rule in &self.area {
+            let mut allowed = rule.region.segment_intervals(line)?;
+            if rule.excluded {
+                let mut start = 0.0;
+                let mut outside = Vec::new();
+                for inside in allowed {
+                    if start < inside.start {
+                        outside.push(start..inside.start);
+                    }
+                    start = inside.end;
+                }
+                if start < 1.0 {
+                    outside.push(start..1.0);
+                }
+                allowed = outside;
+            }
+            let mut intersection = Vec::new();
+            let mut j = 0;
+            for span in kept {
+                while j < allowed.len() && allowed[j].end <= span.start {
+                    j += 1;
+                }
+                for other in allowed[j..].iter().take_while(|r| r.start < span.end) {
+                    intersection.push(span.start.max(other.start)..span.end.min(other.end));
+                }
+            }
+            kept = intersection;
+        }
+        Ok(kept)
     }
 
     pub(crate) fn has_footprints(&self) -> bool {
@@ -137,6 +178,7 @@ pub(crate) fn derive_region(
     };
     let mut result = SelectionRegion {
         region: None,
+        level_stretches: None,
         on: Vec::new(),
         deviation_mm: 0.0,
         area: Vec::new(),
@@ -466,6 +508,21 @@ pub(crate) fn derive_region(
         }
     }
 
+    if chart.standard().is_none() && !result.area.is_empty() {
+        if chart.uniform_metric() {
+            let at = result.area[0].region.bounds().center();
+            let level = construction
+                .level(at)
+                .map_err(|detail| geometry("the chart metric", detail))?;
+            result.level_stretches = Some([level.min, level.max]);
+        } else if result
+            .area
+            .iter()
+            .any(|r| r.region.approximation().total_error_mm() > 0.0)
+        {
+            return Err(invalid("A varying chart needs exact source contours to certify the physical trim tolerance.".into()));
+        }
+    }
     result.deviation_mm = construction.deviation_mm;
     if result.deviation_mm > share {
         return Err(error(
@@ -618,7 +675,12 @@ impl Construction<'_> {
             return Ok(left.clone());
         }
         let result = left.boolean(&tiled, op, self.options)?;
-        let stretch = self.scale(left.bounds().center())?.max_element().max(1.0);
+        if !self.chart.uniform_metric() {
+            // Only a seed for the pattern. The original area rules, before
+            // Boolean quantization, determine membership on the chart path.
+            return Ok(result.region);
+        }
+        let stretch = self.level(left.bounds().center())?.max.max(1.0);
         self.deviation_mm = self
             .deviation_mm
             .max(result.approximation.total_error_mm() * stretch);
@@ -704,7 +766,12 @@ impl Construction<'_> {
         } else {
             chart_bounds.center()
         })?;
-        let physical = scale_region(source, scale, self.options.tolerance_mm)?;
+        let physical = transform_region(
+            source,
+            DMat2::from_diagonal(scale),
+            self.options.tolerance_mm,
+            self.options.tolerance_mm / (4.0 * scale.max_element().max(1.0)),
+        )?;
         if scale.x != scale.y {
             self.deviation_mm = self
                 .deviation_mm
@@ -730,11 +797,50 @@ impl Construction<'_> {
         Ok(scale)
     }
 
+    // A constant positive-definite metric is an intrinsic length model.
+    // It says nothing about the projection of a tilted cutter footprint.
+    fn level(&self, at: Point2) -> Result<LevelMap, Plane2dError> {
+        let metric = self.chart.metric(at, self.depth)?;
+        let a = metric.uu.sqrt();
+        let b = metric.uv / a;
+        let c = (metric.vv - b * b).sqrt();
+        // Cholesky map L: |L q|² = qᵀ G q. Both singular values follow
+        // from their sum and product, without subtracting near-equals.
+        let map = DMat2::from_cols(Vec2::new(a, 0.0), Vec2::new(b, c));
+        let max = if b == 0.0 {
+            a.max(c)
+        } else {
+            (chipwise_trig::hypot(a + c, b) + chipwise_trig::hypot(a - c, b)) * 0.5
+        };
+        let min = (a / max) * c;
+        if !(a > 0.0
+            && c > 0.0
+            && max.is_finite()
+            && min > 0.0
+            && map.determinant().is_finite()
+            && map.determinant() > 0.0
+            && map.inverse().is_finite())
+        {
+            return Err(Plane2dError::Resolution(
+                "selection requires a positive definite chart metric",
+            ));
+        }
+        Ok(LevelMap { map, min, max })
+    }
+
     fn offset(&mut self, region: &Region2, delta: f64) -> Result<Region2, Plane2dError> {
         if delta == 0.0 || is_empty(region) {
-            self.deviation_mm = self
-                .deviation_mm
-                .max(region.approximation().total_error_mm());
+            let error = region.approximation().total_error_mm();
+            if error > 0.0 && !is_empty(region) {
+                if !self.chart.uniform_metric() {
+                    return Err(Plane2dError::Resolution(
+                        "a varying chart needs exact source contours to certify the physical trim tolerance",
+                    ));
+                }
+                self.deviation_mm = self
+                    .deviation_mm
+                    .max(error * self.level(region.bounds().center())?.max);
+            }
             return Ok(region.clone());
         }
         if !self.chart.uniform_metric() {
@@ -742,15 +848,21 @@ impl Construction<'_> {
                 "selection offsets require a uniform metric at the pass depth",
             ));
         }
-        let scale = self.scale(region.bounds().center())?;
-        let physical = scale_region(region, scale, self.options.tolerance_mm)?;
+        let level = self.level(region.bounds().center())?;
+        let tol = self.options.tolerance_mm;
+        let physical = transform_region(region, level.map, tol, tol / (4.0 * level.max))?;
         let result = physical.offset(delta, self.options)?;
-        let output = scale_region(&result.region, scale.recip(), self.options.tolerance_mm)?;
-        let source = region.approximation().total_error_mm() * scale.max_element();
-        let rescale = if scale.x == scale.y {
+        let output = transform_region(
+            &result.region,
+            level.map.inverse(),
+            tol / level.max,
+            tol / 4.0,
+        )?;
+        let source = region.approximation().total_error_mm() * level.max;
+        let rescale = if similarity(level.map) {
             0.0
         } else {
-            self.options.tolerance_mm / 2.0
+            tol / 2.0
         };
         self.deviation_mm = self
             .deviation_mm
@@ -813,29 +925,46 @@ fn silhouette_contours(
     Ok(traces)
 }
 
-fn scale_region(region: &Region2, scale: Vec2, tol: f64) -> Result<Region2, Plane2dError> {
-    if scale == Vec2::ONE {
+struct LevelMap {
+    map: DMat2,
+    min: f64,
+    max: f64,
+}
+
+fn similarity(map: DMat2) -> bool {
+    map.y_axis.x == 0.0 && map.x_axis.x == map.y_axis.y
+}
+
+// Circular arcs become ellipses under a non-similarity. Flatten in the
+// input coordinates, budgeting one quarter of the physical tolerance
+// on the way into the metric and one quarter on the way back.
+fn transform_region(
+    region: &Region2,
+    map: DMat2,
+    tol: f64,
+    chord: f64,
+) -> Result<Region2, Plane2dError> {
+    if map == DMat2::IDENTITY {
         return Ok(region.clone());
     }
     let mut loops = Vec::new();
     for contour in contours(region) {
-        if scale.x != scale.y
+        if !similarity(map)
             && contour
                 .segments()
                 .iter()
                 .any(|seg| matches!(seg, Seg2::Arc { .. }))
         {
-            let chord = tol / (4.0 * scale.max_element().max(1.0));
             loops.push(projection::polygon(
                 contour
                     .flatten(chord)?
                     .points()
                     .iter()
-                    .map(|q| *q * scale)
+                    .map(|q| map * *q)
                     .collect(),
             )?);
         } else {
-            loops.push(map_contour(contour, |q| q * scale, tol)?);
+            loops.push(map_contour(contour, |q| map * q, tol)?);
         }
     }
     Region2::from_contours(loops, tol)

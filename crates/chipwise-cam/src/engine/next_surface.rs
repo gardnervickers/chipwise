@@ -9,7 +9,7 @@ use chipwise_camcore::{
     },
 };
 use chipwise_geom::{
-    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Polyline3, Rigid,
+    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Rigid,
     plane2d::Region2,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
@@ -43,6 +43,7 @@ use super::{
 
 mod access;
 mod openings;
+mod trims;
 
 /// Applied only after the operator enables material-removing ramps.
 pub(super) const FINISH_ENTRY_RAMP_DEG: f64 = 3.0;
@@ -480,6 +481,7 @@ impl Controls {
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
             )
         });
+        let domain = std::sync::OnceLock::new();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             if let Some(z) = clearance {
                 goal.frame.raise_clearance(&mut options, z);
@@ -511,10 +513,34 @@ impl Controls {
                 parameters: Default::default(),
             };
             let mut selected = job.with_selection(selection);
+            if matches!(selection.target, Target::Faces(_))
+                || selection.slope.is_some()
+                || selection.height.is_some()
+                || !selection.avoid.is_empty()
+            {
+                let physical = input.part_mesh().map_err(error)?;
+                let trims = domain
+                    .get_or_init(|| {
+                        trims::build(
+                            input.part,
+                            drive.as_ref().unwrap_or(physical),
+                            physical.triangles().len(),
+                            || input.cancellation().is_cancelled(),
+                        )
+                    })
+                    .as_ref()
+                    .map_err(|e| error(e.clone()))?;
+                selected = selected.with_contact_domain(trims);
+            }
             if let Some(surface) = &drive_bvh {
                 selected = selected.with_drive_surface(surface);
             }
             let mut result = chain(&selected.as_input(), options)?;
+            if let Some(execution) = &mut result.execution
+                && let Some(count) = execution.readouts["trimmed"]["uncertain_tracks"].as_u64()
+            {
+                execution.notes.push(format!("Skipped {count} intervals without a verified continuous contact track. Check the selected faces and trim boundaries."));
+            }
             result
                 .record
                 .leads
@@ -1242,10 +1268,24 @@ pub(super) fn selection_for_target(
         (Some(_), Some(_)) => {
             return Err(error("Only one finishing boundary is supported.".into()));
         }
-        (Some(boundary), None) => Some(authored_boundary(boundary, input.part).map_err(error)?),
-        (None, Some(value)) => {
-            Some(containment_boundary(value, input.part, &input.frame).map_err(error)?)
-        }
+        (Some(boundary), None) => Some(
+            authored_boundary(
+                boundary,
+                input.part,
+                &input.frame,
+                input.job().finish_tolerance_mm(),
+            )
+            .map_err(error)?,
+        ),
+        (None, Some(value)) => Some(
+            containment_boundary(
+                value,
+                input.part,
+                &input.frame,
+                input.job().finish_tolerance_mm(),
+            )
+            .map_err(error)?,
+        ),
         (None, None) => None,
     };
     let mut containment: Vec<_> = containment.into_iter().collect();
@@ -1289,7 +1329,12 @@ pub(super) fn selection_for_target(
     })
 }
 
-fn authored_boundary(value: &Value, part: &crate::Part) -> Result<Boundary, String> {
+fn authored_boundary(
+    value: &Value,
+    part: &crate::Part,
+    frame: &Result<super::frame::OperationFrame, String>,
+    finish_mm: f64,
+) -> Result<Boundary, String> {
     let spec: BoundarySpec = serde_json::from_value(value.clone())
         .map_err(|err| format!("Invalid finishing boundary: {err}"))?;
     spec.validate()?;
@@ -1301,16 +1346,11 @@ fn authored_boundary(value: &Value, part: &crate::Part) -> Result<Boundary, Stri
             min_y,
             max_y,
         } => rectangle(min_x, max_x, min_y, max_y)?,
-        BoundarySource::EdgeLoop { edges } => {
-            // Mesh picks already use part XYZ. The engine projects this loop
-            // through the operation chart, including its rotary index.
-            let points = part
-                .edge_loop(&edges)?
-                .into_iter()
-                .map(Point3::from_array)
-                .collect();
-            BoundaryGeometry::Part(Polyline3::new(points).map_err(|err| err.to_string())?)
-        }
+        BoundarySource::EdgeLoop { edges } => BoundaryGeometry::Chart(part.machining_loop(
+            &edges,
+            *frame.as_ref().map_err(Clone::clone)?,
+            finish_mm,
+        )?),
         BoundarySource::ParallelLimits { .. } => {
             return Err("Parallel limits require Adaptive Roughing.".into());
         }
@@ -1326,6 +1366,7 @@ fn containment_boundary(
     value: &Value,
     part: &crate::Part,
     frame: &Result<super::frame::OperationFrame, String>,
+    finish_mm: f64,
 ) -> Result<Boundary, String> {
     let spec = ContainmentSpec::parse(value)?;
     spec.validate(None)?;
@@ -1339,8 +1380,22 @@ fn containment_boundary(
         ContainmentSpec::PickedEdges { edges } => {
             let to_chart = frame.as_ref().map_err(Clone::clone)?.frame.inverse();
             let mut projected = Vec::new();
+            let source = part
+                .model
+                .as_ref()
+                .map(|_| crate::region::Source::new(part))
+                .transpose()?;
+            let projection = crate::region::Projection::new(None, finish_mm)?;
             for edge in &edges {
-                let (_, points) = part.native_edge_curve(edge)?;
+                let (chain, mut points) = part.native_edge_curve(edge)?;
+                if let Some(source) = &source {
+                    points = source
+                        .route(&chain, None)?
+                        .bounded(projection)?
+                        .into_iter()
+                        .map(|p| p.to_array())
+                        .collect();
+                }
                 projected.extend(points.into_iter().map(|p| {
                     let p = to_chart
                         .apply_point(PointIn::new(Point3::from_array(p)))
@@ -2047,7 +2102,7 @@ mod tests {
             })
         };
         let bounds = |value, frame| {
-            let boundary = super::containment_boundary(&value, &part, frame).unwrap();
+            let boundary = super::containment_boundary(&value, &part, frame, 0.01).unwrap();
             assert_eq!(boundary.tool, super::ToolContainment::Center);
             let super::BoundaryGeometry::Chart(outline) = boundary.geometry else {
                 panic!("expected an operation-chart rectangle");
@@ -2075,7 +2130,7 @@ mod tests {
         // Both XY extents are still positive.
         let t = std::f64::consts::FRAC_1_SQRT_2;
         let edge_on = make_frame([0.; 3], [t, t, 0.], [-t, t, 0.]);
-        let reason = super::containment_boundary(&side, &part, &edge_on).unwrap_err();
+        let reason = super::containment_boundary(&side, &part, &edge_on, 0.01).unwrap_err();
         assert!(reason.contains("no area"), "{reason}");
 
         // A tilted setup uses the top's own height when projecting its edges.
@@ -2112,6 +2167,16 @@ mod tests {
             })
             .map(|(i, _)| format!("edge-{i}"))
             .collect();
+        let indexed = Ok(super::super::frame::OperationFrame {
+            frame: super::Rigid::from_axes(
+                super::Point3::new(0., part.bbox.max[1], 0.),
+                chipwise_geom::Unit3::X,
+                chipwise_geom::Unit3::Z,
+                1e-9,
+            )
+            .unwrap(),
+            axis: -chipwise_geom::Unit3::Y,
+        });
         assert_eq!(back_edges.len(), 4);
         for (word, mode) in [
             ("inside", ToolContainment::Inside),
@@ -2130,20 +2195,27 @@ mod tests {
                     let boundary = super::authored_boundary(
                         &json!({"source":source,"mode":word,"offset":offset}),
                         &part,
+                        &indexed,
+                        0.01,
                     )
                     .unwrap();
                     assert_eq!(boundary.tool, mode);
                     assert_eq!(boundary.offset, offset);
                     match boundary.geometry {
-                        BoundaryGeometry::Part(path) => {
-                            assert_eq!(source["kind"], "edgeLoop");
+                        BoundaryGeometry::Chart(contour) if source["kind"] == "edgeLoop" => {
+                            let bounds = contour.bounds();
                             assert!(
-                                path.points()
-                                    .iter()
-                                    .all(|p| (p.y - part.bbox.max[1]).abs() < 1e-6)
+                                bounds.min.distance(super::Point2::new(
+                                    part.bbox.min[0],
+                                    part.bbox.min[2]
+                                )) < 1e-10
                             );
-                            assert!(path.points().iter().any(|p| p.z == part.bbox.min[2]));
-                            assert!(path.points().iter().any(|p| p.z == part.bbox.max[2]));
+                            assert!(
+                                bounds.max.distance(super::Point2::new(
+                                    part.bbox.max[0],
+                                    part.bbox.max[2]
+                                )) < 1e-10
+                            );
                         }
                         BoundaryGeometry::Chart(contour) => {
                             assert_eq!(source["kind"], "rectangle");

@@ -15,7 +15,7 @@ use chipwise_cam::{
     },
 };
 use chipwise_cutter::Assembly;
-use chipwise_kinematics::{Lowered, TcpMove, jerk_time::MoveTimes, lower::LowerControl};
+use chipwise_kinematics::{Lowered, TcpMove, jerk_time::MoveTimes};
 use chipwise_post::{
     PathMode,
     tcp::{self, ToolAssignment},
@@ -27,9 +27,10 @@ use serde_json::Value;
 
 use crate::replay::ReplayMemo;
 
-mod lowering_traces;
-pub(crate) use lowering_traces::LoweringTraces;
-use lowering_traces::MotionInputs;
+mod rotary;
+pub(crate) use chipwise_cam::chain::motion::{LoweringTraces, RotaryBindings};
+use chipwise_cam::chain::motion::{MotionInputs, MotionMemo};
+pub(crate) use rotary::{Qualification, qualify_rotary};
 
 pub struct LoweredSetup {
     pub lowering: chain::LowerOutput,
@@ -359,6 +360,149 @@ impl LoweredSetup {
         previous: Option<&crate::post::Lowering>,
     ) -> Result<(Self, LoweringEvidence), ChainError> {
         let memo = memo.filter(|memo| memo.is_enabled());
+
+        let selected = planned.checked_selection(&program.setup)?;
+        let prepared = Prepared::prepare(
+            part,
+            planned,
+            program,
+            post.as_deref_mut(),
+            selected.is_some(),
+        )?;
+        let meshes: Vec<_> = prepared.fixtures.iter().map(|f| f.as_mesh()).collect();
+        // Never demote a checked selection to nominal collision preview.
+        let inputs = prepared.inputs(&meshes, preview && selected.is_none());
+        let env = &prepared.env;
+        let machine = inputs.machine;
+        let body_stock = prepared.body_stock;
+        let trace = body_stock.is_none()
+            && (memo.is_some() || (post.is_some() && chipwise_cam::traces::reuse_enabled()));
+        // Binding is independent of trace reuse. Validate before considering
+        // a previous lowering, even when no cache can be used.
+        let request = inputs.request(trace || selected.is_some());
+        let bound = selected
+            .map(|b| b.checked(request.keys().map(|k| k.motion)))
+            .transpose()?;
+        let keys = request.keys().filter(|_| trace);
+        let key = keys.map(|k| k.motion);
+        // Table indexing after M6 assumes a withdrawn tool. Resolve the
+        // job's stored retract policy before keying the post certificate.
+        let axes = machine.rotaries();
+        if !axes.is_empty()
+            && axes
+                .iter()
+                .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
+            && let Some(options) = post.as_deref_mut()
+        {
+            options.g28 |= planned.effective_post_options.g28;
+        }
+        let certificate = post.as_deref().and_then(crate::post::options_key);
+        let prior = previous.filter(|lowering| {
+            lowering.evidence.proof.as_ref().is_some_and(|known| {
+                Some(known.motion) == key && Some(known.options) == certificate
+            })
+        });
+        let lowering = if let Some(prior) = prior {
+            if let Some(options) = post.as_deref_mut() {
+                options.clone_from(prior.certified());
+            }
+            prior.setup.lowering.clone()
+        } else if let Some(selected) = bound {
+            selected.clone()
+        } else {
+            request.lower(canceled, memo.map(motion_memo))?
+        };
+        let proof = key
+            .zip(certificate)
+            .map(|(motion, options)| PostProof { motion, options });
+        if prior.is_none()
+            && let Some(post) = post
+            && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
+            // The controller's own rounding of rotary motion is not swept.
+            && !chain::leave_rotary_rounding_unchecked(&env.machine, &program.toolpaths, post)
+        {
+            // Certification picks the moves that hold every rotary, with
+            // any number of them, and sweeps each at its own tool axis.
+            if let Some(stock) = body_stock {
+                let scene = chain::clearance_scene(&env.part, &meshes, inputs.allowance)
+                    .map_err(|error| error.to_string())?;
+                chain::certify_blending(
+                    &lowering,
+                    &program.toolpaths,
+                    scene,
+                    stock,
+                    &inputs.tools(),
+                    post,
+                );
+            } else {
+                chain::certify_blending_in(
+                    &lowering,
+                    &program.toolpaths,
+                    &inputs.blend_scene(),
+                    &inputs.tools(),
+                    post,
+                    memo.map(|memo| &memo.blends),
+                );
+            }
+        }
+        let evidence = LoweringEvidence {
+            motion: key,
+            operations: keys
+                .as_ref()
+                .and_then(|keys| Some((keys.scope(), keys.operation_keys(&lowering.lowered)?))),
+            proof,
+            replay_part: prepared.env.part,
+            replay_blank: prepared.env.stock,
+        };
+        Ok((
+            Self {
+                lowering,
+                definitions: prepared.definitions,
+                assignments: prepared.assignments,
+                library: prepared.library,
+                assemblies: prepared.assemblies,
+                fixtures: prepared.fixtures,
+                fixture_clearance_mm: prepared.resolved_setup["fixture_clearance_mm"]
+                    .as_f64()
+                    .unwrap_or(0.0),
+            },
+            evidence,
+        ))
+    }
+}
+
+fn motion_memo(memo: &ReplayMemo) -> MotionMemo<'_> {
+    MotionMemo {
+        lowerings: &memo.lowerings,
+        clearances: &memo.clearances,
+    }
+}
+
+/// Resolve exactly the same assembly, mount, stock and operation inputs
+/// when choosing a plan as when checking its playback or posting request.
+struct Prepared<'a> {
+    env: ProgramGeometry,
+    setup: chipwise_kinematics::Setup,
+    unseated: Option<chipwise_kinematics::MachineModel>,
+    assemblies: BTreeMap<String, Assembly>,
+    definitions: BTreeMap<String, chipwise_tools::Tool>,
+    assignments: BTreeMap<String, ToolAssignment>,
+    library: chipwise_tools::Library,
+    fixtures: Vec<ResolvedFixture>,
+    body_stock: Option<&'a dyn chipwise_stockview::StockSnapshot>,
+    roughing_clearances: Vec<(&'a String, Option<f64>)>,
+    resolved_setup: &'a Value,
+    program: &'a SetupProgram,
+}
+
+impl<'a> Prepared<'a> {
+    fn prepare(
+        part: &Part,
+        planned: &'a Planned,
+        program: &'a SetupProgram,
+        mut post: Option<&mut tcp::Options>,
+        bound: bool,
+    ) -> Result<Self, ChainError> {
         if program.toolpaths.is_empty() {
             return Err(NO_TOOLPATHS.into());
         }
@@ -373,10 +517,12 @@ impl LoweredSetup {
                 setup.table_from_work = Some(seat.table_from_work);
                 None
             }
+            Some(Err(_)) if bound => {
+                return Err("The rotary schedule requires a seated setup".into());
+            }
             Some(Err(_)) => Some(env.machine.without_bodies()),
             None => None,
         };
-        let machine = unseated.as_ref().unwrap_or(&env.machine);
         let mut assemblies = BTreeMap::new();
         let mut definitions = BTreeMap::new();
         let mut assignments = BTreeMap::<String, ToolAssignment>::new();
@@ -390,7 +536,7 @@ impl LoweredSetup {
                 .iter()
                 .find(|operation| operation.id == path.op.0)
                 .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
-            if post.is_some() && operation.kind == ROUGHING {
+            if (post.is_some() || bound) && operation.kind == ROUGHING {
                 let requested = operation.params[CLEARANCE.native]["value"]
                     .as_f64()
                     .or_else(|| operation.overrides.get(CLEARANCE.native)?.as_f64());
@@ -469,7 +615,6 @@ impl LoweredSetup {
             .map(|path| path.op.0.as_str())
             .collect();
         let fixtures = fixture_meshes(resolved_setup, &operations)?;
-        let meshes: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let body_stock = if matches!(&planned.job.stock, chipwise_cam::Stock::Mesh { .. }) {
             Some(
                 program
@@ -480,104 +625,46 @@ impl LoweredSetup {
         } else {
             None
         };
-        let inputs = MotionInputs {
+
+        Ok(Self {
+            env,
+            setup,
+            unseated,
+            assemblies,
+            definitions,
+            assignments,
+            library,
+            fixtures,
             body_stock,
-            env: &env,
-            machine,
-            mount: &setup,
-            paths: &program.toolpaths,
-            fixtures: &meshes,
-            assemblies: &assemblies,
-            allowance: program.allowances.values().copied().fold(0.0, f64::max),
+            roughing_clearances,
+            resolved_setup,
+            program,
+        })
+    }
+
+    fn inputs<'b>(
+        &'b self,
+        meshes: &'b [chain::FixtureMesh<'b>],
+        preview: bool,
+    ) -> MotionInputs<'b> {
+        MotionInputs {
+            body_stock: self.body_stock,
+            env: &self.env,
+            machine: self.unseated.as_ref().unwrap_or(&self.env.machine),
+            mount: &self.setup,
+            paths: &self.program.toolpaths,
+            fixtures: meshes,
+            assemblies: &self.assemblies,
+            allowance: self
+                .program
+                .allowances
+                .values()
+                .copied()
+                .fold(0.0, f64::max),
             preview,
-            indexes: &program.rotary_indexes,
-            incoming: &program.incoming_stock,
-            roughing_clearances: &roughing_clearances,
-        };
-        let keys = (memo.is_some() || (post.is_some() && chipwise_cam::traces::reuse_enabled()))
-            .then(|| inputs.keys())
-            .flatten();
-        let key = keys.as_ref().map(|keys| keys.motion);
-        // Table indexing after M6 assumes a withdrawn tool. Resolve the
-        // job's stored retract policy before keying the post certificate.
-        let axes = machine.rotaries();
-        if !axes.is_empty()
-            && axes
-                .iter()
-                .all(|axis| axis.side == chipwise_tools::RotarySide::Table)
-            && let Some(options) = post.as_deref_mut()
-        {
-            options.g28 |= planned.effective_post_options.g28;
+            indexes: &self.program.rotary_indexes,
+            incoming: &self.program.incoming_stock,
+            roughing_clearances: &self.roughing_clearances,
         }
-        let certificate = post.as_deref().and_then(crate::post::options_key);
-        let prior = previous.filter(|lowering| {
-            lowering.evidence.proof.as_ref().is_some_and(|known| {
-                Some(known.motion) == key && Some(known.options) == certificate
-            })
-        });
-        let lowering = if let Some(prior) = prior {
-            if let Some(options) = post.as_deref_mut() {
-                options.clone_from(prior.certified());
-            }
-            prior.setup.lowering.clone()
-        } else {
-            inputs.lower(canceled, memo, keys.as_ref())?
-        };
-        let proof = key
-            .zip(certificate)
-            .map(|(motion, options)| PostProof { motion, options });
-        if prior.is_none()
-            && let Some(post) = post
-            && (post.path_mode == Some(PathMode::Blend) || chain::controller_blends(post))
-            // The controller's own rounding of rotary motion is not swept.
-            && !chain::leave_rotary_rounding_unchecked(&env.machine, &program.toolpaths, post)
-        {
-            // Certification picks the moves that hold every rotary, with
-            // any number of them, and sweeps each at its own tool axis.
-            if let Some(stock) = body_stock {
-                let scene = chain::clearance_scene(&env.part, &meshes, inputs.allowance)
-                    .map_err(|error| error.to_string())?;
-                chain::certify_blending(
-                    &lowering,
-                    &program.toolpaths,
-                    scene,
-                    stock,
-                    &inputs.tools(),
-                    post,
-                );
-            } else {
-                chain::certify_blending_in(
-                    &lowering,
-                    &program.toolpaths,
-                    &inputs.blend_scene(),
-                    &inputs.tools(),
-                    post,
-                    memo.map(|memo| &memo.blends),
-                );
-            }
-        }
-        let evidence = LoweringEvidence {
-            motion: key,
-            operations: keys
-                .as_ref()
-                .and_then(|keys| Some((keys.scope(), keys.operation_keys(&lowering.lowered)?))),
-            proof,
-            replay_part: env.part,
-            replay_blank: env.stock,
-        };
-        Ok((
-            Self {
-                lowering,
-                definitions,
-                assignments,
-                library,
-                assemblies,
-                fixtures,
-                fixture_clearance_mm: resolved_setup["fixture_clearance_mm"]
-                    .as_f64()
-                    .unwrap_or(0.0),
-            },
-            evidence,
-        ))
     }
 }

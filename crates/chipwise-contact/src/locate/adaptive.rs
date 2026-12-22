@@ -173,7 +173,7 @@ impl Locator<'_> {
         options: &AdaptiveOptions,
         budget: &ToleranceBudget,
     ) -> Result<AdaptivePath, ContactError> {
-        self.sample_guide_impl(guide, options, budget, None, None)
+        self.sample_guide_impl(guide, options, budget, None, None, None)
     }
 
     /// [Self::sample_guide_with_query_count] that stops with
@@ -187,7 +187,40 @@ impl Locator<'_> {
         queries: Option<&mut usize>,
     ) -> Result<AdaptivePath, ContactError> {
         let mut count = 0;
-        let result = self.sample_guide_impl(guide, options, budget, Some(&mut count), Some(stop));
+        let result =
+            self.sample_guide_impl(guide, options, budget, Some(&mut count), Some(stop), None);
+        if let Some(queries) = queries {
+            *queries = count;
+        }
+        result
+    }
+
+    /// As [Self::sample_guide_until], with a synchronous request for
+    /// additional stations on an otherwise certified interval. Receives
+    /// the original guide's start, midpoint and end samples in travel order.
+    /// Returning true requests subdivision. Both children must independently
+    /// certify. A request at the depth or spacing limit yields
+    /// [AdaptiveInterval::Unresolved]. Returning false confers no evidence
+    /// about selection or any other property between the supplied samples.
+    /// All refinements share this guide's work, cancellation and query count.
+    pub fn sample_guide_refining_until(
+        &self,
+        guide: &Guide<'_>,
+        options: &AdaptiveOptions,
+        budget: &ToleranceBudget,
+        stop: &AtomicBool,
+        queries: Option<&mut usize>,
+        refine: &mut dyn FnMut([&LocatedSample; 3]) -> bool,
+    ) -> Result<AdaptivePath, ContactError> {
+        let mut count = 0;
+        let result = self.sample_guide_impl(
+            guide,
+            options,
+            budget,
+            Some(&mut count),
+            Some(stop),
+            Some(refine),
+        );
         if let Some(queries) = queries {
             *queries = count;
         }
@@ -204,7 +237,7 @@ impl Locator<'_> {
         queries: &mut usize,
     ) -> Result<AdaptivePath, ContactError> {
         *queries = 0;
-        self.sample_guide_impl(guide, options, budget, Some(queries), None)
+        self.sample_guide_impl(guide, options, budget, Some(queries), None, None)
     }
 
     fn sample_guide_impl(
@@ -214,6 +247,7 @@ impl Locator<'_> {
         budget: &ToleranceBudget,
         queries: Option<&mut usize>,
         stop: Option<&AtomicBool>,
+        request: Option<&mut dyn FnMut([&LocatedSample; 3]) -> bool>,
     ) -> Result<AdaptivePath, ContactError> {
         let points = guide.path.points();
         let invalid = |what| ContactError::InvalidGuide {
@@ -277,6 +311,7 @@ impl Locator<'_> {
             coverage: Vec::new(),
             sphere: enclosed_ball(&self.directional_bands),
             stop,
+            request,
             steps: 0,
         };
         let result = refine.sample_path(points, axis, direction);
@@ -301,7 +336,7 @@ impl Locator<'_> {
     }
 }
 
-impl Refine<'_, '_> {
+impl Refine<'_, '_, '_> {
     fn sample_path(
         &mut self,
         points: &[Point3],
@@ -482,7 +517,7 @@ fn phase(contact: Contact) -> Option<SegmentRole> {
     contact.touched.then_some(contact.role)
 }
 
-struct Refine<'a, 'm> {
+struct Refine<'a, 'm, 'r> {
     locator: &'a Locator<'m>,
     guide: &'a Guide<'a>,
     options: &'a AdaptiveOptions,
@@ -494,6 +529,7 @@ struct Refine<'a, 'm> {
     sphere: Option<(f64, f64)>,
     /// Set by the caller to stop refining.
     stop: Option<&'a AtomicBool>,
+    request: Option<&'r mut dyn FnMut([&LocatedSample; 3]) -> bool>,
     /// Intervals examined so far.
     steps: usize,
 }
@@ -510,7 +546,7 @@ const MAX_COVER_PIECES: usize = 64;
 /// Intervals between checks of the stop flag.
 const STOP_CHECK_STEPS: usize = 256;
 
-impl Refine<'_, '_> {
+impl Refine<'_, '_, '_> {
     fn sample(
         &mut self,
         s: f64,
@@ -615,6 +651,23 @@ impl Refine<'_, '_> {
             && observed <= contact
             && let Some((bound_mm, orientation)) = self.certify(segment, a, midpoint, b)?
         {
+            if let Some(request) = self.request.as_mut() {
+                let split = request([&a, &midpoint, &b]);
+                if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                    return Err(ContactError::Stopped {
+                        location: a.contact.tip,
+                    });
+                }
+                if split {
+                    if depth == self.options.max_depth || size <= self.options.minimum_step {
+                        self.push(b, AdaptiveInterval::Unresolved);
+                    } else {
+                        self.interval(segment, a, midpoint, depth + 1, jump_evidence)?;
+                        self.interval(segment, midpoint, b, depth + 1, jump_evidence)?;
+                    }
+                    return Ok(());
+                }
+            }
             self.path.stats.max_chord_deviation = self.path.stats.max_chord_deviation.max(bound_mm);
             self.path.stats.max_observed_chord_deviation =
                 self.path.stats.max_observed_chord_deviation.max(observed);
@@ -1023,7 +1076,9 @@ impl Refine<'_, '_> {
                 .map(|rim| chipwise_trig::hypot(rim.r, rim.z.abs()))
                 .fold(0.0, f64::max);
             let wanted = 0.5 * lower.abs();
-            let pieces = ((reach * motion + lower.abs() * rotation) / wanted).ceil().max(1.0);
+            let pieces = ((reach * motion + lower.abs() * rotation) / wanted)
+                .ceil()
+                .max(1.0);
             if !bottom.is_empty() && wanted > 0.0 && pieces <= MAX_COVER_PIECES as f64 {
                 let pieces = pieces as usize;
                 let span = b.s - a.s;
@@ -1031,7 +1086,8 @@ impl Refine<'_, '_> {
                 let piece_turn = 2.0 * chipwise_trig::sin(angle / (4.0 * pieces as f64));
                 let piece_rotation =
                     2.0 * chipwise_trig::sin(direction_angle / (4.0 * pieces as f64));
-                let margin = reach * piece_turn + projection_error + lower.abs() * piece_rotation + pad;
+                let margin =
+                    reach * piece_turn + projection_error + lower.abs() * piece_rotation + pad;
                 for piece in 0..pieces {
                     let [from, to] = [piece, piece + 1].map(|end| end as f64 / pieces as f64);
                     let middle = 0.5 * (from + to);

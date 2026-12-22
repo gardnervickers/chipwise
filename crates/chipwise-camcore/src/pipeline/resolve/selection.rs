@@ -1,12 +1,12 @@
 //! Sample predicates and chart-containment checks on resolved motion.
 
-use chipwise_contact::{AdaptiveOptions, PoseCurve, ToolPose};
-use chipwise_geom::{Aabb3, FaceId, Point2, Point3, tolerance::ToleranceStage};
+use chipwise_contact::{AdaptiveOptions, PoseCurve};
+use chipwise_geom::{Aabb3, FaceId, Point3, tolerance::ToleranceStage};
 use chipwise_toolpath::{MoveTag, PoseSample};
 
 use crate::{
     chart::StandardChart,
-    select::{SelectionRegion, Target, obstacles::AvoidHit},
+    select::{Target, obstacles::AvoidHit},
 };
 
 use super::{
@@ -14,6 +14,9 @@ use super::{
     Stage, WorkGuide, guide_parameters, level_key, pose, slerp,
 };
 use crate::pipeline::stats;
+
+mod limits;
+mod refine;
 
 pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
 const MAX_CHORD_DEPTH: u8 = 24;
@@ -34,6 +37,179 @@ impl PassResolver<'_, '_, '_> {
         matches!(selection.target, Target::Faces(_))
             || selection.slope.is_some()
             || selection.height.is_some()
+    }
+
+    pub(super) fn trace_contacts(
+        &self,
+        work: &super::WorkPass,
+        locator: Option<&chipwise_contact::Locator<'_>>,
+        located: &mut super::Located,
+    ) -> Result<(), PlanError> {
+        use crate::select::{Track, TrackBreak};
+        let ResolveCtx { job, env, .. } = self.context;
+        let Some(domain) = job.pattern.contact_domain() else {
+            return Ok(());
+        };
+        if !self.contact_selection() && self.avoids.is_none() {
+            return Ok(());
+        }
+        let selection = job.selection();
+        let model = job.chart.standard();
+        let constrained = selection.slope.is_some() || selection.height.is_some();
+        if constrained
+            && model.is_none()
+            && let Some(pair) = located
+                .samples
+                .windows(2)
+                .find(|pair| pair.iter().all(|p| p.contact.is_some()))
+        {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Contact,
+                Some(pair[0].tip),
+                PlanErrorKind::ToleranceNotAchievable,
+                "This chart supplies no continuous height or outward-normal bound for a contact track. Use an analytic plane or cylinder chart.",
+            ));
+        }
+        let mut track = Track::default();
+        let mut eligible = |face, normal, ends, error| self.eligible_run(face, normal, ends, error);
+        // A new station is legal only where every pose is the same translation
+        // of the contact. Variable-axis guides instead request extra stations
+        // during locate, where support and orientation can be recertified.
+        let can_clip = job.policy.is_constant()
+            && located.access.is_none()
+            && located.certified_chords.is_empty()
+            && located.policy_normals.is_empty();
+        // Ordinary tagged guide misses are already rejected by per-pose
+        // selection. Explicit surface cuts have no such source tags and
+        // cannot fall back to tip-only membership without a witness.
+        let require_witness = located.explicit
+            && (matches!(selection.target, Target::Faces(_)) || selection.slope.is_some());
+        let mut inserts = Vec::new();
+        let mut trace = |track: &mut Track, left: &PoseSample, right: &PoseSample| {
+            let (Some(a), Some(b)) = (left.contact, right.contact) else {
+                return (require_witness && right.kind.is_cutting())
+                    .then_some(SplitReason::Trim(TrackBreak::Unresolved));
+            };
+            track
+                .trace(
+                    domain,
+                    env.part_bvh,
+                    [a, b],
+                    env.tolerance.share(ToleranceStage::Contact),
+                    &mut eligible,
+                )
+                .err()
+                .map(|reason| match reason {
+                    TrackBreak::Slope => SplitReason::SlopeLimit,
+                    TrackBreak::Height => SplitReason::HeightLimit,
+                    TrackBreak::Outside => SplitReason::OffTarget,
+                    TrackBreak::Protected => SplitReason::Avoid,
+                    other => SplitReason::Trim(other),
+                })
+        };
+        for (i, (pair, split)) in located
+            .samples
+            .windows(2)
+            .zip(&mut located.splits)
+            .enumerate()
+        {
+            env.cancellation.check(&job.op, Stage::Contact)?;
+            let (a, b) = (&pair[0], &pair[1]);
+            if split.is_some() {
+                // The linker may consider adjacent adaptive contact events.
+                // A domain break revokes that permission, even where adaptive
+                // contact already split the same pair of samples.
+                if matches!(
+                    split,
+                    Some(SplitReason::ContactTransition { .. } | SplitReason::ContactUnresolved)
+                ) && let Some(reason) = trace(&mut track, a, b)
+                {
+                    *split = Some(reason);
+                }
+                continue;
+            }
+            *split = trace(&mut track, a, b);
+            // A short certified tool chord can still have a non-linear
+            // witness track. Bisect that track on its original guide before
+            // declining it. Both lifts need independent coverage and the new
+            // witness must still apply to the original programmed chord.
+            // This neither moves the cutter nor changes its certificate.
+            if can_clip
+                && a.axis == b.axis
+                && *split == Some(SplitReason::Trim(TrackBreak::Unresolved))
+                && let Some(s) = located.guide_parameters.as_ref()
+                && let Some((point, cast)) = super::policy_point(
+                    work,
+                    job,
+                    Some(s[i].midpoint(s[i + 1])),
+                    a,
+                    Some(a.axis),
+                    None,
+                )?
+                && matches!(cast, super::GuideCast::ToolAxis)
+                && let Some((mid, _)) = self.try_relocate(a, &point, a.axis, locator, cast)?
+                && mid.contact.is_some()
+                && mid.tip.distance(a.tip.lerp(b.tip, 0.5))
+                    <= env.tolerance.share(ToleranceStage::Contact)
+                && trace(&mut track, a, &mid).is_none()
+                && trace(&mut track, &mid, b).is_none()
+            {
+                *split = None;
+            }
+            if !can_clip
+                || !matches!(
+                    split,
+                    Some(
+                        SplitReason::OffTarget
+                            | SplitReason::HeightLimit
+                            | SplitReason::SlopeLimit
+                            | SplitReason::Trim(TrackBreak::Gap)
+                    )
+                )
+            {
+                continue;
+            }
+            let crossings = match (model, a.contact, b.contact) {
+                (Some(model), Some(left), Some(right)) if constrained => {
+                    limits::Run::new(model, [left.point, right.point], left.normal)
+                        .crossings(selection)
+                }
+                _ => Vec::new(),
+            };
+            let events = track.trim_events([a, b], &selection.target, &crossings);
+            if events.is_empty() {
+                continue;
+            }
+            let mut previous = a.clone();
+            for (t, face) in events {
+                let mut next = b.clone();
+                next.tip = a.tip.lerp(b.tip, t);
+                next.tag.source = vec![face.0];
+                next.contact.as_mut().unwrap().point =
+                    a.contact.unwrap().point.lerp(b.contact.unwrap().point, t);
+                let parameter = located
+                    .guide_parameters
+                    .as_ref()
+                    .map(|s| s[i] + t * (s[i + 1] - s[i]));
+                inserts.push((
+                    i,
+                    parameter,
+                    trace(&mut track, &previous, &next),
+                    next.clone(),
+                ));
+                previous = next;
+            }
+            *split = trace(&mut track, &previous, b);
+        }
+        for (i, s, split, pose) in inserts.into_iter().rev() {
+            if let Some(s) = s {
+                located.guide_parameters.as_mut().unwrap().insert(i + 1, s)
+            }
+            located.samples.insert(i + 1, pose);
+            located.splits.insert(i, split);
+        }
+        Ok(())
     }
 
     pub(super) fn selection_min_length(&self) -> f64 {
@@ -103,6 +279,13 @@ impl PassResolver<'_, '_, '_> {
         }
         if let Some(range) = selection.slope {
             let slope = sample.contact.and_then(|contact| {
+                if job.pattern.contact_domain().is_some()
+                    && let Some(chart) = job.chart.standard()
+                {
+                    return limits::at(chart, contact.point)
+                        .1
+                        .map(|n| contact.normal.angle_to(&n));
+                }
                 job.chart
                     .to_chart(contact.point)
                     .and_then(|point| job.chart.nominal_axis(point, 0.0))
@@ -135,7 +318,14 @@ impl PassResolver<'_, '_, '_> {
             if !region.contains(job.chart, point, self.chart_band(depth), tip_only) {
                 return out(SplitReason::OutsideContainment, true);
             }
-            match self.footprint_state(region, point, pose(sample), depth, 0.0) {
+            match region.footprint_state(
+                job.chart,
+                self.cutter_bands,
+                point,
+                pose(sample),
+                depth,
+                0.0,
+            ) {
                 Some((margin, _)) if margin >= -self.part_band(depth) => {}
                 state => return out(SplitReason::OutsideContainment, state.is_some()),
             }
@@ -149,7 +339,19 @@ impl PassResolver<'_, '_, '_> {
     /// to its rim stays on target.
     fn touches_face(&self, point: Point3, faces: &[FaceId]) -> Option<bool> {
         let env = self.context.env;
-        let reach = env.tolerance.share(ToleranceStage::Contact);
+        let reach = if self.context.job.pattern.contact_domain().is_some() {
+            128. * f64::EPSILON
+                * env
+                    .part
+                    .bounds()
+                    .min
+                    .abs()
+                    .max(env.part.bounds().max.abs())
+                    .max_element()
+                    .max(1.)
+        } else {
+            env.tolerance.share(ToleranceStage::Contact)
+        };
         let bvh = env.part_bvh;
         let nearest = bvh.closest_point(point, reach)?;
         if faces.contains(&nearest.face) {
@@ -397,9 +599,14 @@ impl PassResolver<'_, '_, '_> {
                 let Ok(point) = job.chart.to_chart(tip) else {
                     return Some(SplitReason::OutsideContainment);
                 };
-                let Some((margin, footprint_travel)) =
-                    self.footprint_state(region, point, pose, depth, travel)
-                else {
+                let Some((margin, footprint_travel)) = region.footprint_state(
+                    job.chart,
+                    self.cutter_bands,
+                    point,
+                    pose,
+                    depth,
+                    travel,
+                ) else {
                     return Some(SplitReason::OutsideContainment);
                 };
                 if margin < -footprint_band {
@@ -438,6 +645,9 @@ impl PassResolver<'_, '_, '_> {
                         f64::INFINITY
                     }
                 }
+                None if has_area => region
+                    .level_stretches
+                    .map_or(travel, |[min, _]| travel / min),
                 _ => travel,
             };
             let chart_certified =
@@ -463,57 +673,6 @@ impl PassResolver<'_, '_, '_> {
             || (tip_only && self.context.job.selection().height.is_some())
     }
 
-    // Bound the cutter at the resolved tip and axis, then the chart travel
-    // of each cutter point over the half chord using its material-motion bound.
-    fn footprint_state(
-        &self,
-        region: &SelectionRegion,
-        point: Point2,
-        pose: ToolPose,
-        depth: f64,
-        travel: f64,
-    ) -> Option<(f64, f64)> {
-        if !region.has_footprints() {
-            return Some((f64::INFINITY, 0.0));
-        }
-        let chart = self.context.job.chart;
-        let zero = chart.lift(point, 0.0).ok()?;
-        let normal = zero.normal.get();
-        let axis = pose.axis.get();
-        let sine = axis.cross(normal).length();
-        let cosine = axis.dot(normal);
-        let mut footprint = 0.0_f64;
-        let mut motion_stretch = 1.0_f64;
-        let cylinder = match chart.standard()? {
-            StandardChart::Cylinder { radius, .. } => {
-                Some((radius + (pose.tip - zero.point).dot(normal), radius + depth))
-            }
-            StandardChart::Plane(_) => None,
-        };
-        for band in self.cutter_bands {
-            let tangent = band.r_max + sine * band.z_low.abs().max(band.z_high.abs());
-            let mut stretch = 1.0_f64;
-            if let Some((tip_radius, level_radius)) = cylinder {
-                // The component along the midpoint tip's radial normal bounds
-                // the distance from the axis along the segment to each tool point.
-                let min_radial = tip_radius + (band.z_low * cosine).min(band.z_high * cosine)
-                    - band.r_max * sine;
-                if min_radial <= 0.0 || tip_radius <= 0.0 || level_radius <= 0.0 {
-                    return None;
-                }
-                stretch = stretch.max(level_radius / min_radial.min(tip_radius));
-                motion_stretch = motion_stretch.max(if min_radial > travel {
-                    level_radius / (min_radial - travel)
-                } else {
-                    f64::INFINITY
-                });
-            }
-            footprint = footprint.max(tangent * stretch);
-        }
-        let margin = region.footprint_clearance(chart, point) - footprint;
-        Some((margin, travel * motion_stretch))
-    }
-
     fn part_band(&self, depth: f64) -> f64 {
         let share = self
             .context
@@ -530,12 +689,18 @@ impl PassResolver<'_, '_, '_> {
                 let band = part * (radius / (radius + depth)).max(1.0);
                 if band.is_finite() { band } else { part }
             }
+            None => self.regions[&level_key(depth)]
+                .level_stretches
+                .map_or(part, |[_, max]| part / max),
             _ => part,
         }
     }
 
     fn chart_depth(&self, point: Point3) -> Option<f64> {
         let chart = self.context.job.chart;
+        if let Some(model) = chart.standard() {
+            return Some(limits::at(model, point).0);
+        }
         let coordinates = chart.to_chart(point).ok()?;
         let zero = chart.lift(coordinates, 0.0).ok()?;
         Some((point - zero.point).dot(zero.normal.get()))

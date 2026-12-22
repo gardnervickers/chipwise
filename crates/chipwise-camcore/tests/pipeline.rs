@@ -28,6 +28,10 @@ use std::{f64::consts::FRAC_PI_2, sync::Mutex};
 
 #[path = "pipeline/barrel.rs"]
 mod barrel;
+#[path = "pipeline/chart_trim.rs"]
+mod chart_trim;
+#[path = "pipeline/radial.rs"]
+mod radial;
 #[path = "pipeline/selection.rs"]
 mod selection;
 #[path = "pipeline/stats.rs"]

@@ -39,6 +39,7 @@ pub use operation_settings::{
 };
 pub use operation_targets::{ChainSide, FaceContourLoops, FaceContours, GeometryChain};
 mod part_model;
+mod region;
 mod roughing_projection;
 mod step_placement;
 mod step_source;
@@ -299,7 +300,9 @@ pub struct SetupProgram {
     /// Cuts the linker left out of each operation's toolpath, by operation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub omitted: BTreeMap<String, Vec<chipwise_camcore::pipeline::OmittedCut>>,
-    /// Fixed physical index by operation, in unwrapped XYZABC notation.
+    /// Geometric XYZABC representatives supplied to indexed lowering.
+    /// Query [Planned::rotary_index] for the winding chosen with the rest
+    /// of a checked program. Do not substitute that answer into these inputs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotary_indexes: BTreeMap<String, chipwise_kinematics::Joints>,
     /// Incoming material for checked boundaries, shared with the stock cache.
@@ -562,6 +565,12 @@ impl OperationPlanning {
 
 #[derive(Deserialize, Serialize)]
 pub struct Planned {
+    /// Only in memory, never carried by a preview or a changed path.
+    #[serde(skip, default="chain::motion::RotaryBindings::missing")]
+    motion: chain::motion::RotaryBindings,
+    /// Linker-originated availability. This is never authority to release.
+    #[serde(skip)]
+    route_choices: Vec<String>,
     pub job: Job,
     pub plan: Value,
     setup_geometry: Arc<Value>,
@@ -621,6 +630,8 @@ impl Planned {
             export: self.export.clone(),
             readiness: Value::Null,
             effective_post_options: self.effective_post_options.clone(),
+            motion: Default::default(),
+            route_choices: vec![],
             committed_stock: None,
         }
     }
@@ -631,6 +642,10 @@ impl Planned {
         self.committed_stock.as_ref()
     }
 
+    #[doc(hidden)]
+    pub fn has_route_choices(&self, op: &str) -> bool {
+        self.route_choices.iter().any(|id| id == op)
+    }
     pub fn has_toolpaths(&self) -> bool {
         self.programs
             .iter()
@@ -849,6 +864,7 @@ enum PlanScope<'a> {
 
 /// Caches STEP target recognition and committed operation results during job edits.
 pub struct Planner {
+    machine_retry: Option<(String, usize)>,
     contact_backend: chipwise_contact::ContactBackend,
     progress: Option<PlanProgressFn>,
     built: Option<PlanBuiltFn>,
@@ -883,6 +899,7 @@ impl Planner {
 
     fn with_operations(operations: engine::operation_cache::OperationCache) -> Self {
         Self {
+            machine_retry: None,
             contact_backend: Default::default(),
             progress: None,
             built: None,
@@ -930,6 +947,21 @@ impl Planner {
             sections: Some(store.clone()),
         }));
         (planner, Some(store))
+    }
+
+    /// Start an isolated whole-job trial for a machine refusal. The retry
+    /// shares immutable providers and cancellation, but no ordinary path or
+    /// stock cache entries and no externally visible preview callbacks.
+    #[doc(hidden)]
+    pub fn machine_alternative(&self, operation: &str, rank: usize) -> Self {
+        let mut trial = Self::without_plan_reuse().with_contact_backend(self.contact_backend);
+        if let Some(builder) = self.stock_builder.as_ref() {
+            trial = trial.with_stock_builder(builder.clone());
+        }
+        trial.machine_retry = Some((operation.to_owned(), rank));
+        trial.cancellation = self.cancellation.clone();
+        trial.record_stock = self.record_stock;
+        trial
     }
 
     /// Selects the contact backend for operations planned by this instance.
@@ -1577,6 +1609,7 @@ fn plan_job(
     // The coolant a published path asked for that was posted off, and what
     // does not declare it, by operation.
     let mut coolant_off = HashMap::new();
+    let mut route_choices = Vec::new();
     let mut operation_outcomes: Vec<OperationOutcome> = Vec::with_capacity(job.operations.len());
     let mut engagement_notes = Vec::new();
     let mut blocking_reasons = Vec::new();
@@ -2141,6 +2174,11 @@ fn plan_job(
                         &mut job_stock,
                         &coolant_unavailable,
                         Some(engine::Observers {
+                            route_rank: cache
+                                .machine_retry
+                                .as_ref()
+                                .filter(|(op, _)| op == &id)
+                                .map_or(0, |(_, rank)| *rank),
                             intent: cache.intent.as_ref(),
                             draft: drafts
                                 .as_ref()
@@ -2435,6 +2473,9 @@ fn plan_job(
                 });
             }
             if let Some((planned, published)) = planned {
+                if published.is_some() && planned.route_choices {
+                    route_choices.push(operation.id.clone());
+                }
                 intent = planned.intent;
                 adaptive_gaps = planned.adaptive_gaps;
                 if let Some(execution) = planned.execution {
@@ -3111,6 +3152,8 @@ fn plan_job(
         op.overrides = pins.get(&op.id).cloned().unwrap_or_default();
     }
     Ok(Planned {
+        motion: Default::default(),
+        route_choices,
         job,
         plan: geometry,
         setup_geometry,
@@ -3341,7 +3384,8 @@ fn normalize_geometry(
                 .map_or(0, |index| index + 1);
             templates.splice(at..at, turned);
         }
-        let surface = operation_targets::SurfaceTargets::new(part, document);
+        let surface = operation_targets::SurfaceTargets::new(part, document)
+            .finishing(job.finish_tolerance_mm);
         operation_targets::bound_slot_rims(&mut templates, &surface);
         let templates = templates;
         let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
@@ -3517,7 +3561,10 @@ fn normalize_geometry(
             let (resolve_in, index_surface) = match &turned {
                 Some(Ok(turned)) => (
                     turned.templates.as_slice(),
-                    Some(operation_targets::SurfaceTargets::new(part, &turned.setup)),
+                    Some(
+                        operation_targets::SurfaceTargets::new(part, &turned.setup)
+                            .finishing(job.finish_tolerance_mm),
+                    ),
                 ),
                 _ => (templates.as_slice(), None),
             };

@@ -32,7 +32,11 @@ pub(super) fn mark_loops(passes: &[ResolvedPass], schedule: &mut [PieceOrder]) {
     }
     for item in schedule {
         let pass = &passes[item.index];
-        item.movable_start = !fixed.contains(&pass.info.id) && independent_loop(pass);
+        item.start = if !fixed.contains(&pass.info.id) && independent_loop(pass) {
+            super::order::Start::Free
+        } else {
+            super::order::Start::Fixed
+        };
     }
 }
 
@@ -209,6 +213,21 @@ fn projection(curve: Curve3, p: Point3) -> f64 {
         }
         Curve3::Helix { .. } => unreachable!("independent loops exclude helices"),
     }
+}
+
+/// When a route fails, try the existing cutting stations before
+/// dividing another primitive. They include exact joins that need no
+/// new contact point. A sharp join still owes open entry and exit and
+/// every requested lead. Spread a bounded sample across dense contours.
+pub(super) fn recovery_stations(
+    pass: &ResolvedPass,
+    limit: usize,
+) -> impl Iterator<Item = ResolvedPass> + '_ {
+    let segments = pass.samples.len() - 1;
+    let divisions = segments.min(limit + 1);
+    (1..divisions)
+        .filter_map(move |k| rotate(pass, k * segments / divisions, 0.))
+        .chain(alternatives(pass))
 }
 
 /// Try nearby stations first, measured along the whole loop. This keeps

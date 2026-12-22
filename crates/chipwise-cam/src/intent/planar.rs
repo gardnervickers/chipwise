@@ -46,6 +46,25 @@ pub struct FacingIntent {
     pub direction: CutDirection,
 }
 
+pub use crate::region::Span as TrimUse;
+
+/// A width decision for an unobstructed floor aperture. References are
+/// local to the bound placed model. The source contour is in the floor
+/// chart, prior to any separate tool containment or clearance tests.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpeningWidth {
+    pub rim: Vec<TrimUse>,
+    pub contour: chipwise_geom::Contour2,
+    pub maximum_mm: f64,
+    pub diameter_bounds_mm: [f64; 2],
+}
+
+impl OpeningWidth {
+    pub fn qualifies(&self) -> bool {
+        self.diameter_bounds_mm[1] <= self.maximum_mm
+    }
+}
+
 /// Finish selected horizontal surfaces, with an independent offset at walls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloorIntent {
@@ -73,6 +92,9 @@ pub struct FloorIntent {
     /// remain separate in the operation input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opening_floor_faces: Vec<FaceId>,
+    /// Native width decisions, including rejected mouths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opening_widths: Vec<OpeningWidth>,
     /// Request boundary coverage in addition to interior strokes.
     pub boundary_cleanup: bool,
     /// Direction relative to retained material.

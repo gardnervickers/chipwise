@@ -744,3 +744,166 @@ fn drive_surface_changes_contact_but_cannot_replace_the_physical_scene() {
             .all(|s| s.tip.z.abs() < 1e-7)
     );
 }
+
+#[test]
+fn contact_track_cannot_jump_an_unselected_strip_or_a_real_slot() {
+    for middle in [None, Some(FaceId(2)), Some(FaceId(1))] {
+        let mut tri = vec![[0, 2, 3], [0, 3, 1], [4, 6, 7], [4, 7, 5]];
+        let mut labels = vec![FaceId(0), FaceId(0), FaceId(1), FaceId(1)];
+        if let Some(face) = middle {
+            tri.extend([[2, 4, 5], [2, 5, 3]]);
+            labels.extend([face; 2]);
+        }
+        let part = TriMesh::new(
+            [-2., -0.001, 0.001, 2.]
+                .into_iter()
+                .flat_map(|x| [-1., 1.].map(|y| Point3::new(x, y, 0.)))
+                .collect(),
+            tri,
+            labels,
+            (0..3)
+                .map(|i| FaceInfo {
+                    id: FaceId(i),
+                    hint: SurfaceHint::Freeform,
+                })
+                .collect(),
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let bvh = Bvh::new(&part);
+        let scene = scene(&part);
+        let ball = ball();
+        let admissible = Admissible::Single(Unit3::Z);
+        let env = env(&bvh, &scene, &ball, &admissible);
+        let poses = Passes(vec![Pass::Poses {
+            info: PassInfo::cut(17, 0.),
+            samples: [-1., -0.1, 0.1, 1.]
+                .into_iter()
+                .map(|x| {
+                    let tip = Point3::new(x, 0., 0.);
+                    PoseSample {
+                        contact: Some(Contact {
+                            point: tip,
+                            normal: Unit3::Z,
+                        }),
+                        ..explicit(tip)
+                    }
+                })
+                .collect(),
+        }]);
+        let selection = Selection {
+            target: Target::Faces(vec![FaceId(0), FaceId(1)]),
+            ..Selection::default()
+        };
+        let result = resolve(
+            &op(&chart(), &poses, &Fixed(Unit3::Z))
+                .with_selection(&selection)
+                .with_contact_domain(&chipwise_camcore::select::ContactDomain::MESH)
+                .as_input(),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(
+            result.passes.len(),
+            if middle == Some(FaceId(1)) { 1 } else { 2 },
+            "{middle:?}"
+        );
+        if middle != Some(FaceId(1)) {
+            let a = result.passes[0].samples.last().unwrap().tip;
+            let b = result.passes[1].samples[0].tip;
+            assert!(
+                (a.x + 0.001).abs() < 1e-12 && (b.x - 0.001).abs() < 1e-12,
+                "{a:?} {b:?}"
+            );
+            assert_eq!(
+                result.trimmed.uncertain_tracks,
+                usize::from(middle.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn contact_track_clips_a_tilted_height_window_between_witnesses() {
+    let part = box_mesh(Point3::new(-2., -2., -1.), Point3::new(2., 2., 0.));
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let ball = ball();
+    let admissible = Admissible::Single(Unit3::Z);
+    let env = env(&bvh, &scene, &ball, &admissible);
+    let frame = PlaneChart::new(
+        Rigid::from_rotation_translation(DQuat::from_rotation_y(30_f64.to_radians()), Point3::ZERO)
+            .unwrap(),
+    );
+    let selection = Selection {
+        height: Some((-0.012, 0.02)),
+        ..Selection::default()
+    };
+    for sign in [1., -1.] {
+        let poses = Passes(vec![Pass::Poses {
+            info: PassInfo::cut(5, 0.),
+            samples: [-1., 1.]
+                .map(|x| {
+                    let tip = Point3::new(sign * x, 0., 0.);
+                    PoseSample {
+                        contact: Some(Contact {
+                            point: tip,
+                            normal: Unit3::Z,
+                        }),
+                        ..explicit(tip)
+                    }
+                })
+                .to_vec(),
+        }]);
+        let result = resolve(
+            &op(&frame, &poses, &Fixed(Unit3::Z))
+                .with_selection(&selection)
+                .with_contact_domain(&chipwise_camcore::select::ContactDomain::MESH)
+                .as_input(),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(result.passes.len(), 1);
+        let samples = &result.passes[0].samples;
+        let mut expected = [-0.024, 0.04];
+        if sign < 0. {
+            expected.reverse();
+        }
+        assert!((samples[0].tip.x - expected[0]).abs() < 1e-12);
+        assert!((samples.last().unwrap().tip.x - expected[1]).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn explicit_surface_selection_requires_track_witnesses() {
+    let part = flat_part();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part);
+    let ball = ball();
+    let admissible = Admissible::Single(Unit3::Z);
+    let env = env(&bvh, &scene, &ball, &admissible);
+    let samples = [-1., 1.]
+        .map(|x| PoseSample {
+            contact: None,
+            ..explicit(Point3::new(x, 0., 0.))
+        })
+        .to_vec();
+    let poses = Passes(vec![Pass::Poses {
+        info: PassInfo::cut(17, 0.),
+        samples,
+    }]);
+    let selection = Selection {
+        target: Target::Faces(part.faces().iter().map(|info| info.id).collect()),
+        ..Selection::default()
+    };
+    let failure = resolve(
+        &op(&chart(), &poses, &Fixed(Unit3::Z))
+            .with_selection(&selection)
+            .with_contact_domain(&chipwise_camcore::select::ContactDomain::MESH)
+            .as_input(),
+        &env,
+    )
+    .unwrap_err();
+    assert_eq!(failure.kind, PlanErrorKind::ToleranceNotAchievable);
+    assert!(failure.outside_selection.is_none());
+}

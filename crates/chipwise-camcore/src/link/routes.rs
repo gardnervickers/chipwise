@@ -2,6 +2,32 @@
 //! Preferences only break ties between routes with equal coverage. A change
 //! of start on a free loop can split a curve, which owes its own audit.
 
+mod coverage;
+mod search;
+/// Seed the search with the supplied order and any strategy-specific
+/// covers. Keep the measured cost of a positioned or reversed seed.
+/// A preview is audited only after linking and cannot compete here.
+pub(super) fn choose(
+    schedule: &Schedule<'_>,
+    regions: &mut order::Regions,
+    sweeps: &[order::rows::Cover],
+    positioned: Option<&[PieceOrder]>,
+    options: &LinkOptions,
+    preview: bool,
+    check: impl Fn() -> Result<(), PlanError>,
+    mut link: impl FnMut(&Route<'_>) -> Result<LinkOutcome, PlanError>,
+) -> Result<LinkOutcome, PlanError> {
+    let seed = seed(schedule, sweeps, positioned, options, &check, &mut link);
+    let (cost, ordinary) = match seed {
+        Ok((result, cost)) => (cost, Ok(result)),
+        Err(e) => (None, Err(e)),
+    };
+    if preview {
+        return ordinary;
+    }
+    search::select(schedule, regions, options, ordinary, cost, check, link)
+}
+
 use super::{
     Checks, LinkKind, LinkOptions, LinkOutcome,
     order::{self, PieceOrder, Schedule},
@@ -12,7 +38,12 @@ use chipwise_toolpath::{MoveKind, Span};
 
 pub(super) struct Route<'a> {
     pub steps: &'a [PieceOrder],
-    // At most two overrides. None locks an already optimal seam.
+    pub(super) withdraw: Option<usize>,
+    pub(super) changed: Vec<usize>,
+    // An eligible open stroke in a recovery proposal has two directions.
+    // Choose at the actual incoming prefix, before accepting that stroke.
+    pub(super) directions: &'a [bool],
+    // None locks an already optimal seam.
     seams: Vec<(usize, Option<ResolvedPass>)>,
 }
 
@@ -20,8 +51,15 @@ impl<'a> Route<'a> {
     fn new(steps: &'a [PieceOrder]) -> Self {
         Self {
             steps,
+            withdraw: None,
+            changed: vec![],
+            directions: &[],
             seams: vec![],
         }
+    }
+
+    pub(super) fn can_turn(&self, index: usize) -> bool {
+        self.directions.get(index).copied().unwrap_or(false)
     }
 
     fn position(&mut self, passes: &[ResolvedPass], options: &LinkOptions) {
@@ -30,7 +68,7 @@ impl<'a> Route<'a> {
             let Some(item) = self.steps.get(i) else {
                 continue;
             };
-            if !item.movable_start || item.reversed {
+            if !item.movable_start() || item.reversed {
                 continue;
             }
             let start = options.schedule.preferred_start.filter(|_| i == 0);
@@ -57,7 +95,11 @@ impl<'a> Route<'a> {
         mut item: PieceOrder,
     ) -> Result<(&'p ResolvedPass, PieceOrder), PlanError> {
         if let Some((_, rotated)) = self.seams.iter().find(|(i, _)| *i == item.index) {
-            item.movable_start = false;
+            item.start = if rotated.is_some() {
+                order::Start::Relocated
+            } else {
+                order::Start::Fixed
+            };
             if let Some(pass) = rotated {
                 if pass.samples.len() > passes[item.index].samples.len() {
                     seam::audit(checks, pass)?;
@@ -73,7 +115,8 @@ impl<'a> Route<'a> {
 /// reuse. Count only complete, directed strokes with all their original tags.
 #[derive(Default)]
 struct Cost {
-    missing: usize,
+    gaps: coverage::Gaps,
+    lead_fallbacks: usize,
     gap: f64,
     breaks: usize,
     plunges: usize,
@@ -99,52 +142,54 @@ impl Cost {
             return None;
         }
         let mut cost = Self::default();
-        let mut expected = route.steps.iter();
-        for piece in &report.pieces {
-            let step = expected.find(|item| item.index == piece.piece_index)?;
-            if step.reversed != piece.reversed
-                || piece.reversed
-                    && options.schedule.ordering != super::OrderingMode::ContinuousRows
-            {
-                return None;
-            }
-        }
-        // A partial route only competes with another partial route under
-        // surface access policy. Interior trims don't prove a whole stroke.
-        cost.missing = route.steps.len().checked_sub(report.pieces.len())?;
-        if cost.missing > 0 && !options.leads.at_run_ends
-            || cost.missing == 0 && !report.omitted.is_empty()
+        let clipped = cost.gaps.register(passes, route, report)?;
+        if !cost.gaps.complete() && !options.leads.at_run_ends
+            || cost.gaps.complete() != report.omitted.is_empty()
         {
             return None;
         }
-        for (pick, piece, incoming) in [
+        let source = |row: usize| {
+            let piece = &report.pieces[row];
+            if let Some(pass) = clipped.get(&row) {
+                (pass, false)
+            } else {
+                (route.pass(passes, piece.piece_index), piece.reversed)
+            }
+        };
+        for (pick, row, incoming) in [
+            (options.schedule.preferred_start, 0, true),
             (
-                options.schedule.preferred_start,
-                report.pieces.first()?,
-                true,
+                options.schedule.preferred_end,
+                report.pieces.len() - 1,
+                false,
             ),
-            (options.schedule.preferred_end, report.pieces.last()?, false),
         ] {
             if let Some(point) = pick {
-                cost.gap += point.distance(order::endpoint(
-                    route.pass(passes, piece.piece_index),
-                    incoming != piece.reversed,
-                ));
+                let (pass, reversed) = source(row);
+                cost.gap += point.distance(order::endpoint(pass, incoming != reversed));
             }
         }
-        let mut requested = report.pieces.iter().flat_map(|piece| {
-            let pass = route.pass(passes, piece.piece_index);
+        cost.lead_fallbacks = report
+            .pieces
+            .iter()
+            .map(|p| {
+                usize::from(p.lead_in_blocked.is_some()) + usize::from(p.lead_out_blocked.is_some())
+            })
+            .sum();
+        let mut requested = (0..report.pieces.len()).flat_map(|row| {
+            let (pass, reversed) = source(row);
             let count = pass.samples.len() - 1;
             (0..count).map(move |k| {
-                let i = if piece.reversed { count - 1 - k } else { k };
+                let i = if reversed { count - 1 - k } else { k };
                 let pair = &pass.samples[i..=i + 1];
                 let curve = resolved_curve(pass, i, pair);
-                let directed = if piece.reversed {
-                    curve.reversed()
+                let directed = if reversed { curve.reversed() } else { curve };
+                let (a, b) = if reversed {
+                    (pair[1].axis, pair[0].axis)
                 } else {
-                    curve
+                    (pair[0].axis, pair[1].axis)
                 };
-                (pair[1].axis, directed, &pair[1].tag)
+                (a, b, directed, pair[1].feed, &pair[1].tag)
             })
         });
         for item in report.pieces.iter().skip(1) {
@@ -157,7 +202,15 @@ impl Cost {
                 Span::ConstantAxis { axis, moves } => {
                     for movement in moves {
                         if movement.kind == MoveKind::Cut {
-                            if requested.next() != Some((*axis, movement.curve, &movement.tag)) {
+                            if requested.next()
+                                != Some((
+                                    *axis,
+                                    *axis,
+                                    movement.curve,
+                                    movement.feed,
+                                    &movement.tag,
+                                ))
+                            {
                                 return None;
                             }
                             continue;
@@ -171,7 +224,37 @@ impl Cost {
                         }
                     }
                 }
+                Span::Cycle { .. }
+                | Span::Spline {
+                    kind: MoveKind::Cut,
+                    ..
+                } => return None,
                 Span::Spline { curve, .. } => cost.travel += curve.length(),
+                Span::Simultaneous { samples, .. } => {
+                    for pair in samples.windows(2) {
+                        let length = pair[0].tip.distance(pair[1].tip);
+                        if pair[1].kind == MoveKind::Cut {
+                            let (prior, axis, curve, feed, tag) = requested.next()?;
+                            if prior != pair[0].axis
+                                || axis != pair[1].axis
+                                || pair[1].feed != feed
+                                || tag != &pair[1].tag
+                                || curve
+                                    != (chipwise_geom::Curve3::Line {
+                                        from: pair[0].tip,
+                                        to: pair[1].tip,
+                                    })
+                            {
+                                return None;
+                            }
+                        } else {
+                            cost.travel += length;
+                        }
+                    }
+                }
+                Span::Reposition { from, to, .. } => {
+                    cost.travel += from.tip.distance(to.tip);
+                }
                 _ => {}
             }
         }
@@ -179,9 +262,14 @@ impl Cost {
     }
 
     fn better(&self, other: &Self) -> bool {
-        self.missing
-            .cmp(&other.missing)
-            .then(self.gap.total_cmp(&other.gap))
+        if self.gaps != other.gaps {
+            // Strict containment wins. Incomparable coverage cannot
+            // displace the incumbent regardless of travel or lead cost.
+            return self.gaps.preserves(&other.gaps);
+        }
+        self.gap
+            .total_cmp(&other.gap)
+            .then(self.lead_fallbacks.cmp(&other.lead_fallbacks))
             .then(self.breaks.cmp(&other.breaks))
             .then(self.plunges.cmp(&other.plunges))
             .then(self.entry.total_cmp(&other.entry))
@@ -192,14 +280,14 @@ impl Cost {
 
 /// Two raster covers, a placement proposal, and the ordinary precedence
 /// schedule. Every proposal starts with the same stock and cut history.
-pub(super) fn choose(
+fn seed(
     schedule: &Schedule<'_>,
     sweeps: &[order::rows::Cover],
     positioned: Option<&[PieceOrder]>,
     options: &LinkOptions,
     check: impl Fn() -> Result<(), PlanError>,
     mut link: impl FnMut(&Route<'_>) -> Result<LinkOutcome, PlanError>,
-) -> Result<LinkOutcome, PlanError> {
+) -> Result<(LinkOutcome, Option<Cost>), PlanError> {
     let ordinary = schedule.steps.as_slice();
     let passes = schedule.passes;
     let picks = options.runtime.entry_probe.is_none()
@@ -248,16 +336,16 @@ pub(super) fn choose(
         let Some(cost) = Cost::measure(passes, &route, options, &candidate) else {
             continue;
         };
-        if cost.missing > 0 {
+        if !cost.gaps.complete() {
             remember(route.steps, &candidate, &mut reached);
         }
-        if cost.missing == 0
+        if cost.gaps.complete()
             && cost.gap == 0.
             && cost.breaks == 0
             && cost.plunges == 0
             && cost.entry == 0.
         {
-            return Ok(candidate);
+            return Ok((candidate, Some(cost)));
         }
         if best.as_ref().is_none_or(|(other, _)| cost.better(other)) {
             best = Some((cost, candidate));
@@ -267,18 +355,20 @@ pub(super) fn choose(
     match link(&baseline) {
         Ok(plan) => {
             if best.is_none() && !retry_rows {
-                return Ok(plan);
+                return Ok((plan, None));
             }
             match Cost::measure(passes, &baseline, options, &plan) {
                 Some(base) => {
-                    if base.missing > 0 {
+                    if !base.gaps.complete() {
                         remember(ordinary, &plan, &mut reached);
                     }
                     if best.as_ref().is_none_or(|(other, _)| !other.better(&base)) {
                         best = Some((base, plan));
                     }
                 }
-                None if best.as_ref().is_none_or(|(cost, _)| cost.missing != 0) => return Ok(plan),
+                None if best.as_ref().is_none_or(|(cost, _)| !cost.gaps.complete()) => {
+                    return Ok((plan, None));
+                }
                 None => {}
             }
         }
@@ -296,7 +386,7 @@ pub(super) fn choose(
         // reposition already accepted directed rows. Either proposal
         // still owes every occurrence and has to respect any required order.
         let allows = |step: PieceOrder| {
-            !step.movable_start
+            !step.movable_start()
                 && (!step.reversed || retry_rows && order::rows::is_linear(&passes[step.index]))
         };
         if !schedule.accepts_rows(steps, allows, &check)? {
@@ -317,18 +407,18 @@ pub(super) fn choose(
         }
         Ok(())
     };
-    if cost.missing > 0
+    if !cost.gaps.complete()
         && let Some(steps) = order::rows::combine(passes, sweeps, &reached, &check)?
     {
         consider(&steps, &mut cost, &mut candidate)?;
     }
-    if retry_rows && cost.missing > 0 {
+    if retry_rows && !cost.gaps.complete() {
         for (cover, used) in sweeps.iter().zip(&reached) {
             if let Some(used) = used
                 && let Some(steps) = cover.retry_from_tail(passes, used)
             {
                 consider(&steps, &mut cost, &mut candidate)?;
-                if cost.missing == 0 && cost.gap == 0. {
+                if cost.gaps.complete() && cost.gap == 0. {
                     break;
                 }
             }
@@ -339,7 +429,7 @@ pub(super) fn choose(
     if picks
         && !sweeps.is_empty()
         && options.leads.at_run_ends
-        && cost.missing == 0
+        && cost.gaps.complete()
         && cost.gap > 0.
     {
         for (gap, steps) in order::positioned_rows(passes, &candidate.1.pieces, options, &check)? {
@@ -351,5 +441,5 @@ pub(super) fn choose(
             }
         }
     }
-    Ok(candidate)
+    Ok((candidate, Some(cost)))
 }

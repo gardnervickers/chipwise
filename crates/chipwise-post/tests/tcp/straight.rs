@@ -493,3 +493,94 @@ fn a_reposted_row_still_visits_its_middle_word() {
         assert_eq!(y, expected);
     }
 }
+
+/// The first index has legal representatives at 120 and -240 degrees.
+/// The next cut runs 180 degrees forward. The first representative would
+/// run it through the +270 stop, even though the two directions coincide.
+#[test]
+fn the_continuation_survives_post_and_signed_readback() {
+    use chipwise_toolpath::{InterpRule, PoseSample};
+    for (profile, dialect) in [
+        ("xyza-table-tcp", "linuxcnc-tcp"),
+        ("xyza-table", "linuxcnc-pivot"),
+    ] {
+        let mut job = Job::new(profile, vec![]);
+        let mut record = job.machine.machine().clone();
+        record.rotaries[0].winding_limit_deg = Some(270.);
+        job.machine = super::MachineModel::from_machine(&record)
+            .unwrap()
+            .without_bodies();
+        job.options.table_clearance_z = Some(65.);
+        job.options.allow_rewind = false;
+        job.options
+            .indexed_rotaries
+            .insert("fixture-op".into(), [0., 0., 0., 120., 0., 0.]);
+        let axis = |angle| pose_at(&job, [0., 0., 0., angle, 0., 0.]).1;
+        let start = Point3::new(3., 0., 20.);
+        let first = Toolpath {
+            op: OpId("fixture-op".into()),
+            tool: ToolId("tool".into()),
+            spans: vec![
+                spindle(),
+                Span::ConstantAxis {
+                    axis: axis(120.),
+                    moves: row(MoveKind::Cut, start, Vec3::X, &[0., 1., 2.]),
+                },
+            ],
+            tolerance: Default::default(),
+        };
+        let second = Toolpath {
+            op: OpId("turn".into()),
+            tool: first.tool.clone(),
+            spans: vec![Span::Simultaneous {
+                samples: (0..=18)
+                    .map(|i| PoseSample {
+                        tip: start + Vec3::X * (2. + f64::from(i)),
+                        axis: axis(120. + 10. * f64::from(i)),
+                        kind: MoveKind::Cut,
+                        feed: FEED,
+                        tag: Default::default(),
+                        contact: None,
+                    })
+                    .collect(),
+                rule: InterpRule::TipLinearAxisSlerp,
+            }],
+            tolerance: Default::default(),
+        };
+        job.lowered = lower(
+            &[first, second],
+            &job.machine,
+            &job.setup,
+            &job.options,
+            Some(&Above(-200.)),
+        )
+        .unwrap();
+        assert!(job.lowered.continuation.changed);
+        let options = Options::default();
+        let posted = job.post(dialect, &options);
+        let replay = replay(&job, &posted);
+        let mut checked = 0;
+        for (i, motion) in job
+            .lowered
+            .moves()
+            .enumerate()
+            .filter(|(_, m)| m.semantic == MoveKind::Cut)
+        {
+            let lines = posted.move_lines[i].lines.unwrap();
+            let mut segments = replay
+                .moves
+                .iter()
+                .filter(|s| (lines.first..=lines.last).contains(&s.line));
+            let start = segments.next().unwrap();
+            let end = segments.last().unwrap_or(start);
+            assert!((start.from[3] - motion.from[3]).abs() < 1e-5);
+            assert!((end.to[3] - motion.to[3]).abs() < 1e-5);
+            checked += 1;
+        }
+        assert!(checked >= 19);
+        assert!(posted.text.contains("A-240"));
+        let wrong = posted.text.replace("A-240", "A120");
+        let error = job.verify(dialect, &options, &wrong);
+        assert!(error.line.is_some(), "{error}");
+    }
+}

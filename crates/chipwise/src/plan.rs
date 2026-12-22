@@ -1,5 +1,7 @@
 //! Layer 3: toolpath generation.
 
+mod alternatives;
+
 use std::{
     sync::{Arc, Condvar, Mutex, PoisonError},
     time::Duration,
@@ -234,21 +236,25 @@ impl Engine {
             Box::new(move |built: PlanBuilt<'_>| report(built)) as Box<dyn Fn(PlanBuilt<'_>) + Send>
         }));
         planner.set_stock_record(control.record_stock);
-        let (part, mut job) = (document.part().inner(), document.job().clone());
-        // A document may have been made from another engine's plan. Always
-        // bind the new planning run, and retain its catalog through posting.
-        job.machine_catalog = Some(self.machines.clone());
-        let planned = if control.keep_final_stock {
-            planner.plan_with_final_stock_with_registry(part, job, &self.strategies)
-        } else {
-            planner.plan_with_stock_checks(part, job, &self.strategies)
-        };
-        planned
-            .map(|planned| Plan {
-                snapshot: Arc::clone(document.snapshot()),
-                planned: Arc::new(planned),
-            })
-            .map_err(Error::plan)
+        let part = document.part().inner();
+        // A document can originate on a different engine.
+        let planned = plan_with_machine(
+            planner,
+            part,
+            || {
+                let mut job = document.job().clone();
+                job.machine_catalog = Some(self.machines.clone());
+                job
+            },
+            &self.strategies,
+            &control.cancel,
+            &self.replay,
+            control.keep_final_stock,
+        )?;
+        Ok(Plan {
+            snapshot: Arc::clone(document.snapshot()),
+            planned: Arc::new(planned),
+        })
     }
 
     /// The planners this engine plans with, and the gate evidence each
@@ -256,6 +262,29 @@ impl Engine {
     pub fn strategies(&self) -> &Registry {
         &self.strategies
     }
+}
+
+/// Native host adapter. The job factory must reproduce the same prepared
+/// inputs for every attempt. The host owns the planner lease and observers.
+#[doc(hidden)]
+pub fn plan_with_machine(
+    planner: &mut Planner,
+    part: &chipwise_cam::Part,
+    job: impl Fn() -> chipwise_cam::Job,
+    registry: &Registry,
+    cancel: &CancellationToken,
+    memo: &crate::replay::ReplayMemo,
+    keep_final_stock: bool,
+) -> Result<Planned, Error> {
+    let (mut selected, bindings) = alternatives::select(cancel, memo, part, planner, |trial| {
+        if keep_final_stock {
+            trial.plan_with_final_stock_with_registry(part, job(), registry)
+        } else {
+            trial.plan_with_stock_checks(part, job(), registry)
+        }
+    })?;
+    selected.bind_motion(bindings).map_err(Error::plan)?;
+    Ok(selected)
 }
 
 /// The toolpaths planned for one revision of a document.
@@ -313,7 +342,7 @@ impl Plan {
         setup: &str,
         operation: &str,
     ) -> Option<chipwise_kinematics::Joints> {
-        self.program(setup)?.rotary_indexes.get(operation).copied()
+        self.planned.rotary_index(setup, operation)
     }
 
     /// The stock a setup starts from, in the part frame, when the setups

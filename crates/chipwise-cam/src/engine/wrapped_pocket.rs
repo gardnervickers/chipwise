@@ -17,7 +17,9 @@ use super::spec::params::{
 };
 use super::spec::targets::FLOOR_FACE_TOLERANCE_MM;
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
-use crate::intent::{RotaryBoundary, RotaryFrame, WrappedFloorIntent, WrappedPocketIntent};
+use crate::intent::{
+    RotaryBoundary, RotaryFrame, WrappedFloorIntent, WrappedPocketIntent, WrappedScope,
+};
 use crate::operation_targets::{ResolvedChains, picked_rotary_faces};
 
 /// Ramp into each level no steeper than this.
@@ -27,6 +29,7 @@ const REACH_TOLERANCE_RAD: f64 = 1e-6;
 
 mod openings;
 pub(crate) mod selection;
+mod support;
 
 pub(super) struct Planner;
 
@@ -91,14 +94,17 @@ struct PocketGeometry {
     floor_level_mm: Option<f64>,
     around: Option<bool>,
     region: Option<Vec<Vec<[f64; 2]>>>,
+    #[serde(default)]
+    trim_defined: bool,
     floor_paths: Option<Vec<Vec<Point3>>>,
+    floor_support: Option<Vec<crate::GeometryChain>>,
     floor_trims: Option<Vec<Option<ResolvedChains>>>,
 }
 
 fn resolve_floors(
     input: &NextPlanInput<'_>,
     frame: &WrapFrame,
-    authored: PocketGeometry,
+    mut authored: PocketGeometry,
 ) -> Result<Vec<WrappedFloorIntent>, NextPlanError> {
     let invalid = |message: String| super::input_error(input.operation, message);
     let geometry = input.geometry;
@@ -107,7 +113,23 @@ fn resolve_floors(
         .into_iter()
         .map(FaceId)
         .collect();
-    let resolved = ResolvedChains::read(geometry).map_err(invalid)?;
+    let mut resolved = ResolvedChains::read(geometry).map_err(invalid)?;
+    let project = |trim: &mut ResolvedChains| {
+        trim.project(input.part, frame, input.job().finish_tolerance_mm())
+            .map_err(invalid)
+    };
+    if let Some(trim) = &mut resolved {
+        project(trim)?;
+    }
+    if let ([face], Some(paths)) = (
+        faces.as_slice(),
+        authored.floor_paths.take_if(|_| faces.len() == 1),
+    ) {
+        let chains = input.part.face_chains(face.0 as usize).map_err(invalid)?;
+        let mut trim = ResolvedChains { chains, paths };
+        project(&mut trim)?;
+        authored.floor_paths = Some(trim.paths);
+    }
     let paths = resolved.as_ref().map(|resolved| resolved.paths.as_slice());
     let floor_paths = authored.floor_paths.as_deref();
     let floor_loops = |paths: &[Vec<Point3>]| {
@@ -123,10 +145,20 @@ fn resolve_floors(
                 _ => invalid(error.to_string()),
             })
     };
+    let selected_trims = authored.trim_defined
+        || input
+            .operation
+            .targets()
+            .is_some_and(|t| !t.chains.is_empty() || t.chain_source.is_some());
     let whole_floor = |face, paths: &[Vec<Point3>]| {
-        openings::span(input, frame, face, paths, floor_loops(paths)?).map_err(invalid)
+        let floor = floor_loops(paths)?;
+        if selected_trims {
+            return Ok(floor);
+        }
+        openings::span(input, frame, face, paths, floor).map_err(invalid)
     };
     let to_floor = |floor: WrappedFloor, faces, chains, slot_ends| WrappedFloorIntent {
+        scope: WrappedScope::Faces,
         faces,
         boundary: RotaryBoundary {
             region: floor.region,
@@ -136,7 +168,19 @@ fn resolve_floors(
         floor_level_mm: floor.level,
         slot_ends,
     };
-    if let Some(trims) = authored.floor_trims {
+    if authored.trim_defined
+        && (paths.is_none() || authored.floor_support.is_some() || faces.len() != 1)
+    {
+        return Err(invalid(
+            "Expected complete wrapped trims naming one floor.".into(),
+        ));
+    }
+    if authored.floor_support.is_some()
+        && (faces.len() != 1 || paths.is_none() || floor_paths.is_none())
+    {
+        return Err(invalid("Missing wrapped limit or floor trims.".into()));
+    }
+    if let Some(mut trims) = authored.floor_trims {
         if faces.len() < 2
             || trims.len() != faces.len()
             || resolved.is_some()
@@ -149,8 +193,8 @@ fn resolve_floors(
                 "Each picked wrapped pocket must keep its own floor trims.".into(),
             ));
         }
-        for trim in trims.iter().flatten() {
-            trim.validate().map_err(invalid)?;
+        for trim in trims.iter_mut().flatten() {
+            project(trim)?;
         }
         // A rounded slot has exactly one cylindrical floor and two
         // geometrically matched half-discs. Three independent cylinders
@@ -178,11 +222,42 @@ fn resolve_floors(
             let chains = trims.into_iter().flatten().flat_map(|t| t.chains).collect();
             return Ok(vec![to_floor(floor, faces, chains, Some(ends))]);
         }
-        let floors = faces
-            .iter()
-            .copied()
-            .zip(trims)
-            .map(|(face, trims)| {
+        // A list of sampled tracks by itself carries no authority to
+        // join surfaces. Require the current, complete placed face picks.
+        let complete = faces.iter().zip(&trims).all(|(face, trim)| {
+            trim.as_ref().is_some_and(|trim| {
+                input
+                    .part
+                    .face_chains(face.0 as usize)
+                    .is_ok_and(|actual| actual == trim.chains)
+            })
+        });
+        let source = input
+            .part
+            .model
+            .as_ref()
+            .filter(|_| complete && !selected_trims)
+            .map(|_| crate::region::Source::new(input.part))
+            .transpose()
+            .map_err(invalid)?;
+        let groups = support::patches(source.as_ref(), &faces, frame).map_err(invalid)?;
+        let mut by_face: std::collections::BTreeMap<_, _> =
+            faces.iter().copied().zip(trims).collect();
+        let floors = groups
+            .into_iter()
+            .map(|group| {
+                if group.len() > 1 {
+                    let floor = support::joined(input, source.as_ref().unwrap(), &group, frame)
+                        .map_err(invalid)?;
+                    let chains = group
+                        .iter()
+                        .filter_map(|face| by_face.remove(face).flatten())
+                        .flat_map(|trim| trim.chains)
+                        .collect();
+                    return Ok(to_floor(floor, group, chains, None));
+                }
+                let face = group[0];
+                let trims = by_face.remove(&face).flatten();
                 let (floor, chains) = match trims {
                     None => (
                         frame
@@ -216,6 +291,13 @@ fn resolve_floors(
         }
         return floors;
     }
+    let mut scope = if authored.region.is_some() {
+        WrappedScope::Chart
+    } else if faces.is_empty() || selected_trims {
+        WrappedScope::Trims
+    } else {
+        WrappedScope::Faces
+    };
     let floor = if let Some(loops) = authored.region {
         if !faces.is_empty() || paths.is_some() || floor_paths.is_some() {
             return Err(invalid(
@@ -245,11 +327,39 @@ fn resolve_floors(
                     FLOOR_FACE_TOLERANCE_MM,
                 )
                 .map_err(|error| invalid(error.to_string()))?,
-            ([_], Some(boundary), Some(trims)) => {
+            ([face], Some(boundary), Some(trims)) => {
                 let mut floor = floor_loops(trims)?;
                 let (boundary, around) = frame
                     .project_loops(boundary)
                     .map_err(|error| invalid(error.to_string()))?;
+                if let Some(chains) = authored.floor_support {
+                    if chains.len() != trims.len()
+                        || input.part.face_chains(face.0 as usize).map_err(invalid)? != chains
+                    {
+                        return Err(invalid(
+                            "The support no longer matches the selected floor.".into(),
+                        ));
+                    }
+                    scope = WrappedScope::Limited {
+                        support: RotaryBoundary {
+                            chains,
+                            region: floor.region.clone(),
+                            around: floor.around,
+                        },
+                        limit: RotaryBoundary {
+                            chains: resolved.as_ref().unwrap().chains.clone(),
+                            region: boundary.clone(),
+                            around,
+                        },
+                    };
+                    floor = openings::span(input, frame, *face, trims, floor).map_err(invalid)?;
+                } else {
+                    scope = if selected_trims {
+                        WrappedScope::Trims
+                    } else {
+                        WrappedScope::UnresolvedTrimRole
+                    };
+                }
                 // Use the authored branch to keep a seam crossing local,
                 // including when the selected floor runs a full turn.
                 if boundary != floor.region {
@@ -276,12 +386,14 @@ fn resolve_floors(
             }
         }
     };
-    Ok(vec![to_floor(
+    let mut target = to_floor(
         floor,
         faces,
         resolved.map_or_else(Vec::new, |resolved| resolved.chains),
         None,
-    )])
+    );
+    target.scope = scope;
+    Ok(vec![target])
 }
 
 impl NextPlanner for Planner {

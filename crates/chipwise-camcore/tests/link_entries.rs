@@ -3478,3 +3478,6 @@ fn composed_lead_needs_an_arc_or_a_line_and_a_sweep_up_to_a_half_circle() {
     assert!(lead_in[0].start().distance(Point3::new(0.0, 4.0, 0.0)) < 1e-9);
     assert!((lead_in[0].length() - std::f64::consts::PI * 2.0).abs() < 1e-9);
 }
+
+#[path = "link/transitions.rs"]
+mod transitions;

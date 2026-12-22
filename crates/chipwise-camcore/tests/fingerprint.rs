@@ -1110,6 +1110,8 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
             reposition_axis_change: 0.25,
         },
         runtime: LinkRuntime {
+            route_rank: 0,
+            route_receipt: None,
             entry_probe: Some(EntryProbe::default()),
             lead_log: Some(LeadLog::default()),
             timing_log: Some(TimingLog::new(MoveFeeds {

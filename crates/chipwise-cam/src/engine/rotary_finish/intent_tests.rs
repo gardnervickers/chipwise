@@ -195,7 +195,9 @@ fn pocket_crossing_the_seam_preserves_the_inner_island_and_levels() {
 
 #[test]
 fn whole_wrapped_floors_keep_independent_levels_seams_and_passes() {
-    let part = bar();
+    let mut part = bar();
+    // These synthetic paths are independent of the bar's STEP trims.
+    part.model = None;
     // Independent cylinders, including one crossing the seam. Three faces
     // must not turn this selection into a groove with rounded ends.
     let trim = |x: f64, y: f64, z: f64, edge: &str| {
@@ -361,6 +363,9 @@ fn flat_picks_limit_finish_but_rough_turns_an_entire_band() {
     let half = chipwise_trig::acos(0.75);
     assert!((sweep - 12. * half).abs() < 1e-5);
     assert!((start - 6. * (std::f64::consts::PI - half)).abs() < 1e-5);
+    // The synthetic limit below is independent of the bar's STEP trims.
+    let mut part = part;
+    part.model = None;
     // Explicitly bounding a full-turn-only strategy must not be ignored.
     geometry["part_chains"] = json!([[
         [1., -1., -4.5],
@@ -777,4 +782,167 @@ fn wrapped_protected_wires_follow_step_even_if_display_chords_change() {
         let radius = chipwise_trig::hypot(p.x - 12., p.z);
         assert!((radius - 2.).abs() < 0.001, "{radius}");
     }
+}
+
+#[test]
+fn wrapped_limit_uses_one_of_two_port_exclusions_without_changing_support() {
+    use crate::{
+        Operation, OperationTargets,
+        intent::WrappedScope,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/bar-cross-bore.step"
+    ))
+    .unwrap();
+    let mut wires = part.face_chains(0).unwrap();
+    assert_eq!(wires.len(), 4);
+    wires.remove(2);
+    wires.rotate_left(1);
+    for wire in &mut wires {
+        wire.reversed = !wire.reversed;
+    }
+    let kind = OpKind::WrappedPocket;
+    let operation = Operation {
+        targets: Some(OperationTargets {
+            faces: vec![0],
+            chains: wires.clone(),
+            ..Default::default()
+        }),
+        ..Operation::new(kind)
+    };
+    let mut request = geometry(&operation, &[], &SurfaceTargets::new(&part, &json!({}))).unwrap();
+    let resolve = |request| {
+        let Target::WrappedPocket(goal) =
+            inspect(
+                &part,
+                kind,
+                request,
+                &|_, _| Ok(PlannedOperation::default()),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        goal.floors[0].clone()
+    };
+    let chain_only = Operation {
+        targets: Some(OperationTargets {
+            chains: part.face_chains(0).unwrap(),
+            ..Default::default()
+        }),
+        ..Operation::new(kind)
+    };
+    let by_wire =
+        resolve(geometry(&chain_only, &[], &SurfaceTargets::new(&part, &json!({}))).unwrap());
+    assert!(matches!(by_wire.scope, WrappedScope::Trims));
+    assert_eq!(by_wire.boundary.region.components()[0].holes.len(), 2);
+    let limited = resolve(request.clone());
+    let WrappedScope::Limited { support, limit } = &limited.scope else {
+        panic!()
+    };
+    assert_eq!(support.region.components()[0].holes.len(), 2);
+    assert_eq!(limit.chains, wires);
+    assert_eq!(limit.region.components()[0].holes.len(), 1);
+    assert_eq!(limited.boundary.region.components()[0].holes.len(), 1);
+    // Without an independent binding, keep the physical trims too.
+    request.as_object_mut().unwrap().remove("floor_support");
+    let uncertain = resolve(request);
+    assert!(matches!(uncertain.scope, WrappedScope::UnresolvedTrimRole));
+    assert_eq!(uncertain.boundary.region.components()[0].holes.len(), 2);
+}
+
+#[test]
+fn selected_cylindrical_patches_cancel_only_real_shared_spans() {
+    use crate::{
+        Operation, OperationTargets,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    // Split a full-turn 5 mm groove at both generators. One half is
+    // split again axially. Its two neighbours now meet disjoint portions
+    // of each generator. The two large outside lands remain separate.
+    let step = include_str!("../../../../../cam/fixtures/coupons/rot-groove.step");
+    let split = step
+        .replace("#144,#199", "#144,#940,#950,#199")
+        .replace("#113,#113,#115", "#113,#902,#116")
+        .replace("#150,#150,#173", "#150,#900,#174")
+        .replace("#150,#113,#152", "#150,#907,#153")
+        .replace("('',(#111))", "('',(#909,#111))")
+        .replace("('',(#233))", "('',(#911,#233))")
+        .replace(
+            "#146 = EDGE_LOOP('',(#147,#148,#171,#198));",
+            "#146 = EDGE_LOOP('',(#147,#915,#148,#171,#916,#917));
+             #900 = VERTEX_POINT('',#901);
+             #901 = CARTESIAN_POINT('',(9.5,0.,-4.));
+             #902 = VERTEX_POINT('',#903);
+             #903 = CARTESIAN_POINT('',(14.5,0.,-4.));
+             #904 = EDGE_CURVE('',#902,#113,#116,.T.);
+             #905 = EDGE_CURVE('',#900,#150,#174,.T.);
+             #906 = CARTESIAN_POINT('',(12.,0.,4.));
+             #907 = VERTEX_POINT('',#906);
+             #908 = VERTEX_POINT('',#912);
+             #909 = ORIENTED_EDGE('',*,*,#904,.F.);
+             #910 = EDGE_CURVE('',#907,#113,#153,.T.);
+             #911 = ORIENTED_EDGE('',*,*,#905,.F.);
+             #912 = CARTESIAN_POINT('',(12.,0.,-4.));
+             #913 = LINE('',#901,#155);
+             #915 = ORIENTED_EDGE('',*,*,#910,.F.);
+             #916 = ORIENTED_EDGE('',*,*,#920,.T.);
+             #917 = ORIENTED_EDGE('',*,*,#921,.T.);
+             #920 = EDGE_CURVE('',#900,#908,#913,.T.);
+             #921 = EDGE_CURVE('',#908,#902,#913,.T.);
+             #930 = EDGE_CURVE('',#908,#907,#931,.T.);
+             #931 = CIRCLE('',#932,4.);
+             #932 = AXIS2_PLACEMENT_3D('',#933,#119,#120);
+             #933 = CARTESIAN_POINT('',(12.,0.,0.));
+             #940 = ADVANCED_FACE('',(#941),#129,.T.);
+             #941 = FACE_BOUND('',#942,.T.);
+             #942 = EDGE_LOOP('',(#943,#198,#944,#945));
+             #943 = ORIENTED_EDGE('',*,*,#905,.T.);
+             #944 = ORIENTED_EDGE('',*,*,#930,.F.);
+             #945 = ORIENTED_EDGE('',*,*,#920,.F.);
+             #950 = ADVANCED_FACE('',(#951),#129,.T.);
+             #951 = FACE_BOUND('',#952,.T.);
+             #952 = EDGE_LOOP('',(#953,#954,#955,#956));
+             #953 = ORIENTED_EDGE('',*,*,#910,.T.);
+             #954 = ORIENTED_EDGE('',*,*,#904,.F.);
+             #955 = ORIENTED_EDGE('',*,*,#921,.F.);
+             #956 = ORIENTED_EDGE('',*,*,#930,.T.);",
+        );
+    let original = analyse_step(step.as_bytes()).unwrap();
+    let split = analyse_step(split.as_bytes()).unwrap();
+    let resolve = |part: &Part, faces| {
+        let kind = OpKind::WrappedPocket;
+        let operation = Operation {
+            targets: Some(OperationTargets {
+                faces,
+                ..Default::default()
+            }),
+            ..Operation::new(kind)
+        };
+        let request = geometry(&operation, &[], &SurfaceTargets::new(part, &json!({}))).unwrap();
+        let Target::WrappedPocket(goal) =
+            inspect(part, kind, request, &|_, _| Ok(PlannedOperation::default())).unwrap()
+        else {
+            panic!()
+        };
+        goal.floors.clone()
+    };
+    let single = resolve(&original, vec![3]);
+    let joined = resolve(&split, vec![3, 4, 5]);
+    assert_eq!(joined, resolve(&split, vec![5, 4, 3]));
+    let [floor] = joined.as_slice() else { panic!() };
+    assert_eq!(floor.faces, [FaceId(3), FaceId(4), FaceId(5)]);
+    assert!(floor.boundary.around);
+    assert!((floor.floor_level_mm + 3.).abs() < 1e-8);
+    let expected = 5. * 7. * std::f64::consts::TAU;
+    for f in [floor, &single[0]] {
+        assert!((f.boundary.region.area() - expected).abs() < 1e-7);
+    }
+    let partial = resolve(&split, vec![4, 3]);
+    assert_eq!(partial.len(), 1);
+    assert!((partial[0].boundary.region.area() - 0.75 * expected).abs() < 1e-7);
+    let lands = resolve(&original, vec![0, 5]);
+    assert_eq!(lands.len(), 2);
+    assert!(lands.iter().all(|f| f.faces.len() == 1));
 }

@@ -726,9 +726,36 @@ impl ClearanceOptions {
     }
 }
 
+/// Receipt for a possible alternate schedule. A separate planning attempt
+/// still has to prove its links, coverage, and lowering.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct RouteReceipt(Arc<AtomicBool>);
+
+impl PartialEq for RouteReceipt {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl RouteReceipt {
+    pub fn offered(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+    pub(super) fn offer(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runtime entry probes and decision logs. They are never serialized.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct LinkRuntime {
+    /// A separate, fully linked canonical alternative for a machine retry.
+    /// Zero selects ordinary planning. Higher ranks can return the ordinary
+    /// route when the bounded search has no further distinct witness.
+    #[doc(hidden)]
+    pub route_rank: usize,
+    #[doc(hidden)]
+    pub route_receipt: Option<RouteReceipt>,
     /// Check entries in an initial prefix without returning motion. Use with
     /// incoming stock and a fixed-axis pattern sorted by descending depth
     /// and increasing pass ID throughout the full operation.

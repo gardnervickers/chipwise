@@ -233,10 +233,12 @@ impl PickedBand {
         &self,
         requested_axial_mm: [f64; 2],
         frame: &WrapFrame,
-        geometry: &Value,
+        input: &NextPlanInput<'_>,
     ) -> Result<RotaryBandIntent, String> {
-        let boundary = ResolvedChains::read(geometry)?
-            .map(|ResolvedChains { chains, paths }| {
+        let boundary = ResolvedChains::read(input.geometry)?
+            .map(|mut resolved| {
+                resolved.project(input.part, frame, input.job().finish_tolerance_mm())?;
+                let ResolvedChains { chains, paths } = resolved;
                 if chains.iter().any(|chain| !chain.closed) {
                     return Err("Select closed chains for the rotary machining boundary.".into());
                 }
@@ -861,7 +863,7 @@ impl NextPlanner for Planner {
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
         let band = picked
-            .intent(requested_axial, &frame, input.geometry)
+            .intent(requested_axial, &frame, &input)
             .map_err(invalid)?;
         let period = std::f64::consts::TAU * envelope;
         let full_turn_requested = extent == "full_turn";

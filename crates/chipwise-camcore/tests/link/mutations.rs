@@ -1809,3 +1809,43 @@ fn finish_wall_retries_inside_the_tangent_stock_band() {
         );
     }
 }
+
+#[test]
+fn defer_an_interior_stroke_until_its_predecessors_open_the_stock() {
+    let (mut coupon, mut policy) = batch_window();
+    coupon.rows.0.truncate(14);
+    coupon.rows.0.insert(
+        0,
+        row(0, Point3::new(-0.30, 0., 0.20), Point3::new(0.10, 0., 0.20)),
+    );
+    for (i, pass) in coupon.rows.0.iter_mut().enumerate() {
+        if let Pass::Poses { info, .. } = pass {
+            info.id = i as u32;
+        }
+    }
+    policy.entry.styles = vec![EntryStyle::FromOutsideStock { max_distance: 0.25 }];
+    let stock = coupon.stock();
+    let blocked = coupon.try_plan(&stock, policy.clone(), None).unwrap_err();
+    assert_eq!(blocked.kind, PlanErrorKind::NoAdmissibleEntry);
+    policy.schedule.ordering = crate::link::OrderingMode::ShortestLink;
+    let incoming = {
+        let mut snapshot = policy.clone();
+        snapshot.stock.linking = StockLinking::Incoming;
+        snapshot
+    };
+    assert!(coupon.try_plan(&stock, incoming.clone(), None).is_err());
+    assert!(
+        coupon
+            .try_plan(&stock, policy.clone(), Some(TestFault::SkipStockCommits))
+            .is_err()
+    );
+    let (path, report) = coupon.plan(&stock, policy.clone(), None);
+    assert!(report.trials > 0);
+    assert!(report.stock_commits > 0 && report.omitted.is_empty());
+    assert_eq!(report.pieces.len(), 15);
+    assert_ne!(report.pieces[0].piece_index, 0);
+    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.);
+    assert!(coupon.try_plan(&stock, incoming, None).is_err());
+    assert!(stock.occupied(Point3::new(0., 0., 0.55)).unwrap().inside);
+    assert_eq!(coupon.plan(&coupon.stock(), policy, None), (path, report));
+}

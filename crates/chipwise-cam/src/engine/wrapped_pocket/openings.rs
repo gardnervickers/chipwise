@@ -14,16 +14,13 @@ pub(super) fn span(
     frame: &WrapFrame,
     face: FaceId,
     paths: &[Vec<Point3>],
-    mut floor: WrappedFloor,
+    floor: WrappedFloor,
 ) -> Result<WrappedFloor, String> {
-    let [component] = floor.region.components() else {
-        return Ok(floor);
-    };
-    if component.holes.is_empty()
-        || input
-            .operation
-            .targets()
-            .is_some_and(|t| !t.chains.is_empty())
+    if floor.around && paths.len() == 2
+        || !floor.around
+            && !matches!(
+                floor.region.components(), [component] if !component.holes.is_empty()
+            )
     {
         return Ok(floor);
     }
@@ -45,55 +42,112 @@ pub(super) fn span(
     {
         return Ok(floor);
     }
-    let Some(outer) = input.part.face_outer_wire_count(id) else {
-        return Ok(floor);
-    };
     let wires = input.part.face_chains(id)?;
-    if outer + component.holes.len() != paths.len() || paths.len() != wires.len() {
+    if paths.len() != wires.len() {
         return Err("The wrapped floor's wires no longer match the selected face.".into());
     }
-    let mesh = input.part_mesh()?;
-    let complete = mesh.is_closed()
-        && !input.part.mesh["missing"]
-            .as_array()
-            .is_some_and(|m| !m.is_empty());
-    let rims = if complete {
-        mesh.opening_rims(&[face])
+    let source = crate::region::Source::new(input.part)?;
+    let projection =
+        crate::region::Projection::new(Some(frame), input.job().finish_tolerance_mm())?;
+    let mut eligible = Vec::with_capacity(paths.len());
+    for (wire, path) in wires.iter().zip(paths) {
+        eligible.push(
+            source
+                .route(wire, Some(face))
+                .and_then(|route| route.bounded(projection))
+                .is_ok_and(|points| points == *path),
+        );
+    }
+    qualified(input, frame, &[face], paths, &eligible, radius, floor)
+}
+
+/// Remove only positively identified, inward, clear *interior* trims.
+/// A group boundary may start on any wire and may cross the rotary cut.
+pub(super) fn qualified(
+    input: &NextPlanInput<'_>,
+    frame: &WrapFrame,
+    faces: &[FaceId],
+    paths: &[Vec<Point3>],
+    eligible: &[bool],
+    radius: f64,
+    mut floor: WrappedFloor,
+) -> Result<WrappedFloor, String> {
+    use chipwise_camcore::chart::ChartGeometry;
+    // Projection already validated each complete interior on the lifted
+    // band. A chart seam can divide one port into two notches, or a
+    // concave port can even divide the strip into several components.
+    let local = if floor.around {
+        if paths.len() == 2 {
+            return Ok(floor);
+        }
+        None
     } else {
-        Vec::new()
+        let [component] = floor.region.components() else {
+            return Err("Expected one continuous cylindrical floor.".into());
+        };
+        if component.holes.is_empty() {
+            return Ok(floor);
+        }
+        if paths.len() != 1 + component.holes.len() {
+            return Err("The cylindrical support and its trims disagree.".into());
+        }
+        Some(component)
     };
-    // Preserve both rims on a full turn. A local opening may cross the
-    // seam, but it cannot replace either physical end of the band.
-    let mut keep = paths[..outer].to_vec();
+    if eligible.len() != paths.len() {
+        return Err("The cylindrical support and its trims disagree.".into());
+    }
+    let mesh = input.part_mesh()?;
+    if !mesh.is_closed()
+        || input.part.mesh["missing"]
+            .as_array()
+            .is_some_and(|m| !m.is_empty())
+    {
+        return Ok(floor);
+    }
+    let rims = mesh.opening_rims(faces);
+    let mut keep = Vec::new();
     let tolerance = input.part.mesh["deflection_mm"]
         .as_f64()
         .unwrap_or_default()
         + TRIM_MM;
-    for (wire, display) in wires[outer..].iter().zip(&paths[outer..]) {
-        let Some(path) = source_trim(input.part, id, wire) else {
-            // Unresolved material always remains an exclusion.
-            keep.push(display.clone());
-            continue;
+    for (path, &complete) in paths.iter().zip(eligible) {
+        if input.cancellation().is_cancelled() {
+            return Err(crate::PLAN_CANCELED.into());
+        }
+        let interior = if let Some(component) = local {
+            let p = frame.chart().to_chart(path[0]).map_err(|e| e.to_string())?;
+            component.holes.iter().any(|hole| {
+                let bounds = hole.bounds();
+                let q = frame
+                    .chart()
+                    .unwrap_near(p, bounds.min.midpoint(bounds.max));
+                q.distance(hole.closest_point(q)) <= 1e-8
+            })
+        } else {
+            !frame.winds(path).map_err(|e| e.to_string())?
         };
-        if path
-            .iter()
-            .any(|&p| (frame.cylindrical(p).1 - radius).abs() > FLOOR_FACE_TOLERANCE_MM)
-        {
-            return Err("Floor edges need one radius. Pick a rim or floor face.".into());
+        if complete && interior {
+            if path
+                .iter()
+                .any(|&p| (frame.cylindrical(p).1 - radius).abs() > FLOOR_FACE_TOLERANCE_MM)
+            {
+                return Err("Floor edges need one radius. Pick a rim or floor face.".into());
+            }
+            let mut candidates = rims.iter().filter(|r| same_wire(path, r, tolerance));
+            if let (Some(rim), None) = (candidates.next(), candidates.next())
+                && clear_above(mesh, frame, radius, path, rim)
+            {
+                continue;
+            }
         }
-        let mut candidates = rims.iter().filter(|r| same_wire(&path, r, tolerance));
-        if let (Some(rim), None) = (candidates.next(), candidates.next())
-            && clear_above(mesh, frame, radius, &path, rim)
-        {
-            continue;
-        }
-        keep.push(path);
+        keep.push(path.clone());
     }
     let (region, around) = frame.project_loops(&keep).map_err(|e| e.to_string())?;
     if floor.around != around
-        || region.components().len() != 1
-        || region.components()[0].outer != component.outer
-        || region.components()[0].holes.len() + outer != keep.len()
+        || local.is_some_and(|component| {
+            !matches!(region.components(), [after]
+            if after.outer == component.outer && after.holes.len() + 1 == keep.len())
+        })
     {
         return Err("Could not preserve the boundaries of the interrupted wrapped floor.".into());
     }
@@ -103,44 +157,20 @@ pub(super) fn span(
 }
 
 // The display can thin curves to a few chords. Resolve the closed wire
-// by its placed STEP edge identities. Use the importer's unthinned samples
-// for both aperture evidence and protected material between display points.
+// by its placed STEP edge identities, including between display points.
 pub(super) fn source_trim(
     part: &crate::Part,
     face: usize,
     wire: &crate::GeometryChain,
+    frame: &WrapFrame,
 ) -> Option<Vec<Point3>> {
-    let source = part.model.as_ref()?.source.geometry().ok()?;
-    let face_edges = &source.faces.get(face)?.loops;
-    let mut points = Vec::new();
-    for (slot, forward) in part.chain_steps(wire)? {
-        let entity = part.edge_reference(slot)?.0.topology;
-        let mut edges = face_edges
-            .iter()
-            .flat_map(|l| &l.edges)
-            .map(|&(edge, _)| edge)
-            .filter(|&edge| source.edge_source(edge).map(Into::into) == Some(entity));
-        let edge = edges.next()?;
-        if edges.next().is_some() || source.unresolved_edges().contains(&edge) {
-            return None;
-        }
-        let samples = &source.edges.get(edge)?.samples;
-        let mut piece: Vec<_> = samples.iter().copied().map(Point3::from_array).collect();
-        if !forward {
-            piece.reverse();
-        }
-        if !points.is_empty() {
-            if points.last() != piece.first() {
-                return None;
-            }
-            points.pop();
-        }
-        points.extend(piece);
-    }
-    if wire.reversed {
-        points.reverse();
-    }
-    (points.len() >= 4 && points.first() == points.last()).then_some(points)
+    let source = crate::region::Source::new(part).ok()?;
+    let path = source
+        .route(wire, Some(FaceId(face.try_into().ok()?)))
+        .ok()?
+        .bounded(crate::region::Projection::new(Some(frame), 0.01).ok()?)
+        .ok()?;
+    (path.len() >= 4 && path.first() == path.last()).then_some(path)
 }
 
 // Native edges and the welded face tessellation can use different samples.

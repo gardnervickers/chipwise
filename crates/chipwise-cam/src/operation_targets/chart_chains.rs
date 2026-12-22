@@ -36,6 +36,31 @@ impl ResolvedChains {
         Ok(Some(resolved))
     }
 
+    /// Only the mounted planner knows the physical radial map. Validate
+    /// that the request still describes the same placed edges, then bound
+    /// them in that map. A mesh-only path is already explicit geometry.
+    pub(crate) fn project(
+        &mut self,
+        part: &crate::Part,
+        frame: &chipwise_ops_rotary::wrapped::WrapFrame,
+        finish_mm: f64,
+    ) -> Result<(), String> {
+        self.validate()?;
+        if part.model.is_none() {
+            return Ok(());
+        }
+        let source = crate::region::Source::new(part)?;
+        let projection = crate::region::Projection::new(Some(frame), finish_mm)?;
+        for (path, chain) in self.paths.iter_mut().zip(&self.chains) {
+            let route = source.route(chain, None)?;
+            if route.samples()? != *path {
+                return Err("The rotary path does not match its selected STEP trim.".into());
+            }
+            *path = route.bounded(projection)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.chains.is_empty()
             || self.chains.len() != self.paths.len()
@@ -172,16 +197,14 @@ fn rotary(
         None => json!({}),
     };
     let explicit_chains = !targets.chains.is_empty();
-    let (chains, direct_edge_paths): (Vec<_>, Vec<_>) = if targets.edges.is_empty() {
-        (targets.chains.clone(), Vec::new())
+    let chains = if targets.edges.is_empty() {
+        targets.chains.clone()
     } else if kind == OpKind::WrappedTrace && !explicit_chains {
         targets
             .edges
             .iter()
-            .map(|id| surface.part.native_edge_curve(id))
+            .map(|id| surface.part.native_edge_curve(id).map(|(chain, _)| chain))
             .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .unzip()
     } else {
         return Err("Use a connected chain for each selected rotary edge run.".into());
     };
@@ -214,6 +237,9 @@ fn rotary(
             [] if chains.is_empty() => return Err("No pocket floor picked.".into()),
             [] => {
                 if let Some((face, trims)) = matched_floor(surface.part, &chains)? {
+                    // Matching a support gives a level. It cannot
+                    // turn the operator's exclusions into a face seed.
+                    geometry["trim_defined"] = json!(true);
                     // A change in loop order or direction must keep the
                     // intrinsic level measured from the face's own trims.
                     if trims != chains {
@@ -236,6 +262,9 @@ fn rotary(
                     .wrapped_floor_chains(*face as usize, false)?
                     .ok_or("The picked floor needs resolved trims to limit it by a chain.")?;
                 geometry["floor_paths"] = json!(resolve_paths(surface.part, &wires)?);
+                // Independent limit. A chain naming a floor, even one
+                // following identical edges, has no second support binding.
+                geometry["floor_support"] = json!(wires);
             }
             _ if !explicit_chains => {
                 // Keep every selected face's own outer loop and islands together.
@@ -265,11 +294,7 @@ fn rotary(
         .into());
     }
     if !chains.is_empty() {
-        let paths = if direct_edge_paths.is_empty() {
-            resolve_paths(surface.part, &chains)?
-        } else {
-            direct_edge_paths
-        };
+        let paths = resolve_paths(surface.part, &chains)?;
         geometry["part_chains"] = json!(paths);
         geometry["resolved_chains"] = json!(chains);
     }
@@ -283,9 +308,25 @@ fn resolve_paths(
     part: &crate::Part,
     chains: &[crate::GeometryChain],
 ) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    let source = part
+        .model
+        .as_ref()
+        .map(|_| crate::region::Source::new(part))
+        .transpose()?;
     chains
         .iter()
-        .map(|chain| part.resolve_chain(chain))
+        .map(|chain| {
+            let display = part.resolve_chain(chain)?;
+            let Some(source) = &source else {
+                return Ok(display);
+            };
+            Ok(source
+                .route(chain, None)?
+                .samples()?
+                .into_iter()
+                .map(|p| p.to_array())
+                .collect())
+        })
         .collect()
 }
 
@@ -475,7 +516,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(picked, manual);
+        let mut expected = picked.clone();
+        expected["trim_defined"] = json!(true);
+        assert_eq!(expected, manual);
         let face_with_boundary = resolve(
             OpKind::WrappedPocket,
             OperationTargets {

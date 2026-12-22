@@ -37,14 +37,15 @@ pub(super) struct SharpSide {
 }
 
 // A cylinder's parametric rectangle may use the same longitudinal seam twice
-// in opposite directions. In part space those uses cancel; the two remaining
-// closed rim wires are the actual boundaries. Other missing edges must refuse
-// the whole face, including any holes.
+// in opposite directions. Cancel those uses and recover all physical
+// cycles including ports crossed by the seam. Other missing edges must
+// refuse the whole face, including any holes.
 fn display_wires(
     uses: &[(usize, bool)],
     ids: &[Vec<usize>],
-    cylindrical: bool,
-) -> Option<Vec<Vec<(usize, bool)>>> {
+    part: &Part,
+    surface: &Surface,
+) -> Option<(Vec<Vec<(usize, bool)>>, usize)> {
     let display = |&(native, forward): &(usize, bool)| {
         let [display] = ids.get(native)?.as_slice() else {
             return None;
@@ -54,12 +55,12 @@ fn display_wires(
     if uses.is_empty() {
         return None;
     }
-    if !cylindrical
+    if !matches!(surface, Surface::Cylinder { .. })
         || uses
             .iter()
             .all(|(id, _)| ids.get(*id).is_some_and(|v| v.len() == 1))
     {
-        return Some(vec![uses.iter().map(display).collect::<Option<_>>()?]);
+        return Some((vec![uses.iter().map(display).collect::<Option<_>>()?], 1));
     }
     let mut counts = BTreeMap::<usize, [usize; 2]>::new();
     for &(native, forward) in uses {
@@ -67,19 +68,16 @@ fn display_wires(
     }
     let seam =
         |native: usize| counts[&native] == [1, 1] && ids.get(native).is_some_and(Vec::is_empty);
-    let cut = uses.iter().position(|&(id, _)| seam(id))?;
-    let mut wires = Vec::new();
-    let mut current = Vec::new();
-    for edge in uses[cut + 1..].iter().chain(&uses[..=cut]) {
-        if seam(edge.0) {
-            if !current.is_empty() {
-                wires.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(display(edge)?);
-        }
-    }
-    (wires.len() >= 2).then_some(wires)
+    let (native, outer) = crate::region::cylinder_wires(
+        part,
+        surface,
+        uses.iter().copied().filter(|(id, _)| !seam(*id)),
+    )?;
+    let wires = native
+        .iter()
+        .map(|wire| wire.iter().map(display).collect::<Option<Vec<_>>>())
+        .collect::<Option<_>>()?;
+    Some((wires, outer))
 }
 
 /// Preserve display edge IDs while capturing the actual B-rep curve and its
@@ -217,15 +215,11 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) -> Vec<Option<Imp
                 1 => 0,
                 _ => part.outer_loop(id)?,
             };
-            let cylindrical = matches!(face.surface, Surface::Cylinder { .. });
-            let mut wires = display_wires(&face.loops[outer].edges, &display_ids, cylindrical)?;
-            let outer_count = wires.len();
+            let resolve =
+                |i: usize| display_wires(&face.loops[i].edges, &display_ids, part, &face.surface);
+            let (mut wires, outer_count) = resolve(outer)?;
             for i in (0..face.loops.len()).filter(|&i| i != outer) {
-                wires.extend(display_wires(
-                    &face.loops[i].edges,
-                    &display_ids,
-                    cylindrical,
-                )?);
+                wires.extend(resolve(i)?.0);
             }
             Some((wires, outer_count))
         })
@@ -403,6 +397,93 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_port_through_the_parameter_seam_is_a_single_physical_inner_wire() {
+        // The parametric boundary visits each seam piece twice. Removing
+        // them leaves two whole rims and two half ports. The directed
+        // vertices close the latter into one hole, never two open chains.
+        let surface = Surface::Cylinder {
+            frame: Frame {
+                origin: [0.; 3],
+                x: [1., 0., 0.],
+                y: [0., 1., 0.],
+                z: [0., 0., 1.],
+            },
+            radius: 1.,
+        };
+        let vertices = [
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [1., 0., 9.],
+            [0., 1., 9.],
+            [-1., 0., 9.],
+            [0., -1., 9.],
+            [1., 0., 3.],
+            [0.8, 0.6, 4.],
+            [1., 0., 5.],
+            [0.8, -0.6, 4.],
+        ];
+        let pairs = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 7),
+            (7, 6),
+            (6, 5),
+            (5, 4),
+            (8, 9),
+            (9, 10),
+            (10, 11),
+            (11, 8),
+            (0, 8),
+            (10, 4),
+        ];
+        let edges = pairs
+            .into_iter()
+            .map(|(a, b)| {
+                let (start, end) = (vertices[a], vertices[b]);
+                Edge {
+                    curve: Curve::Line {
+                        origin: start,
+                        dir: unit(add(end, scale(start, -1.))).unwrap(),
+                    },
+                    start,
+                    end,
+                    vertices: (a, b),
+                    same_sense: true,
+                    samples: vec![start, end],
+                }
+            })
+            .collect();
+        let part = Part::new(Vec::new(), edges, Vec::new());
+        let mut ids: Vec<_> = (0..14)
+            .map(|i| if i < 12 { vec![i] } else { Vec::new() })
+            .collect();
+        let mut uses = [0, 1, 2, 3, 12, 8, 9, 13, 4, 5, 6, 7]
+            .map(|i| (i, true))
+            .to_vec();
+        uses.extend([(13, false), (10, true), (11, true), (12, false)]);
+        for _ in 0..2 {
+            let (wires, outer) = display_wires(&uses, &ids, &part, &surface).unwrap();
+            assert_eq!((outer, wires.len()), (2, 3));
+            assert_eq!(
+                wires[2]
+                    .iter()
+                    .map(|w| w.0)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                [8, 9, 10, 11].into_iter().collect()
+            );
+            uses.reverse();
+            for edge in &mut uses {
+                edge.1 = !edge.1;
+            }
+        }
+        ids[8].clear();
+        assert!(display_wires(&uses, &ids, &part, &surface).is_none());
+    }
     #[test]
     fn convex_drafted_wall_is_recognized_and_concave_wall_is_rejected() {
         let corners = [[0., 0., 2.], [4., 0., 2.], [4., 4., 2.], [0., 4., 2.]];

@@ -325,7 +325,8 @@ impl PassResolver<'_, '_, '_> {
                     budget = ToleranceBudget::new(budget.total(), shares)
                         .map_err(|_| orientation_budget_error(job, first))?;
                 }
-                let path = sample_guide(locator, &guide, &options, &budget, &env.cancellation)
+                let (path, requested) = self
+                    .sample_contact_guide(locator, &guide, &options, &budget)
                     .map_err(error)?;
                 if seeded.is_some() {
                     for sample in &path.samples {
@@ -377,6 +378,28 @@ impl PassResolver<'_, '_, '_> {
                 } else {
                     Vec::new()
                 };
+                // A requested subdivision that exhausted the locator budget
+                // is missing scope evidence. Never offer it as a short
+                // adaptive transition to the linker.
+                let incomplete = |i: usize| {
+                    requested
+                        .contains(&(path.samples[i].s.to_bits(), path.samples[i + 1].s.to_bits()))
+                };
+                let splits = path
+                    .intervals
+                    .iter()
+                    .enumerate()
+                    .map(|(i, status)| match status {
+                        AdaptiveInterval::Certified { .. } => None,
+                        AdaptiveInterval::Transition => Some(SplitReason::ContactTransition {
+                            height_jump: path.jump_intervals.binary_search(&i).is_ok(),
+                        }),
+                        AdaptiveInterval::Unresolved if incomplete(i) => {
+                            Some(SplitReason::Trim(crate::select::TrackBreak::Unresolved))
+                        }
+                        AdaptiveInterval::Unresolved => Some(SplitReason::ContactUnresolved),
+                    })
+                    .collect();
                 let samples = path
                     .samples
                     .into_iter()
@@ -395,18 +418,6 @@ impl PassResolver<'_, '_, '_> {
                             ..MoveTag::default()
                         },
                         contact: witness(&sample.contact),
-                    })
-                    .collect();
-                let splits = path
-                    .intervals
-                    .iter()
-                    .enumerate()
-                    .map(|(i, status)| match status {
-                        AdaptiveInterval::Certified { .. } => None,
-                        AdaptiveInterval::Transition => Some(SplitReason::ContactTransition {
-                            height_jump: path.jump_intervals.binary_search(&i).is_ok(),
-                        }),
-                        AdaptiveInterval::Unresolved => Some(SplitReason::ContactUnresolved),
                     })
                     .collect();
                 Located {

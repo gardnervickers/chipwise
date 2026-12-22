@@ -405,9 +405,16 @@ pub(super) fn geometry(
     let mut chains = Vec::new();
     let mut floor = f64::INFINITY;
     let mut region = Region2::default();
+    let source = surface
+        .part
+        .model
+        .as_ref()
+        .filter(|_| !floors.is_empty())
+        .map(|_| crate::region::Source::new(surface.part))
+        .transpose()?;
     for level in by_height.chunk_by(|a, b| a.0 == b.0) {
         let faces: Vec<_> = level.iter().map(|&(_, face)| face).collect();
-        let (z, patch, rings) = floor_region(surface, &faces, options)?;
+        let (z, patch, rings) = floor_region(surface, source.as_ref(), &faces, options)?;
         floor = floor.min(z);
         region = if pockets.is_empty() {
             patch.clone()
@@ -482,6 +489,7 @@ const FALLING_EPS_MM: f64 = 1e-6;
 
 fn floor_region(
     surface: &SurfaceTargets<'_>,
+    source: Option<&crate::region::Source<'_>>,
     floors: &[u64],
     options: OffsetOptions,
 ) -> Result<(f64, Region2, Vec<crate::GeometryChain>), String> {
@@ -508,14 +516,29 @@ fn floor_region(
     // turned surface below it) bounds nothing at the floor's height: the
     // cutter overhangs it to finish the edge, and through it the floor
     // reaches the part's outline and opens to the stock beyond.
-    let adjacency = &mesh["face_adjacency"];
-    let neighbours: Vec<u64> = floors
-        .iter()
-        .flat_map(|&face| neighbours(adjacency, face))
-        .filter(|face| !floors.contains(face))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    // Source incidence identifies which side faces actually adjoin these
+    // floors. Keep the working mesh for the projection and stock shadow.
+    let neighbours = if let Some(source) = source {
+        let mut outside = BTreeSet::new();
+        for &id in floors {
+            let face = chipwise_geom::FaceId(id.try_into().map_err(|_| "Invalid floor face.")?);
+            for &span in source.uses(face)? {
+                if let Some(mate) = source.mate(span)? {
+                    let adjacent = u64::from(mate.face.0);
+                    if !floors.contains(&adjacent) {
+                        outside.insert(adjacent);
+                    }
+                }
+            }
+        }
+        outside
+    } else {
+        floors
+            .iter()
+            .flat_map(|&face| neighbours(&mesh["face_adjacency"], face))
+            .filter(|face| !floors.contains(face))
+            .collect()
+    };
     let mut overhang = Vec::new();
     let mut above = Vec::new();
     let mut below = Vec::new();
@@ -723,6 +746,7 @@ mod tests {
             });
             let (_, region, _) = floor_region(
                 &SurfaceTargets::new(&part, &setup),
+                Some(&crate::region::Source::new(&part).unwrap()),
                 &faces,
                 OffsetOptions {
                     tolerance_mm: 0.005,

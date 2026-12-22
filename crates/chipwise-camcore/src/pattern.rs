@@ -413,6 +413,12 @@ pub trait Pattern: Send + Sync {
         None
     }
 
+    /// Domain for directed surface witness tracks. A pattern with unrelated
+    /// contact semantics (for example ruled flank contact) leaves this absent.
+    fn contact_domain(&self) -> Option<&crate::select::ContactDomain> {
+        None
+    }
+
     /// Operation-local surface used to locate cutting contacts. A drive
     /// surface has no authority to change the clearance scene or stock.
     #[doc(hidden)]
@@ -514,7 +520,7 @@ impl Pattern for ParallelLines {
         }
         if !ctx.chart.uniform_metric() {
             return Err(invalid(
-                "Parallel lines require a uniform chart metric at the machining depth.",
+                "Parallel lines require a uniform chart metric to certify physical stepover. Supply explicit chart paths at physically chosen stations for a varying metric.",
             ));
         }
         let origin = bounds.center();

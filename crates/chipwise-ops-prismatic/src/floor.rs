@@ -29,7 +29,7 @@ use chipwise_camcore::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
     FaceId, Point2, TriMesh, Vec2,
-    plane2d::{BooleanOp, Containment, OffsetOptions, Plane2dError, Region2, Seg2},
+    plane2d::{BooleanOp, Containment, Contour2, OffsetOptions, Plane2dError, Region2, Seg2},
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 
@@ -184,8 +184,68 @@ impl<'a> FloorResolution<'a> {
         Arc::clone(&self.planes)
     }
 
+    /// Bind the width decision once per unobstructed working aperture.
+    /// The host returns the physical trim for an accepted mouth, None
+    /// for an excluded mouth, or an error for an unresolved match.
+    /// Both selecting deeper floors and generating centre regions consume
+    /// the same result. Run after assigning groups.
+    pub fn with_opening_limits(
+        mut self,
+        mode: FloorOpeningMode,
+        height: Option<(f64, f64)>,
+        tolerance: &ToleranceBudget,
+        op: &OpId,
+        cancel: &CancellationToken,
+        mut qualifies: impl FnMut(&FloorPlane, &Contour2, f64) -> Result<Option<Contour2>, String>,
+    ) -> Result<Self, PlanError> {
+        let options = outline_options(tolerance);
+        let unresolved = |message: String| {
+            PlanError::new(
+                op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::ToleranceNotAchievable,
+                format!("Could not resolve the floor opening. {message}"),
+            )
+        };
+        let planar = |e: Plane2dError| unresolved(e.to_string());
+        for (rim, plane) in self.levels.iter_mut().zip(self.planes.iter()) {
+            let Some(max) = plane.opening_mode(mode).max_width_mm() else {
+                continue;
+            };
+            if max <= 0. || height.is_some_and(|(lo, hi)| plane.cut_z < lo || plane.cut_z > hi) {
+                continue;
+            }
+            cancel.check(op, Stage::Pattern)?;
+            let outline = self
+                .geometry
+                .outline(&rim.triangles, options)
+                .map_err(planar)?;
+            let mut approved = Vec::new();
+            for opening in openings::candidates(&self.geometry, rim, &outline, true, options)
+                .map_err(planar)?
+            {
+                let [component] = opening.components() else {
+                    return Err(unresolved("Expected one connected aperture.".into()));
+                };
+                let result = qualifies(plane, &component.outer, max);
+                cancel.check(op, Stage::Pattern)?;
+                if let Some(nominal) = result.map_err(unresolved)? {
+                    approved.push(geometry::Aperture {
+                        mask: opening,
+                        nominal,
+                    });
+                }
+            }
+            rim.approved = Some((max, approved));
+        }
+        Ok(self)
+    }
+
     /// Find complete modeled floor faces below the selected mouths. The
     /// caller incorporates these into its resolved target before planning.
+    /// For a source-bound mouth, supply complete nominal exterior loops
+    /// on the candidate lower face in this same chart.
     pub fn opening_floor_faces(
         &self,
         max_width_mm: f64,
@@ -193,6 +253,7 @@ impl<'a> FloorResolution<'a> {
         tolerance: &ToleranceBudget,
         op: &OpId,
         cancellation: &CancellationToken,
+        exterior: impl FnMut(FaceId, f64) -> Result<Vec<Contour2>, String>,
     ) -> Result<BTreeSet<FaceId>, PlanError> {
         openings::floor_faces(
             self,
@@ -201,6 +262,7 @@ impl<'a> FloorResolution<'a> {
             outline_options(tolerance),
             op,
             cancellation,
+            exterior,
         )
     }
 
@@ -314,6 +376,7 @@ impl<'a> FloorResolution<'a> {
                     opening_width_mm: width.map(f64::from_bits),
                 });
                 levels.push(geometry::Level {
+                    approved: None,
                     z: level.z,
                     triangles,
                 });
@@ -1602,7 +1665,7 @@ fn permute_rows(rows: &mut [Pass], order: Vec<usize>) {
 
 impl Pattern for FloorFinish<'_> {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/16");
+        h.write_str("chipwise/floor-finish/17");
         if let Some(skin) = self.ramp_skin {
             h.write_str("ramp-entry");
             h.write_f64(skin);
@@ -1611,11 +1674,19 @@ impl Pattern for FloorFinish<'_> {
         h.write_f64(options.stepover_mm);
         h.write_f64(options.wall_allowance_mm);
         h.write_f64(options.floor_allowance_mm);
-        if let Some((source, planes)) = self.resolved
-            && source.grouped
-        {
-            h.write_str("feature-group-allowances");
-            h.write_value(&planes);
+        if let Some((source, planes)) = self.resolved {
+            if source.grouped {
+                h.write_str("feature-group-allowances");
+                h.write_value(&planes);
+            }
+            // Nominal trims can differ between sources that tessellate
+            // to the same working mesh. Only qualified masks affect cuts.
+            for (i, level) in source.levels.iter().enumerate() {
+                if let Some(approved) = &level.approved {
+                    h.write_str("qualified-apertures");
+                    h.write_value(&(i, approved));
+                }
+            }
         }
         h.write_value(&options.detect_z);
         h.write_value(&options.boundary_cleanup);

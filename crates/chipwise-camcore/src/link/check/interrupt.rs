@@ -147,6 +147,7 @@ fn run(
         stock_support: &corners(bounds),
         support_cache: &SupportCache::default(),
         line_certificates: &LineCertificates::default(),
+        material: Default::default(),
         stock_certificates: certificates,
         cut_track: &CutTrack::default(),
         virtual_stock: false,

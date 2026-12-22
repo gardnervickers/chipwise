@@ -7,10 +7,14 @@ use chipwise_geom::{
 };
 use serde::{Deserialize, Serialize};
 
+mod footprint;
 pub(crate) mod obstacles;
 mod projection;
 mod reach;
 mod region;
+mod track;
+pub(crate) use track::Track;
+pub use track::{ContactDomain, TrackBreak, TrimChord};
 
 pub use reach::model_contact_domain;
 pub(crate) use region::{SelectionRegion, derive_region};

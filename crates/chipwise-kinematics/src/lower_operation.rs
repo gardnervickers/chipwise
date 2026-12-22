@@ -23,7 +23,7 @@ pub struct Carried {
 }
 
 /// One operation's place in a joined program: how many items it has, and
-/// the state it was lowered from, which with its inputs names its items.
+/// the state it was lowered from. The suffix may select a different exit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperationSpan {
     /// How many items the operation has.
@@ -33,9 +33,11 @@ pub struct OperationSpan {
 }
 
 /// One operation lowered as the only entry of its own operation and tool
-
 /// tables, on a clock that starts at zero, and the state it hands on.
 pub struct OperationLowering {
+    pub(super) interruptions: usize,
+    pub(super) costly: bool,
+    pub(super) more: bool,
     pub(super) lowered: Lowered,
     pub(super) exit: Carried,
 }
@@ -178,6 +180,11 @@ impl LoweringError {
     /// Name the operation an operation's own lowering failed in by its
     /// index in the whole program.
     pub(super) fn at_operation(mut self, index: usize) -> Self {
+        if let Self::ContinuationLimit { witness } = self {
+            return Self::ContinuationLimit {
+                witness: Box::new(witness.at_operation(index)),
+            };
+        }
         match &mut self {
             Self::InvalidToolpath { op, .. } => *op = index,
             Self::UnreachableOrientation { at }
@@ -191,7 +198,8 @@ impl LoweringError {
             | Self::TravelExceeded { at, .. }
             | Self::Timing { at, .. }
             | Self::WorkLimit { at } => at.op = index,
-            Self::Canceled
+            Self::ContinuationLimit { .. }
+            | Self::Canceled
             | Self::Kinematics(_)
             | Self::InvalidOptions(_)
             | Self::MachineGeometry(_) => {}

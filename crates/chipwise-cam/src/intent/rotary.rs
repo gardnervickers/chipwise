@@ -99,11 +99,33 @@ pub struct WrappedPocketIntent {
     pub floors: Vec<WrappedFloorIntent>,
 }
 
+/// How the wrapped floor was delimited. Surface trims retain their
+/// own identity even when an independent limit follows the same wire.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrappedScope {
+    /// An authored area in the rotary chart.
+    Chart,
+    /// Selected supports. Enclosed openings may be spanned.
+    Faces,
+    /// The selected loops define the footprint, including holes.
+    Trims,
+    /// The support and an independent cutter footprint boundary.
+    /// Both are before extension, intersection or cutter compensation.
+    Limited {
+        support: RotaryBoundary,
+        limit: RotaryBoundary,
+    },
+    /// The separate paths lack a source binding. Keep every exclusion.
+    UnresolvedTrimRole,
+}
+
 /// The effective footprint includes islands and any intersection between
 /// picked floor trims and an authored boundary. Rounded ends belong to
 /// the same floor as the groove they close.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WrappedFloorIntent {
+    pub scope: WrappedScope,
     pub faces: Vec<FaceId>,
     pub boundary: RotaryBoundary,
     pub floor_level_mm: f64,

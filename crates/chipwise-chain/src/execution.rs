@@ -170,6 +170,10 @@ pub fn lower_program(
     }
     let mut options = LowerOptions {
         tolerance: input.tolerance,
+        // A delivered visit is uninterrupted. Only a canonical reposition
+        // authorizes a break inside it, with the supplied endpoints and
+        // clearance. Setup arrival and tool-change policy are separate.
+        allow_rewind: false,
         tool_axis_levers: levers,
         clearance_radius_mm: radius,
         indexed_rotaries: match policy {

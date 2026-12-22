@@ -43,6 +43,7 @@ use super::{
 };
 
 mod accessible;
+mod chart_clip;
 mod check;
 mod curves;
 mod explicit;
@@ -63,6 +64,8 @@ pub enum SplitReason {
     },
     /// The contact solver could not certify the interval.
     ContactUnresolved,
+    /// A directed surface witness track leaves its eligible domain.
+    Trim(crate::select::TrackBreak),
     /// A sharp guide corner requires distinct incoming and outgoing tool axes.
     AxisCorner,
     /// The contact-dependent policy could not be certified across a guide interval.
@@ -187,6 +190,16 @@ pub struct SelectionTrim {
     pub height: usize,
     /// Contact failed the chart-slope check.
     pub slope: usize,
+    /// Number of chords whose continuous contact could not be decided.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub uncertain_tracks: usize,
+    /// First affected (pass, incoming chord index, reason), in pattern order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_uncertain_track: Option<(u32, usize, crate::select::TrackBreak)>,
+}
+
+fn zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// Checked output of the pipeline before linking.
@@ -428,6 +441,7 @@ pub(super) fn resolve_passes_with_joins(
         return Err(empty(job, PlanErrorKind::RegionEmpty));
     }
     let mut prepared = Vec::with_capacity(passes.len());
+    let mut trimmed = SelectionTrim::default();
     let pattern_deviation = region.map_or(0.0, |region| region.deviation_mm);
     let mut tolerance = ToleranceUse::default();
     record(
@@ -440,10 +454,10 @@ pub(super) fn resolve_passes_with_joins(
     )?;
     let mut max_projection_error_rad: f64 = 0.0;
     env.progress(0.15, Stage::Chart);
-    for pass in passes {
+    for mut pass in passes {
         env.cancellation.check(&job.op, Stage::Chart)?;
         let depth = pass.info().depth;
-        let (deviation, footprint) = if has_selection {
+        let (deviation, footprint, selection) = if has_selection {
             let pass_region =
                 match regions.entry(level_key(depth)) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -454,14 +468,28 @@ pub(super) fn resolve_passes_with_joins(
             (
                 pattern_deviation.max(pass_region.deviation_mm),
                 pass_region.has_footprints(),
+                Some(&*pass_region),
             )
         } else {
-            (0.0, false)
+            (0.0, false, None)
         };
+        let excluded = chart_clip::partition(job, env, selection, &mut pass, &mut trimmed)?;
+        if !excluded.is_empty() && excluded.iter().all(|&x| x) {
+            continue;
+        }
         prepared.push(measure_stage(
             &mut stats,
             |times| &mut times.axis_ms,
-            || prepare(pass, job, env, &mut tolerance, deviation, footprint),
+            || {
+                prepare(
+                    (pass, excluded),
+                    job,
+                    env,
+                    &mut tolerance,
+                    deviation,
+                    footprint,
+                )
+            },
         )?);
     }
 
@@ -760,7 +788,6 @@ pub(super) fn resolve_passes_with_joins(
     let sliver_mm = fixtures::relief_mm(context.context);
     let mut slivers = Vec::new();
     let mut fixture_leftovers = BTreeSet::new();
-    let mut trimmed = SelectionTrim::default();
     for item in checked {
         let (work, mut checked) = item?;
         outside_selection &= checked.outside_selection;
@@ -769,6 +796,10 @@ pub(super) fn resolve_passes_with_joins(
         trimmed.faces += checked.trimmed.faces;
         trimmed.height += checked.trimmed.height;
         trimmed.slope += checked.trimmed.slope;
+        trimmed.uncertain_tracks += checked.trimmed.uncertain_tracks;
+        trimmed.first_uncertain_track = trimmed
+            .first_uncertain_track
+            .or(checked.trimmed.first_uncertain_track);
         access_refusals.append(&mut checked.access_refusals);
         avoidance.append(&mut checked.avoidance);
         tolerance.merge(&checked.tolerance);
@@ -869,6 +900,15 @@ pub(super) fn resolve_passes_with_joins(
                     "No cutting piece survived the accessibility search. At guide sample {}, {}.",
                     refusal.sample, refusal.reason
                 ),
+            ));
+        }
+        if let Some((pass, i, cause)) = trimmed.first_uncertain_track {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Contact,
+                None,
+                PlanErrorKind::ToleranceNotAchievable,
+                format!("Unresolved surface contact on pass {pass}, chord {i} ({cause:?})."),
             ));
         }
         let mut error = empty(job, PlanErrorKind::MotionRemoved);
@@ -989,7 +1029,7 @@ struct PreparedPass {
 }
 
 fn prepare(
-    pass: Pass,
+    (pass, excluded): (Pass, Vec<bool>),
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     use_: &mut ToleranceUse,
@@ -1042,7 +1082,7 @@ fn prepare(
                     .scene
                     .obstacles()
                     .any(|body| body.kind == chipwise_contact::ObstacleKind::Fixture);
-            let lifted = path.lift(
+            let mut lifted = path.lift(
                 job.chart,
                 info.depth,
                 limit,
@@ -1050,6 +1090,7 @@ fn prepare(
                 &job.op,
                 &env.cancellation,
             )?;
+            lifted.excluded = excluded;
             let guide = Polyline3::new(
                 lifted
                     .vertices

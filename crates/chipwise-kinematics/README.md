@@ -240,6 +240,33 @@ preference alone can select a rewind at an existing clearance reposition
 or rapid link. `Lowered::max_winding_deg` gives the maximum absolute angle
 of each installed rotary.
 
+### Continuation between operations
+
+A checked operation leaves its physical joints, tool, spindle and setup
+arrival state for the next operation. A later winding, clearance or travel
+failure can send the search back to an earlier exit. A generated interruption
+or a long reposition can also trigger lookahead on a successful run. The
+search tries up to 32 additional operation extensions, including cache hits
+and rejections. It ranks complete checked sequences by fewer generated
+interruptions, then the sum of their exact-stop operation times. Ties keep
+the first sequence. It retains the selected commands for assembly. The
+operation store keeps the preferred local answer only. A different exit
+depends on the suffix and cannot use a posting key for the operation alone.
+
+`Lowered::continuation` records the additional work, whether the search
+hit a bound, and whether a suffix changed any selected exit. These fields
+describe this invocation and do not enter the serialized command stream.
+An unresolved work limit with no complete sequence fails lowering. On
+success the commands witness a checked trajectory under the setup's
+arrival assumptions. Other trajectories can be faster. Free-turn axes
+normally follow the nearest representative. After a blocked entry or
+reposition the search can try an adjacent turn. A fixed index may use an
+equivalent turn on an eligible continuous axis. The inverse branch stays
+fixed. Use `exact_index_windings` to require the literal coordinates.
+For each operation attempt up to eight failed edges can be excluded.
+
+### Interruptions within operations
+
 Cutting edges stay on a continuous inverse branch. A branch may merge
 through a pole if the swivel stays parked. A generated rewind retracts at
 the preceding pose, unwinds with its tip parked, then returns to that pose
@@ -250,7 +277,9 @@ approach with `Lead` semantic and the interrupted arriving sample's
 unmodified feed. A sample with rapid feed keeps a rapid approach.
 `rewind_by_op` overrides the default `allow_rewind` for generated
 retracts. Authored clearance moves remain available to winding selection
-when generated retracts are disabled.
+when generated retracts are disabled. The production chain disables
+generated interruptions. Explicit clearance spans, setup arrival and
+tool-change withdrawals retain their separate rules.
 
 Within the pole cone, which defaults to one degree, lowering holds the
 swivel at the incoming angle when the predicted tool direction satisfies

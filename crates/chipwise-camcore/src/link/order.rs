@@ -38,17 +38,33 @@ pub(super) fn endpoint(pass: &ResolvedPass, incoming: bool) -> Point3 {
     sample.contact.map_or(sample.tip, |c| c.point)
 }
 
+/// Relocating entry is weaker than permission to add cutting approach
+/// geometry. Preserve the distinction until the actual connector is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Start {
+    Fixed,
+    Free,
+    Relocated,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PieceOrder {
     pub(super) index: usize,
     pub(super) reversed: bool,
-    pub(super) movable_start: bool,
+    pub(super) start: Start,
+}
+
+impl PieceOrder {
+    pub(super) fn movable_start(self) -> bool {
+        self.start == Start::Free
+    }
 }
 
 pub(super) struct Schedule<'a> {
     pub(super) passes: &'a [ResolvedPass],
     pub(super) steps: Vec<PieceOrder>,
     pub(super) obligations: Obligations,
+    pub(super) reversible: Vec<bool>,
 }
 
 impl Schedule<'_> {
@@ -174,12 +190,19 @@ pub(super) fn scheduled<'a>(
         }
         let unsplit = pass.split_before.is_none() && pass.split_after.is_none();
         let mut reversible = options.schedule.allow_reverse
+            && !pass.info.prepared_entry
             && pass.info.wear.is_none()
-            && (options.schedule.ordering == OrderingMode::ShortestLink
-                || options.schedule.winding_balance.is_some())
+            && pass.info.closed_cavity_depth_mm.is_none()
+            && (matches!(
+                options.schedule.ordering,
+                OrderingMode::ShortestLink | OrderingMode::ByRegion
+            ) || options.schedule.winding_balance.is_some())
             && unsplit
             && pass.samples.iter().all(|sample| {
-                sample.kind == MoveKind::Cut && sample.tag.compensation == CompensationSide::Off
+                sample.kind == MoveKind::Cut
+                    && sample.tag.compensation == CompensationSide::Off
+                    && sample.tag.wear.is_none()
+                    && !sample.tag.chip_clearance
             });
         if let Some(previous) = last_of_pass.insert(pass.info.id, index) {
             if pieces[previous].depth != pass.info.depth {
@@ -206,7 +229,7 @@ pub(super) fn scheduled<'a>(
             .map(|index| PieceOrder {
                 index,
                 reversed: false,
-                movable_start: false,
+                start: Start::Fixed,
             })
             .collect()
     };
@@ -236,7 +259,7 @@ pub(super) fn scheduled<'a>(
         let check = || env.cancellation.check(&job.op, Stage::Linking);
         if !graph.accepts(
             &steps,
-            |step| !step.movable_start && (!step.reversed || pieces[step.index].reversible),
+            |step| !step.movable_start() && (!step.reversed || pieces[step.index].reversible),
             |_, _| true,
             check,
         )? {
@@ -251,6 +274,23 @@ pub(super) fn scheduled<'a>(
                 passes,
                 steps,
                 obligations: graph,
+                reversible: pieces
+                    .iter()
+                    .zip(passes)
+                    .map(|(p, pass)| {
+                        p.reversible
+                            && options.schedule.winding_balance.is_none_or(|balance| {
+                                balance
+                                    .ring_direction(
+                                        &pass.samples,
+                                        env.tolerance.total(),
+                                        true,
+                                        &mut 0.,
+                                    )
+                                    .is_some()
+                            })
+                    })
+                    .collect(),
             },
             regions,
         ))
@@ -553,7 +593,7 @@ impl Obligations {
             result.push(PieceOrder {
                 index,
                 reversed,
-                movable_start: false,
+                start: Start::Fixed,
             });
             for &after in &self.successors[index] {
                 incoming[after] -= 1;
@@ -1108,7 +1148,7 @@ impl Regions {
         }
     }
 
-    fn root(&mut self, mut i: usize) -> usize {
+    pub(super) fn root(&mut self, mut i: usize) -> usize {
         while self.parent[i] != i {
             self.parent[i] = self.parent[self.parent[i]];
             i = self.parent[i];

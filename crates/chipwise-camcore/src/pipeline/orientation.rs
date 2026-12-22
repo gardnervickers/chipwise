@@ -423,6 +423,16 @@ pub(super) fn orient_guide(
         // A shared axis at a small corner can itself cost just over half the
         // share in linear displacement. Reserve room above its exact error
         // for nearby probes, while leaving the rest to the contact locator.
+        // Keep original guide arc lengths (including rejected intervals)
+        // for policy keys. An excluded source segment cannot become a cut
+        // even if both of its endpoints pass the later tip checks.
+        if let Some(path) = spec.chart
+            && !path.excluded.is_empty()
+            && path.excluded[path.edges[i].source]
+        {
+            sampler.finish_piece(Some(SplitReason::OutsideContainment))?;
+            continue;
+        }
         let chart = spec.chart.map(|chart| chart.edges[i]);
         let edge = Edge {
             vertices: [vertices[i], vertices[i + 1]],

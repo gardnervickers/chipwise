@@ -5,6 +5,9 @@ use chipwise_camcore::{
 };
 use chipwise_stockview::StockModel;
 
+#[path = "material.rs"]
+mod material;
+
 const ANGLE: f64 = 0.1;
 const SKIN: f64 = 0.2;
 

@@ -39,6 +39,8 @@ pub enum WrapError {
         /// Angular distance to the nearest admissible direction, in radians.
         error_rad: f64,
     },
+    /// Two consecutive points leave both rotation senses possible.
+    AmbiguousTurn,
     /// An unrolled outline does not form a valid region.
     Region(String),
     /// A point to unroll lies off the reference cylinder.
@@ -58,6 +60,10 @@ impl fmt::Display for WrapError {
             }
             Self::NoPartRotary => f.write_str("The machine has no rotary table carrying the part"),
             Self::Geometry(error) => error.fmt(f),
+            Self::AmbiguousTurn => write!(
+                f,
+                "An exact half-turn needs an intermediate point to establish the boundary direction."
+            ),
             Self::Region(error) => write!(f, "The unrolled floor outline is not a region: {error}"),
             Self::Unreachable { axis, error_rad } => write!(
                 f,
@@ -320,38 +326,61 @@ impl WrapFrame {
         })
     }
 
+    /// Each physical sample advances along the nearest angular branch.
+    /// A half-turn has no distinguished nearest continuation.
+    fn advance(&self, point: Point2, previous: Point2) -> Result<Point2, WrapError> {
+        let next = self.chart.unwrap_near(point, previous);
+        let delta = (next.y - previous.y).abs();
+        let half = std::f64::consts::PI * self.radius;
+        if (delta - half).abs() <= 64. * f64::EPSILON * half {
+            return Err(WrapError::AmbiguousTurn);
+        }
+        Ok(next)
+    }
+
+    fn lifted_loop(&self, path: &[Point3]) -> Result<Vec<Point2>, WrapError> {
+        if path.len() < 3 {
+            return Err(WrapError::Region("Select nonempty closed outlines.".into()));
+        }
+        let mut points = Vec::with_capacity(path.len());
+        for &point in path {
+            let projected = self.chart.to_chart(point)?;
+            points.push(match points.last() {
+                None => projected,
+                Some(&previous) => self.advance(projected, previous)?,
+            });
+        }
+        // Permit implicit closure, but check its sense too.
+        if path.first() != path.last() {
+            self.advance(points[0], *points.last().unwrap())?;
+        }
+        Ok(points)
+    }
+
+    /// On a verified full-turn band, the two winding paths are its rims.
+    /// A contractible trim stays an interior even if a chart cut divides it.
+    pub fn winds(&self, path: &[Point3]) -> Result<bool, WrapError> {
+        let points = self.lifted_loop(path)?;
+        Ok(winding(&points, std::f64::consts::TAU * self.radius) != 0.)
+    }
+
     /// Project closed trim loops onto this cylinder, unwrapping consecutive
     /// samples locally so a small boundary crossing the seam stays small.
     /// A pair of once-around loops defines an axial band.
     pub fn project_loops(&self, loops: &[Vec<Point3>]) -> Result<(Region2, bool), WrapError> {
-        if loops.is_empty() || loops.iter().any(|path| path.len() < 3) {
+        if loops.is_empty() {
             return Err(WrapError::Region("Select nonempty closed outlines.".into()));
         }
         let period = std::f64::consts::TAU * self.radius;
-        let unrolled: Vec<Vec<Point2>> = loops
+        let unrolled: Vec<_> = loops
             .iter()
-            .map(|path| {
-                let mut points = Vec::with_capacity(path.len());
-                for &point in path {
-                    let projected = self.chart.to_chart(point)?;
-                    points.push(match points.last() {
-                        None => projected,
-                        Some(&previous) => self.chart.unwrap_near(projected, previous),
-                    });
-                }
-                Ok::<_, WrapError>(points)
-            })
+            .map(|path| self.lifted_loop(path))
             .collect::<Result<_, _>>()?;
-        // Loops that wind around the part bound a floor around it.
-        let winding = |points: &[Point2]| {
-            let (first, last) = (points[0], points[points.len() - 1]);
-            ((last.y - first.y) / period).round()
-        };
         let (around, unrolled): (Vec<_>, Vec<_>) = unrolled
             .into_iter()
-            .partition(|points| winding(points) != 0.0);
+            .partition(|points| winding(points, period) != 0.0);
         if !around.is_empty() {
-            let region = band(&around, &unrolled, period, winding)?;
+            let region = band(&around, &unrolled, period)?;
             return Ok((region, true));
         }
         // An inner trim can be more than half a turn from the start
@@ -360,12 +389,8 @@ impl WrapFrame {
         // interval has its midpoint within half a period of that point,
         // even if the operator selected the holes first.
         let extent = |points: &[Point2]| {
-            let (lo, hi) = points
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
-                    (lo.min(q.y), hi.max(q.y))
-                });
-            (hi - lo, (lo + hi) * 0.5)
+            let (lo, hi) = arc_extent(points);
+            (hi - lo, lo.midpoint(hi))
         };
         let (_, reference) = unrolled
             .iter()
@@ -433,7 +458,7 @@ impl WrapFrame {
             }
             let q = self.chart.to_chart(point)?;
             unrolled.push(match unrolled.last() {
-                Some(&previous) => self.chart.unwrap_near(q, previous),
+                Some(&previous) => self.advance(q, previous)?,
                 None => q,
             });
         }
@@ -452,14 +477,87 @@ pub struct WrappedFloor {
     pub around: bool,
 }
 
-/// The region of one turn, from minus to plus half a period, between two
-/// boundary loops that each wind once around the part. Other loops are
-/// islands, moved onto that turn.
+fn winding(points: &[Point2], period: f64) -> f64 {
+    ((points[points.len() - 1].y - points[0].y) / period).round()
+}
+
+/// Prefer a free gap in all angular projections. Otherwise split across
+/// physical interiors and rejoin them after periodic replication.
+fn band_cut(rims: &[Vec<Point2>], islands: &[Vec<Point2>], period: f64) -> Result<f64, WrapError> {
+    let start = -0.5 * period;
+    let mut blocked = Vec::new();
+    for points in islands {
+        let (lo, hi) = arc_extent(points);
+        let left = (lo - start).rem_euclid(period);
+        let right = left + (hi - lo);
+        blocked.push((left, right.min(period)));
+        if right >= period {
+            blocked.push((0., right - period));
+        }
+    }
+    let margin = 1e-9;
+    // A partial shared seam can leave an axial step along either
+    // winding rim. A chart cut through that step backtracks.
+    for step in rims.iter().flat_map(|rim| rim.windows(2)) {
+        if (step[1].y - step[0].y).abs() <= margin && (step[1].x - step[0].x).abs() > margin {
+            let s = (step[0].y - start).rem_euclid(period);
+            blocked.push((s, s));
+        }
+    }
+    if blocked
+        .iter()
+        .all(|&(a, b)| a > margin && b < period - margin)
+    {
+        return Ok(start);
+    }
+    blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best = (0., 0.);
+    let mut end = 0.;
+    for (left, right) in blocked.into_iter().chain([(period, period)]) {
+        if left - end > best.0 {
+            best = (left - end, 0.5 * (left + end));
+        }
+        end = f64::max(end, right);
+    }
+    if best.0 <= 2. * margin {
+        // A cut through a port is fine. Keep it transverse by working
+        // between vertices, away from axial steps and tangent contacts.
+        let mut stops = vec![0., period];
+        stops.extend(
+            rims.iter()
+                .chain(islands)
+                .flatten()
+                .map(|q| (q.y - start).rem_euclid(period)),
+        );
+        stops.sort_by(f64::total_cmp);
+        for span in stops.windows(2) {
+            if span[1] - span[0] > best.0 {
+                best = (span[1] - span[0], span[0].midpoint(span[1]));
+            }
+        }
+        if best.0 <= 2. * margin {
+            return Err(WrapError::Region(
+                "Cannot resolve a transverse cut through the winding band.".into(),
+            ));
+        }
+    }
+    Ok(start + best.1)
+}
+
+fn arc_extent(points: &[Point2]) -> (f64, f64) {
+    points
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| {
+            (a.min(q.y), b.max(q.y))
+        })
+}
+
+/// One continuous turn between two winding rims. Every other loop must be
+/// interior to this same band.
 fn band(
     around: &[Vec<Point2>],
     islands: &[Vec<Point2>],
     period: f64,
-    winding: impl Fn(&[Point2]) -> f64,
 ) -> Result<Region2, WrapError> {
     let refuse = || {
         WrapError::Region(
@@ -470,13 +568,13 @@ fn band(
     let [first, second] = around else {
         return Err(refuse());
     };
-    let start = -0.5 * period;
+    let start = band_cut(around, islands, period)?;
     // One turn of a winding loop as a chain rising from `start` to `start +
     // period`: the closed loop is unwrapped into a periodic path, cut where
     // it first rises through `start`, and followed for one period.
     let turn = |points: &[Point2]| -> Result<Vec<Point2>, WrapError> {
         let mut points = points.to_vec();
-        let turns = winding(&points);
+        let turns = winding(&points, period);
         if turns == -1.0 {
             points.reverse();
         } else if turns != 1.0 {
@@ -502,8 +600,7 @@ fn band(
         chain.dedup_by(|b, a| a.distance(*b) <= 1e-9);
         Ok(chain)
     };
-    let mut outline = turn(first)?;
-    outline.extend(turn(second)?.into_iter().rev());
+    let rims = [turn(first)?, turn(second)?];
     let contour = |points: &[Point2]| {
         let segments = (0..points.len())
             .map(|i| Seg2::Line {
@@ -514,17 +611,72 @@ fn band(
             .collect();
         Contour2::new(segments, true, 1e-9).map_err(|error| WrapError::Region(error.to_string()))
     };
-    let mut contours = vec![contour(&outline)?];
+    // Give every physical opening whose translates intersect this turn a
+    // *whole* contour. Validate those against one longer strip before
+    // trimming to a turn. A hole split by the cut cannot become an island
+    // by parity or escape overlap checks against a neighbour on another turn.
+    let mut contours = Vec::new();
+    let mut flank = 0;
     for island in islands {
-        let middle = island.iter().map(|q| q.y).sum::<f64>() / island.len() as f64;
-        let shift = ((middle - start) / period).floor() * period;
-        let moved: Vec<_> = island
-            .iter()
-            .map(|q| Point2::new(q.x, q.y - shift))
-            .collect();
-        contours.push(contour(&moved)?);
+        let (low, high) = arc_extent(island);
+        let shift = ((low - start) / period).floor() * period;
+        let preceding = ((high - shift - start) / period).floor();
+        if !preceding.is_finite() || preceding > f64::from(pocket::MAX_WINDING_TURNS) {
+            return Err(WrapError::Region(
+                "Interior trim exceeds the supported turn count.".into(),
+            ));
+        }
+        let preceding = preceding as i32;
+        flank = flank.max(preceding);
+        for n in 0..=preceding {
+            let offset = shift + f64::from(n) * period;
+            let moved: Vec<_> = island
+                .iter()
+                .map(|q| Point2::new(q.x, q.y - offset))
+                .collect();
+            contours.push(contour(&moved)?);
+        }
     }
-    Region2::from_contours(contours, 1e-9).map_err(|error| WrapError::Region(error.to_string()))
+    let mut outline = Vec::new();
+    for (i, rim) in rims.iter().enumerate() {
+        let at = outline.len();
+        for n in -flank..=flank {
+            for q in &rim[..rim.len() - 1] {
+                outline.push(Point2::new(q.x, q.y + f64::from(n) * period));
+            }
+        }
+        outline.push(Point2::new(rim[0].x, start + f64::from(flank + 1) * period));
+        if i == 1 {
+            outline[at..].reverse();
+        }
+    }
+    let interiors = contours.len();
+    contours.insert(0, contour(&outline)?);
+    let region = Region2::from_contours(contours, 1e-9)
+        .map_err(|error| WrapError::Region(error.to_string()))?;
+    if region.components().len() != 1 || region.components()[0].holes.len() != interiors {
+        return Err(WrapError::Region(
+            "Each interior trim must lie within the winding rims.".into(),
+        ));
+    }
+    if flank == 0 {
+        return Ok(region);
+    }
+    let bounds = region.bounds();
+    let fail = |e: chipwise_geom::plane2d::Plane2dError| WrapError::Region(e.to_string());
+    let window = Region2::rectangle(
+        Point2::new(bounds.min.x - 1., start),
+        Point2::new(bounds.max.x + 1., start + period),
+    )
+    .map_err(fail)?;
+    Ok(region
+        .boolean(
+            &window,
+            chipwise_geom::BooleanOp::Intersection,
+            chipwise_geom::OffsetOptions { tolerance_mm: 1e-7 },
+        )
+        .map_err(fail)?
+        .region)
 }
 
 #[cfg(test)]

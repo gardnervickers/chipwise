@@ -82,7 +82,7 @@ pub(in crate::link) fn positioned(
             }
             let gap = point.map_or(0., |p| {
                 let ordinary = endpoint(pass, incoming != step.reversed).distance(p);
-                if step.movable_start && !step.reversed {
+                if step.movable_start() && !step.reversed {
                     seam::preferred_gap(pass, p, incoming).unwrap_or(ordinary)
                 } else {
                     ordinary
@@ -114,9 +114,9 @@ pub(in crate::link) fn positioned(
     // offering it to the linker.
     let mut offered = vec![(false, false); ordinary.len()];
     for step in ordinary {
-        offered[step.index] = (step.reversed, step.movable_start);
+        offered[step.index] = (step.reversed, step.movable_start());
     }
-    let allows = |step: PieceOrder| offered[step.index] == (step.reversed, step.movable_start);
+    let allows = |step: PieceOrder| offered[step.index] == (step.reversed, step.movable_start());
     let check = || env.cancellation.check(&job.op, Stage::Linking);
     if schedule
         .obligations
@@ -227,7 +227,7 @@ fn move_ends(
         .map(|piece| PieceOrder {
             index: piece.piece_index,
             reversed: piece.reversed,
-            movable_start: false,
+            start: super::Start::Fixed,
         })
         .collect();
     Ok(Some((front.gap + back.gap, steps)))

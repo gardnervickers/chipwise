@@ -10,7 +10,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{
     FaceId,
-    plane2d::{BooleanOp, OffsetOptions, Plane2dError, Region2},
+    plane2d::{BooleanOp, Contour2, OffsetOptions, Plane2dError, Region2},
 };
 use chipwise_toolpath::OpId;
 
@@ -81,6 +81,43 @@ pub(super) fn caps(
     max_width: Option<f64>,
     options: OffsetOptions,
 ) -> Result<Vec<Region2>, Plane2dError> {
+    if let (Some((width, approved)), Some(max)) = (&rim.approved, max_width) {
+        if *width != max {
+            return Err(Plane2dError::Resolution(
+                "opening width changed after resolution",
+            ));
+        }
+        return Ok(approved
+            .iter()
+            .map(|aperture| aperture.mask.clone())
+            .collect());
+    }
+    // Mesh-only pattern calls have only the projected polygon as authority.
+    let mut caps = candidates(geometry, rim, outline, max_width.is_some(), options)?;
+    if let Some(max) = max_width {
+        let mut qualified = Vec::new();
+        for opening in caps {
+            if opening
+                .offset(-max / 2.0, options)?
+                .region
+                .components()
+                .is_empty()
+            {
+                qualified.push(opening);
+            }
+        }
+        caps = qualified;
+    }
+    Ok(caps)
+}
+
+pub(super) fn candidates(
+    geometry: &Floors<'_>,
+    rim: &Level,
+    outline: &Region2,
+    whole: bool,
+    options: OffsetOptions,
+) -> Result<Vec<Region2>, Plane2dError> {
     if outline
         .components()
         .iter()
@@ -92,17 +129,6 @@ pub(super) fn caps(
     let mut caps = Vec::new();
     for hole in outline.components().iter().flat_map(|part| &part.holes) {
         let opening = Region2::from_contours(vec![hole.clone()], options.tolerance_mm)?;
-        // Limit the diameter of the largest circle that fits the mouth.
-        // Retain equality within the chart construction tolerance.
-        if let Some(max_width) = max_width
-            && !opening
-                .offset(-(max_width / 2.0 + options.tolerance_mm), options)?
-                .region
-                .components()
-                .is_empty()
-        {
-            continue;
-        }
         let interior = opening.offset(-options.tolerance_mm, options)?.region;
         if !interior
             .boolean(&obstacles, BooleanOp::Intersection, options)?
@@ -110,7 +136,7 @@ pub(super) fn caps(
             .components()
             .is_empty()
         {
-            if max_width.is_some() {
+            if whole {
                 continue;
             }
             let free = opening
@@ -133,6 +159,7 @@ pub(super) fn floor_faces(
     options: OffsetOptions,
     op: &OpId,
     cancellation: &CancellationToken,
+    mut exterior: impl FnMut(FaceId, f64) -> Result<Vec<Contour2>, String>,
 ) -> Result<BTreeSet<FaceId>, PlanError> {
     if !max_width.is_finite() || max_width < 0.0 {
         return Err(PlanError::new(
@@ -166,6 +193,19 @@ pub(super) fn floor_faces(
         {
             continue;
         }
+        if let Some((width, approved)) = &rim.approved {
+            if *width != max_width {
+                return Err(planar(Plane2dError::Resolution(
+                    "opening width changed after resolution",
+                )));
+            }
+            for aperture in approved {
+                let area =
+                    Region2::from_contours(vec![aperture.nominal.clone()], 1e-7).map_err(planar)?;
+                mouths.push((rim.z, area, true));
+            }
+            continue;
+        }
         let outline = source
             .geometry
             .outline(&rim.triangles, options)
@@ -177,7 +217,7 @@ pub(super) fn floor_faces(
                 .offset(options.tolerance_mm, options)
                 .map_err(planar)?
                 .region;
-            mouths.push((rim.z, expanded));
+            mouths.push((rim.z, expanded, false));
         }
     }
     if mouths.is_empty() {
@@ -193,7 +233,7 @@ pub(super) fn floor_faces(
         cancellation.check(op, Stage::Pattern)?;
         let tip = level.z + source.allowance;
         if height.is_some_and(|(low, high)| !(low..=high).contains(&tip))
-            || mouths.iter().all(|(z, _)| *z <= tip)
+            || mouths.iter().all(|(z, _, _)| *z <= tip)
         {
             continue;
         }
@@ -219,8 +259,39 @@ pub(super) fn floor_faces(
                 .geometry
                 .outline(&triangles, options)
                 .map_err(planar)?;
-            for (rim, mouth) in &mouths {
+            let mut rings = None;
+            for (rim, mouth, native) in &mouths {
                 if *rim <= tip || !mouth.bounds().intersects(&outline.bounds()) {
+                    continue;
+                }
+                if *native {
+                    // The source mouth is a disk topologically. Testing
+                    // every exterior segment suffices, even for a concave
+                    // rim. Never fit a tolerance-expanded mesh polygon.
+                    if rings.is_none() {
+                        rings = Some(exterior(face, level.z).map_err(|why| {
+                            PlanError::new(
+                                op,
+                                Stage::Pattern,
+                                None,
+                                PlanErrorKind::ToleranceNotAchievable,
+                                why,
+                            )
+                        })?);
+                    }
+                    let mut inside = !rings.as_ref().unwrap().is_empty();
+                    for &segment in rings.as_ref().unwrap().iter().flat_map(|r| r.segments()) {
+                        cancellation.check(op, Stage::Pattern)?;
+                        let intervals = mouth.segment_intervals(segment).map_err(planar)?;
+                        if intervals.as_slice() != [0.0..1.0] {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if inside {
+                        floors.insert(face);
+                        break;
+                    }
                     continue;
                 }
                 let outside = outline

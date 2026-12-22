@@ -34,7 +34,20 @@ metric to set the row separation at the chosen depth. It clips the rows
 to the filled region, including holes and circular boundaries. An
 explicit positive extension grows each clipped end along its line.
 The chart's finite domain provides a fallback region. The reusable
-pattern requires a uniform metric at the chosen level.
+pattern requires a uniform metric at the chosen level. Constant skew
+metrics are supported. Physical center offsets use the full quadratic
+form. A bound along one lifted line cannot certify spacing across a
+varying level.
+
+For a custom nonperiodic chart with a varying metric, provide level
+polylines at physically chosen stations with `Pass::chart_polyline` and
+`Projection::CheckOnly` or `CheckOnlyAnalytic`. Use chart contours with
+`Center` and zero offset or clearance. The resolver partitions each line
+against the original contours before the certified lift. Rejected
+intervals advance the guide clock and never become cutting pieces.
+The lift certificate bounds the actual chords relative to the accepted
+source path. It gives no authority to relocate the tip onto another
+surface or infer a projected cutter footprint.
 `TraceCurve::new` follows continuous chart coordinates as supplied,
 including edges longer than half a turn. Use `TraceCurve::shortest_wrap`
 for sampled periodic data whose successive points should take the
@@ -195,6 +208,21 @@ across the gap. For target, slope or height selection, the resolver drops pieces
 shorter than twice the Contact tolerance share, with a 0.001 mm minimum.
 Located passes with those filters use an initial sample pitch of at most
 0.25 mm before adaptive refinement and retain linear cutting chords.
+
+For a typed contact track on an analytic plane or cylinder, each linear
+witness run must satisfy the limits throughout. On a cylinder the radial
+minimum and the alignment of the outward radius with the projected facet
+normal can occur at different points. The resolver tests both and brackets
+each limit on the corresponding monotone intervals. It intersects those
+crossings with the eligible trim spans. A fixed-axis translation with
+unchanged contact support can insert stations directly. A moving-axis
+guide can instead request subdivisions from the locator near a boundary.
+Both children must independently certify. An exhausted request leaves an
+unresolved trim break. Explicit varying poses without a guide supply no
+intermediate pose law. Every resulting chord still owes the contact and
+clearance checks. A source rim needs its whole deviation envelope to
+satisfy the limits. A custom chart without an analytic level model cannot
+certify these limits between witnesses.
 
 For WP-21, read the resolved `PatternCtx::region` to generate pocket or boss
 contours and use `generate_on` to customize a selected trace. For WP-25,

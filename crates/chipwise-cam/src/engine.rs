@@ -476,6 +476,9 @@ impl std::error::Error for NextPlanError {}
 /// A validated operation produced by the app chain.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PlannedOperation {
+    /// A bounded route search has alternatives to try on a machine refusal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) route_choices: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) intent: Option<std::sync::Arc<crate::intent::MachiningIntent>>,
     pub(crate) path: Option<Toolpath>,
@@ -1180,6 +1183,7 @@ pub(crate) fn run(
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Observers<'a> {
+    pub route_rank: usize,
     pub draft: Option<&'a chipwise_camcore::link::DraftObserver<'a>>,
     pub intent: Option<&'a crate::intent::IntentObserver>,
 }
@@ -1402,6 +1406,7 @@ fn run_in_scene(
         })
         .transpose()?;
     let planned = planner.plan(input, &|op, mut link_options| {
+        link_options.runtime.route_rank = observers.route_rank;
         // A set "Stay down within" replaces the planner's own distance; unset,
         // the links are what they were.
         if let Some(distance) = spec::params::STAY_DOWN.decode(
@@ -1500,7 +1505,13 @@ fn run_in_scene(
         };
         // Only the direct submission. Trimming, carrying and collision
         // previews can explore alternatives that will never be selected.
-        let first = attempt(op, link_options.clone(), observers.draft);
+        let receipt = chipwise_camcore::link::RouteReceipt::default();
+        let mut submitted = link_options.clone();
+        submitted.runtime.route_receipt = Some(receipt.clone());
+        let first = attempt(op, submitted, observers.draft).map(|mut planned| {
+            planned.route_choices = receipt.offered();
+            planned
+        });
         let refusal = match &first {
             Err(NextPlanError::Pipeline { source, .. })
                 if source.kind == PlanErrorKind::CollisionUnresolved

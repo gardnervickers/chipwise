@@ -72,6 +72,10 @@ impl<'a> OpInput<'a> {
             pattern: SelectedPattern {
                 pattern,
                 drive: self.pattern.drive_surface(),
+                domain: self
+                    .pattern
+                    .contact_domain()
+                    .or_else(|| pattern.contact_domain()),
                 selection: self.selection(),
             },
         }
@@ -84,6 +88,7 @@ impl<'a> OpInput<'a> {
             pattern: SelectedPattern {
                 pattern: self.pattern,
                 drive: self.pattern.drive_surface(),
+                domain: self.pattern.contact_domain(),
                 selection,
             },
         }
@@ -106,6 +111,13 @@ impl<'a> SelectedOpInput<'a> {
         self
     }
 
+    /// Bind the trim evidence corresponding to this drive. The chain still
+    /// owns all stock, clearance and entry decisions.
+    pub fn with_contact_domain(mut self, domain: &'a crate::select::ContactDomain) -> Self {
+        self.pattern.domain = Some(domain);
+        self
+    }
+
     /// Borrow this selected job in the standard input type.
     pub fn as_input(&self) -> OpInput<'_> {
         OpInput {
@@ -119,6 +131,7 @@ struct SelectedPattern<'a> {
     pattern: &'a dyn Pattern,
     selection: &'a Selection,
     drive: Option<&'a Bvh<'a>>,
+    domain: Option<&'a crate::select::ContactDomain>,
 }
 
 impl Pattern for SelectedPattern<'_> {
@@ -192,6 +205,10 @@ impl Pattern for SelectedPattern<'_> {
         contours: &[Contour2],
     ) -> Result<Vec<Pass>, PlanError> {
         self.pattern.generate_on(ctx, contours)
+    }
+
+    fn contact_domain(&self) -> Option<&crate::select::ContactDomain> {
+        self.domain
     }
 
     fn drive_surface(&self) -> Option<&Bvh<'_>> {

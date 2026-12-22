@@ -415,12 +415,12 @@ fn only_allowed_unsplit_uncompensated_passes_can_reverse() {
             PieceOrder {
                 index: 0,
                 reversed: false,
-                movable_start: false,
+                start: Start::Fixed,
             },
             PieceOrder {
                 index: 1,
                 reversed: true,
-                movable_start: false,
+                start: Start::Fixed,
             },
         ]
     );
@@ -467,12 +467,12 @@ fn only_allowed_unsplit_uncompensated_passes_can_reverse() {
             PieceOrder {
                 index: 1,
                 reversed: false,
-                movable_start: false,
+                start: Start::Fixed,
             },
             PieceOrder {
                 index: 2,
                 reversed: false,
-                movable_start: false,
+                start: Start::Fixed,
             },
         ]
     );
@@ -893,7 +893,7 @@ fn positioned_orders_free_loops_by_the_reachable_seam() {
             .unwrap()
             .unwrap();
         assert_eq!(pass_ids(&passes, &proposal), [1, 0]);
-        assert!(proposal[0].movable_start);
+        assert!(proposal[0].movable_start());
     });
 }
 
@@ -945,7 +945,7 @@ fn complete_order_rejects_missing_repeated_foreign_and_unoffered_occurrences() {
     let head = PieceOrder {
         index: 0,
         reversed: false,
-        movable_start: false,
+        start: Start::Fixed,
     };
     let middle = PieceOrder {
         index: 1,
@@ -977,4 +977,41 @@ fn complete_order_rejects_missing_repeated_foreign_and_unoffered_occurrences() {
         },
         tail
     ]));
+}
+
+#[test]
+fn interruption_during_an_alternative_cannot_publish_an_earlier_result() {
+    use crate::link::routes;
+    let passes = [row(0, 0., 0., 0.), row(1, 3., 0., 0.), row(2, 5., 0., 0.)];
+    with_env(&plane(), |job, env| {
+        let mut policy = LinkOptions::default();
+        policy.schedule.ordering = OrderingMode::ShortestLink;
+        let (schedule, mut regions) = scheduled(&passes, job, env, &policy).unwrap();
+        let check = || env.cancellation.check(&job.op, Stage::Linking);
+        let mut count = 0;
+        let result = routes::choose(
+            &schedule,
+            &mut regions,
+            &[],
+            None,
+            &policy,
+            false,
+            check,
+            |_| {
+                count += 1;
+                if count == 2 {
+                    env.cancellation.cancel();
+                }
+                Err(PlanError::new(
+                    &job.op,
+                    Stage::Linking,
+                    None,
+                    PlanErrorKind::NoAdmissibleEntry,
+                    "blocked approach",
+                ))
+            },
+        );
+        assert_eq!(count, 2);
+        assert_eq!(result.unwrap_err().kind, PlanErrorKind::Cancelled);
+    });
 }

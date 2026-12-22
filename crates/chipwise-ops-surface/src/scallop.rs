@@ -389,6 +389,10 @@ fn finish_guide(points: Vec<Point3>, tolerance: f64) -> Result<Polyline3, String
 }
 
 impl Pattern for Scallop<'_> {
+    fn contact_domain(&self) -> Option<&chipwise_camcore::select::ContactDomain> {
+        Some(chipwise_camcore::select::ContactDomain::mesh())
+    }
+
     fn guide_footprint(&self) -> GuideFootprint {
         GuideFootprint::Tip
     }

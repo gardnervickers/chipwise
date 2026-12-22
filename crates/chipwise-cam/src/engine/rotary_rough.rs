@@ -106,7 +106,7 @@ impl NextPlanner for Planner {
         let intent = RotaryRoughIntent {
             frame: RotaryFrame::resolved(&frame, seam),
             band: picked
-                .intent(requested_axial, &frame, input.geometry)
+                .intent(requested_axial, &frame, &input)
                 .map_err(invalid)?,
             allowance_mm: leave,
         };

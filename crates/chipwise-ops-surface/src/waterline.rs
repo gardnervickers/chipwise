@@ -81,6 +81,10 @@ impl FixedWaterline<'_, '_> {
 }
 
 impl Pattern for Waterline<'_> {
+    fn contact_domain(&self) -> Option<&chipwise_camcore::select::ContactDomain> {
+        Some(chipwise_camcore::select::ContactDomain::mesh())
+    }
+
     fn guide_footprint(&self) -> GuideFootprint {
         GuideFootprint::Tip
     }
@@ -104,6 +108,10 @@ impl Pattern for Waterline<'_> {
 }
 
 impl Pattern for FixedWaterline<'_, '_> {
+    fn contact_domain(&self) -> Option<&chipwise_camcore::select::ContactDomain> {
+        Some(chipwise_camcore::select::ContactDomain::mesh())
+    }
+
     fn guide_footprint(&self) -> GuideFootprint {
         self.waterline.guide_footprint()
     }

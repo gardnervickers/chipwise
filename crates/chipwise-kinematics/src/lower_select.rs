@@ -83,12 +83,67 @@ struct Edge {
 /// list or performs a second sweep. Only the successful attempt is cached.
 #[derive(Default)]
 pub(super) struct Search {
+    skipped: Vec<Joints>,
+    pub more: bool,
     rejected: Vec<Edge>,
     pub selected: Vec<Visit>,
     pub node: usize,
 }
 
 impl Search {
+    pub fn new(skipped: &[Joints]) -> Self {
+        Self {
+            skipped: skipped.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    fn available(&self, joints: Joints) -> bool {
+        self.skipped.iter().all(|other| joints[3..] != other[3..])
+    }
+
+    // A free-turn rotary normally contributes just its nearest lift. A
+    // failed start or reposition can make rotation the other way essential.
+    // Offer adjacent lifts only there, never during an uninterrupted cut.
+    fn retry_turns(
+        &self,
+        ctx: &Context<'_>,
+        node: usize,
+        from: Joints,
+        positions: &mut Vec<State>,
+        at: &Location,
+    ) -> Result<(), LoweringError> {
+        if !self.rejected.iter().any(|edge| edge.node == node) {
+            return Ok(());
+        }
+        for rotary in ctx
+            .machine
+            .rotaries()
+            .iter()
+            .filter(|r| r.travel == RotaryTravel::Continuous)
+        {
+            let slot = rotary.name.index();
+            for k in 0..positions.len() {
+                // The complementary route turns the other way. Winding
+                // another full revolution in the same direction repeats
+                // the blocked sweep. A stationary address stays still.
+                let delta = positions[k].joints[slot] - from[slot];
+                if delta.abs() < ANGULAR_EPS || delta.abs() >= 360.0 {
+                    continue;
+                }
+                let mut other = positions[k].clone();
+                other.joints[slot] -= 360.0 * delta.signum();
+                if ctx.valid_axis(&other) {
+                    if positions.len() >= MAX_STATES {
+                        return Err(LoweringError::WorkLimit { at: at.clone() });
+                    }
+                    positions.push(other);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn excludes(
         &self,
         node: usize,
@@ -105,7 +160,7 @@ impl Search {
             })
     }
 
-    pub fn reject(&mut self) -> bool {
+    pub fn reject(&mut self, pinned: bool) -> bool {
         // Bound repeated full operation solves on infeasible paths.
         const MAX_RETRIES: usize = 8;
         let Some(visit) = self.selected.get(self.node) else {
@@ -113,6 +168,10 @@ impl Search {
         };
         if self.rejected.len() == MAX_RETRIES {
             return false;
+        }
+        if pinned {
+            self.skipped
+                .push(self.selected.last().expect("selected index").state.joints);
         }
         self.rejected.push(Edge {
             node: self.node,
@@ -503,11 +562,12 @@ pub(super) fn pinned(
     nodes: &[Node],
     initial: Option<&State>,
     index: Joints,
+    search: &mut Search,
 ) -> Result<Vec<Visit>, LoweringError> {
     let Some(first) = nodes.first() else {
         return Ok(Vec::new());
     };
-    let index = if ctx.options.exact_index_windings {
+    let mut index = if ctx.options.exact_index_windings {
         index
     } else {
         nearest_turn(ctx, initial, index)
@@ -522,13 +582,61 @@ pub(super) fn pinned(
             at: first.at.clone(),
         });
     }
-    let leading_reposition = nodes.get(1).is_some_and(|node| {
-        matches!(node.arrival, Arrival::Reposition(_))
-            && initial.is_some_and(|state| {
-                state.pose.tip.distance(first.pose.tip) <= 1e-6
-                    && state.pose.axis.angle_to(&first.pose.axis) <= ANGULAR_EPS
-            })
+    let already_there = initial.is_some_and(|state| {
+        state.pose.tip.distance(first.pose.tip) <= 1e-6
+            && state.pose.axis.angle_to(&first.pose.axis) <= ANGULAR_EPS
     });
+    let leading_reposition = already_there
+        && nodes
+            .get(1)
+            .is_some_and(|node| matches!(node.arrival, Arrival::Reposition(_)));
+    let can_turn = leading_reposition || (!ctx.started && !already_there);
+    if !ctx.options.exact_index_windings && can_turn {
+        // A typed or picked orientation fixes a branch. A continuous
+        // address may reach its equivalent index on a different turn.
+        // For unbounded travel only the adjacent turns are offered.
+        // For bounded travel enumerate in increasing turn distance
+        // without walking an arbitrarily large winding range.
+        let mut candidates = vec![index];
+        'axes: for rotary in ctx
+            .machine
+            .rotaries()
+            .iter()
+            .filter(|axis| axis.continuous && !axis.prefer_unwound)
+        {
+            let slot = rotary.name.index();
+            let turns = match rotary.travel {
+                RotaryTravel::Continuous => 1,
+                RotaryTravel::Limited { .. } => search.skipped.len() + 1,
+            };
+            let count = candidates.len();
+            for distance in 1..=turns {
+                for direction in [-1., 1.] {
+                    let angle = index[slot] + direction * distance as f64 * 360.;
+                    if !rotary.travel.contains(angle) {
+                        continue;
+                    }
+                    for k in 0..count {
+                        let mut joints = candidates[k];
+                        joints[slot] = angle;
+                        candidates.push(joints);
+                        if candidates.len() >= search.skipped.len() + 2 {
+                            break 'axes;
+                        }
+                    }
+                }
+            }
+        }
+        let mut allowed = candidates
+            .into_iter()
+            .filter(|&joints| search.available(joints));
+        index = allowed
+            .next()
+            .ok_or_else(|| LoweringError::WindingExhausted {
+                at: first.at.clone(),
+            })?;
+        search.more = allowed.next().is_some();
+    }
     if ctx.started
         && !leading_reposition
         && initial.is_some_and(|state| {
@@ -617,7 +725,7 @@ pub(super) fn select(
     nodes: &[Node],
     initial: Option<&State>,
     allow_rewind: bool,
-    search: &Search,
+    search: &mut Search,
 ) -> Result<Vec<Visit>, LoweringError> {
     let Some(first) = nodes.first() else {
         return Ok(Vec::new());
@@ -648,7 +756,11 @@ pub(super) fn select(
     let mut entry = Vec::new();
     let mut blocked = false;
     let mut machine_blocker = None;
-    for state in ctx.candidates(first, &bases, reference, hold, !initial_is_entry)? {
+    let mut starts = ctx.candidates(first, &bases, reference, hold, !initial_is_entry)?;
+    if let Some(start) = initial.filter(|_| !initial_is_entry) {
+        search.retry_turns(ctx, 0, start.joints, &mut starts, &first.at)?;
+    }
+    for state in starts {
         if initial_is_entry && initial.is_some_and(|start| !start.matches(&state)) {
             continue;
         }
@@ -726,7 +838,7 @@ pub(super) fn select(
         let visits = ctx.joint_order(earlier);
         for (previous, path) in visits.iter().map(|&i| (i, &earlier[i])) {
             let start = &path.state;
-            let candidates = if matches!(to.arrival, Arrival::Fixed) {
+            let mut candidates = if matches!(to.arrival, Arrival::Fixed) {
                 let mut state = start.clone();
                 state.pose = to.pose;
                 state.joints[..3].copy_from_slice(&to.pose.tip.to_array());
@@ -734,6 +846,9 @@ pub(super) fn select(
             } else {
                 ctx.candidates(to, &bases, start.joints, hold, reposition.is_some())?
             };
+            if reposition.is_some() {
+                search.retry_turns(ctx, index + 1, start.joints, &mut candidates, &to.at)?;
+            }
             found_target |= !candidates.is_empty();
             for state in candidates {
                 if regular(ctx, to.arrival, start, &state)
@@ -886,6 +1001,14 @@ pub(super) fn select(
         layers.push(labels);
         previous_bases = bases;
     }
+    let last = layers.last_mut().expect("entry layer");
+    last.retain(|label| search.available(label.state.joints));
+    if last.is_empty() {
+        return Err(LoweringError::WindingExhausted {
+            at: nodes.last().expect("entry").at.clone(),
+        });
+    }
+    search.more = last.len() > 1;
     let mut selected = layers
         .last()
         .and_then(|last| {

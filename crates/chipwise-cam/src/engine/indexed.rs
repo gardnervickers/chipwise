@@ -106,7 +106,15 @@ impl Planned {
         if orientation.is_some() && machine.rotaries().is_empty() {
             codes.push("rotary_required");
         }
-        let current = if operation.readouts["rotaryIndex"].is_object() {
+        // An unchanged request has a checked whole-setup realization.
+        // A hypothetical edit can only preview a local geometric lift.
+        let selected = self.motion.index(&operation.setup, &operation.id);
+        let angles = selected
+            .filter(|_| orientation == operation.orientation)
+            .unwrap_or(index.joints);
+        let current = if let Some(joints) = selected {
+            words(&machine, joints)
+        } else if operation.readouts["rotaryIndex"].is_object() {
             operation.readouts["rotaryIndex"].clone()
         } else {
             resolve(operation.orientation)
@@ -115,7 +123,7 @@ impl Planned {
         };
         Ok(json!({
             "orientation": orientation, "axis": axis.get().to_array(),
-            "nearestAxis": index.axis.get().to_array(), "angles": words(&machine, index.joints),
+            "nearestAxis": index.axis.get().to_array(), "angles": words(&machine, angles),
             "previousAngles": current, "inTravel": codes.is_empty(), "errorDeg": error, "codes": codes,
             "dial": single_a_dial(&machine),
         }))

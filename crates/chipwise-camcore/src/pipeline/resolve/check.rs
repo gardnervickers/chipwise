@@ -15,6 +15,8 @@ impl PassResolver<'_, '_, '_> {
         located: Located,
         locator: Option<&Locator<'_>>,
     ) -> Result<Checked, PlanError> {
+        let mut located = located;
+        self.trace_contacts(work, locator, &mut located)?;
         let mut checked = match (self.has_filters, self.avoids.is_some()) {
             (false, false) => self.check_samples::<false, false>(work, located, locator),
             (true, false) => self.check_samples::<true, false>(work, located, locator),
@@ -267,6 +269,14 @@ impl PassResolver<'_, '_, '_> {
             if let Some(interval) = i.checked_sub(1)
                 && let Some(reason) = located.splits[interval]
             {
+                if let SplitReason::Trim(cause) = reason {
+                    pieces.trimmed.uncertain_tracks += 1;
+                    pieces.trimmed.first_uncertain_track.get_or_insert((
+                        work.info.id,
+                        interval,
+                        cause,
+                    ));
+                }
                 let contact = matches!(
                     reason,
                     SplitReason::ContactTransition { .. } | SplitReason::ContactUnresolved

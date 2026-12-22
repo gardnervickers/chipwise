@@ -148,9 +148,13 @@ impl NextPlanner for Planner {
                     let own = WrapFrame::about_part_rotary(&machine, &mount, at, seam)
                         .map_err(|error| invalid(error.to_string()))?;
                     let unrolled = own.unroll(&points, EDGE_TOLERANCE_MM).map_err(|error| {
-                        invalid(format!(
-                            "Engraving path {index} does not lie at one distance from the rotary axis: {error}"
-                        ))
+                        if matches!(error, chipwise_ops_rotary::wrapped::WrapError::AmbiguousTurn) {
+                            invalid(format!("Engraving path {index}. {error}"))
+                        } else {
+                            invalid(format!(
+                                "Engraving path {index} does not lie at one distance from the rotary axis: {error}"
+                            ))
+                        }
                     })?;
                     // Arc length at the reference radius.
                     let scale = radius / at;

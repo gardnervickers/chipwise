@@ -14,9 +14,19 @@ use chipwise_geom::{
 use super::{FloorOpeningMode, combine, invalid, planar_at};
 use chipwise_toolpath::OpId;
 
+/// The working outline must mate its own cap without hairline gaps.
+/// The source wire bounds any additional modeled faces requested below it.
+#[derive(serde::Serialize)]
+pub(super) struct Aperture {
+    pub(super) mask: Region2,
+    pub(super) nominal: chipwise_geom::Contour2,
+}
+
 pub(super) struct Level {
     pub(super) z: f64,
     pub(super) triangles: Vec<usize>,
+    /// Whole, unobstructed openings that passed the physical width test.
+    pub(super) approved: Option<(f64, Vec<Aperture>)>,
 }
 
 pub(super) struct Floors<'a> {
@@ -222,6 +232,7 @@ impl<'a> Floors<'a> {
                 level.triangles.push(triangle);
             } else {
                 levels.push(Level {
+                    approved: None,
                     z,
                     triangles: vec![triangle],
                 });
@@ -1502,7 +1513,14 @@ mod tests {
             )
             .unwrap();
             let added = source
-                .opening_floor_faces(fill, None, &budget, ctx.op, ctx.cancellation)
+                .opening_floor_faces(
+                    fill,
+                    None,
+                    &budget,
+                    ctx.op,
+                    ctx.cancellation,
+                    |_, _| unreachable!(),
+                )
                 .unwrap();
             assert_eq!(added.contains(&FaceId(2)), open && insert == Some(-2.0));
         }
@@ -1544,7 +1562,7 @@ mod tests {
             )
             .unwrap();
             let added = source
-                .opening_floor_faces(4., None, &budget, &op, &cancellation)
+                .opening_floor_faces(4., None, &budget, &op, &cancellation, |_, _| unreachable!())
                 .unwrap();
             assert_eq!(added.contains(&FaceId(6)), open, "crossing {crossing}");
         }

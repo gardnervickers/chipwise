@@ -200,11 +200,17 @@ fn read_job_with_draft(
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
-    Planner::default().plan_with_stock_checks(
+    let input = prepare_job(part, filename, job)?;
+    chipwise::plan::plan_with_machine(
+        &mut Planner::default(),
         part,
-        prepare_job(part, filename, job)?,
+        || input.clone(),
         sessions::application_registry(),
+        &Default::default(),
+        &Default::default(),
+        false,
     )
+    .map_err(|err| err.to_string())
 }
 
 #[derive(Serialize)]
@@ -227,11 +233,8 @@ fn post_job(
     job: Job,
     draft: Option<&draft::Draft>,
 ) -> Result<PostResult, ApiError> {
-    let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
     // Plan, replay and decide exactly as the workbench does before it posts.
-    let planned = Planner::default()
-        .plan_with_stock_checks(part, job, sessions::application_registry())
-        .map_err(ApiError::invalid)?;
+    let planned = plan_for_part(part, filename, job).map_err(ApiError::invalid)?;
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));
     }

@@ -472,8 +472,23 @@ impl<'a> ReplayProgram<'a> {
                 )
             }
             Err(failure) => {
-                let viewable =
-                    lower_for_view(part, planned, program, Some(failure), canceled, memo)?;
+                let viewable = if !matches!(planned.checked_selection(&program.setup), Ok(None)) {
+                    let finding = post::failure_finding(&failure, program);
+                    let setup = LoweredSetup::build(part, planned, program, Some(canceled))
+                        .map_err(|error| {
+                            ReplayError::Failed(Box::new(post::failure_finding(&error, program)))
+                        })?;
+                    Viewable {
+                        playback: PlaybackProgram {
+                            setup,
+                            controller: None,
+                        },
+                        findings: vec![finding],
+                        left_out: Vec::new(),
+                    }
+                } else {
+                    lower_for_view(part, planned, program, Some(failure), canceled, memo)?
+                };
                 failures = viewable.findings;
                 left_out = viewable.left_out;
                 let motion = lowered_motion(&viewable.playback, &frame);

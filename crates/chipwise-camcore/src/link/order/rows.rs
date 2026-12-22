@@ -190,7 +190,11 @@ pub(in crate::link) fn candidates(
         }
         let next = matching(&edges, check)?;
         let (runs, steps) = visit_runs(&pieces, &next, check)?;
-        if schedule.accepts_rows(&steps, |item| !item.reversed && !item.movable_start, check)? {
+        if schedule.accepts_rows(
+            &steps,
+            |item| !item.reversed && !item.movable_start(),
+            check,
+        )? {
             proposals.push((runs, link_length(&pieces, &steps), Cover { steps, next }));
         }
     }
@@ -355,7 +359,7 @@ fn visit_runs(
             result.push(PieceOrder {
                 index: i,
                 reversed: false,
-                movable_start: false,
+                start: super::Start::Fixed,
             });
             let Some(j) = next[i] else { break };
             i = j;

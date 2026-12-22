@@ -353,9 +353,19 @@ impl State {
             ));
         }
         let continuous = joined.is_some();
-        let original = self.route(checks, surface, pass, false, retry_after_prefix, joined);
+        // A checked run turn consumes both ends and has no entry to
+        // extend. Only exposed starts can choose an entry here.
+        let original =
+            if !continuous && (item.start == super::order::Start::Relocated || item.reversed) {
+                // Route::resolve already checked any primitive divided by
+                // the scheduler. The connector still owes an open approach.
+                self.open_route(checks, surface, pass, false, retry_after_prefix, &tag)
+                    .map(Outcome::Cut)
+            } else {
+                self.route(checks, surface, pass, false, retry_after_prefix, joined)
+            };
         let search = !continuous
-            && item.movable_start
+            && item.movable_start()
             && pass.split_before.is_none()
             && pass.split_after.is_none()
             && match &original {
@@ -493,6 +503,38 @@ impl State {
         Ok(Outcome::Cut(()))
     }
 
+    /// Local seam exploration, pre-positioned routes and reversed
+    /// occurrences owe exactly the same approach and departure proof.
+    fn open_route(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        pass: &ResolvedPass,
+        divided: bool,
+        retry: bool,
+        tag: &MoveTag,
+    ) -> Result<Route, PlanError> {
+        let plan = match self.route(checks, surface, pass, true, retry, None)? {
+            Outcome::Cut(plan) if !plan.locate_cut_stock && plan.preferred(checks) => plan,
+            _ => return Err(checks.no_entry(at(&pass.samples[0]))),
+        };
+        // Prove a way out even when the next connection might stay down.
+        if plan.out.motion.is_none()
+            && self
+                .withdraw(
+                    checks,
+                    raise(surface, checks.options.clearance.retract_distance),
+                    plan.out.outer,
+                    true,
+                )?
+                .is_none()
+        {
+            return Err(checks.no_entry(at(pass.samples.last().unwrap())));
+        }
+        plan.check_alternative(checks, divided.then_some(pass), tag)?;
+        Ok(plan)
+    }
+
     /// Try only fully requested leads. The first good pair at an open
     /// start wins. Failure to find one leaves the original decision intact.
     fn alternative(
@@ -508,39 +550,24 @@ impl State {
                 .env
                 .cancellation
                 .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
-            let plan = match self.route(checks, surface, &candidate, true, retry_after_prefix, None)
-            {
-                Ok(Outcome::Cut(plan)) if !plan.locate_cut_stock && plan.preferred(checks) => plan,
-                Ok(_) => continue,
-                Err(error) if super::recovery::obstruction(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            // Unlike the ordinary bare exit, the alternative must also
-            // leave a way out even if the next piece needs a full retract.
-            if plan.out.motion.is_none()
-                && self
-                    .withdraw(
-                        checks,
-                        raise(surface, checks.options.clearance.retract_distance),
-                        plan.out.outer,
-                        true,
-                    )?
-                    .is_none()
-            {
-                continue;
-            }
-            let divided = (candidate.samples.len() > pass.samples.len()).then_some(&candidate);
-            if let Err(error) = plan.check_alternative(checks, divided, tag) {
-                if super::recovery::obstruction(&error)
-                    || matches!(
-                        error.kind,
-                        PlanErrorKind::ExcessFinishStock | PlanErrorKind::FinishStockUnresolved
-                    )
+            let divided = candidate.samples.len() > pass.samples.len();
+            let plan = match self.open_route(
+                checks,
+                surface,
+                &candidate,
+                divided,
+                retry_after_prefix,
+                tag,
+            ) {
+                Ok(plan) => plan,
+                Err(error)
+                    if super::recovery::obstruction(&error)
+                        || error.kind.is_finish_stock_refusal() =>
                 {
                     continue;
                 }
-                return Err(error);
-            }
+                Err(error) => return Err(error),
+            };
             return Ok(Some((candidate, plan)));
         }
         Ok(None)
@@ -748,7 +775,7 @@ impl State {
         let mut selected = if let Some(lead) = bare
             && valid_lead(checks, lead, true, false)?
         {
-            connect(lead, Approach::Normal)?.map(|connection| (lead, connection))
+            connect(lead, approaches[0])?.map(|connection| (lead, connection))
         } else {
             None
         };
@@ -1435,7 +1462,7 @@ impl State {
             )
         {
             stats::link_candidate();
-            if checks.path(&turn, true, 0.0)? {
+            if checks.path(&turn, checks.material)? {
                 let mut connection = Connection::new(LinkKind::StayDown);
                 connection.add(turn, checks, tag);
                 return Ok(Some(connection));
@@ -2002,7 +2029,7 @@ impl State {
         ) {
             stats::link_candidate();
             let lifted = rise.last().expect("a rising exit").end();
-            if checks.path(&rise, true, 0.0)?
+            if checks.path(&rise, checks.material)?
                 && runway::within_limits(checks, &rise, previous.pass)?
                 && let Some((top, axial)) = self.withdraw(checks, surface, lifted, true)?
             {

@@ -46,6 +46,18 @@ impl Part {
             return Err("A picked limit edge is no longer in the model.".into());
         }
         let (chain, points) = self.native_edge_curve(pick)?;
+        if self.model.is_some() {
+            let [point, end] = crate::region::Source::new(self)?
+                .route(&chain, None)?
+                .straight_edge()?;
+            if chain.closed || end.distance(point) <= 1e-6 {
+                return Err("A picked limit requires a straight edge.".into());
+            }
+            return Ok(RoughingLimit::Line {
+                point,
+                along: (end - point).normalize(),
+            });
+        }
         let point = Point3::from_array(points[0]);
         let last = Point3::from_array(points[points.len() - 1]);
         let chord = last - point;

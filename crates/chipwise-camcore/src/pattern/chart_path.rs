@@ -89,15 +89,12 @@ impl ChartPath {
         }
     }
 
-    pub(crate) fn lift(
+    pub(crate) fn validate(
         &self,
-        chart: &dyn Chart,
         default_depth: f64,
-        tolerance: f64,
-        exact_planar: bool,
         op: &OpId,
         cancellation: &CancellationToken,
-    ) -> Result<LiftedChartPath, PlanError> {
+    ) -> Result<(), PlanError> {
         let invalid =
             |message| PlanError::new(op, Stage::Chart, None, PlanErrorKind::InvalidInput, message);
         if self.segments.is_empty() {
@@ -117,6 +114,33 @@ impl ChartPath {
                 "Supply one intent per segment, with cutting move kinds and positive feeds.",
             ));
         }
+        for (source, &segment) in self.segments.iter().enumerate() {
+            cancellation.check(op, Stage::Chart)?;
+            let changes_depth = self
+                .depths
+                .as_ref()
+                .is_some_and(|d| d[source] != d[source + 1]);
+            if !valid_segment(segment, changes_depth)
+                || (source > 0 && self.segments[source - 1].to() != segment.from())
+            {
+                return Err(invalid(
+                    "Supply finite, nondegenerate chart segments with exactly connected joins and consistent arc radii.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn lift(
+        &self,
+        chart: &dyn Chart,
+        default_depth: f64,
+        tolerance: f64,
+        exact_planar: bool,
+        op: &OpId,
+        cancellation: &CancellationToken,
+    ) -> Result<LiftedChartPath, PlanError> {
+        self.validate(default_depth, op, cancellation)?;
         let mut lifted = LiftedChartPath::default();
         let model = chart.offset_model();
         let mut depth = self
@@ -129,13 +153,6 @@ impl ChartPath {
                 .depths
                 .as_ref()
                 .map_or(default_depth, |depths| depths[source + 1]);
-            if !valid_segment(segment, depth != next_depth)
-                || (source > 0 && self.segments[source - 1].to() != segment.from())
-            {
-                return Err(invalid(
-                    "Supply finite, nondegenerate chart segments with exactly connected joins and consistent arc radii.",
-                ));
-            }
             let error = |message: String| {
                 PlanError::new(
                     op,
@@ -169,6 +186,9 @@ impl ChartPath {
                     cancellation,
                 )?
             };
+            if !(bound.is_finite() && bound >= 0.0) {
+                return Err(error("The chart supplied an invalid chord bound.".into()));
+            }
             lifted.chord_bound_mm = lifted.chord_bound_mm.max(bound);
             for pair in samples.windows(2) {
                 cancellation.check(op, Stage::Chart)?;
@@ -215,6 +235,8 @@ impl SegmentIntent {
 pub(crate) struct LiftedChartPath {
     pub vertices: Vec<LiftedVertex>,
     pub edges: Vec<LiftedEdge>,
+    /// Excluded intervals by source segment. Empty for an unrestricted guide.
+    pub excluded: Vec<bool>,
     pub chord_bound_mm: f64,
 }
 
@@ -269,6 +291,7 @@ fn lift_line(
     let delta = to - from;
     let dim = usize::from(delta.y.abs() > delta.x.abs());
     let last = lifted.vertices.len() - 1;
+    let roundoff = 128.0 * f64::EPSILON * from.abs().max(to.abs()).max_element().max(1.0);
     let samples = lifted
         .vertices
         .into_iter()
@@ -281,9 +304,27 @@ fn lift_line(
             } else {
                 (q[dim] - from[dim]) / delta[dim]
             };
-            (fraction, LiftedVertex { q, point, depth })
+            // A bound between paired points is useful only when they
+            // traverse the requested segment, including both trim knots.
+            let m = point.metric;
+            if !(q.is_finite()
+                && point.point.is_finite()
+                && fraction.is_finite()
+                && (q - segment.point_at(fraction)).abs().max_element() <= roundoff
+                && m.uu.is_finite()
+                && m.vv.is_finite()
+                && m.uu > 0.0
+                && m.vv > 0.0
+                && m.uv.abs() / m.uu.sqrt() < m.vv.sqrt())
+            {
+                return Err(GeomError::Degenerate {
+                    what: "lifted chart segment or metric",
+                    value_mm: 0.0,
+                });
+            }
+            Ok((fraction, LiftedVertex { q, point, depth }))
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((samples, lifted.chord_bound_mm))
 }
 

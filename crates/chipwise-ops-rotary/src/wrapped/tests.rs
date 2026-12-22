@@ -183,6 +183,103 @@ mod pocket {
     }
 
     #[test]
+    fn staggered_ports_keep_the_radial_tool_inside_the_periodic_footprint() {
+        use super::{WrapFrame, radial, staggered};
+        let mut loops = staggered();
+        for seam in [0.0_f64, 0.93, -1.21] {
+            let frame = WrapFrame::on_cylinder(
+                Point3::ZERO,
+                Unit3::X,
+                RADIUS,
+                Unit3::new(radial(seam)).unwrap(),
+            )
+            .unwrap();
+            let floor = frame.floor_loops(&loops, 1e-9).unwrap();
+            let cut = WrappedPocket {
+                region: floor.region,
+                around: floor.around,
+                final_level: floor.level,
+                wall_pass: false,
+                ..pocket()
+            };
+            let mut full = [false; 36];
+            let mut lands = [false; 2];
+            for pass in generate(&cut, RADIUS, 2. * CUTTER, &ToleranceBudget::finishing()) {
+                let Pass::Poses { samples, .. } = pass else {
+                    panic!()
+                };
+                for sample in &samples {
+                    let (r, t) = polar(sample);
+                    if r > RADIUS + 1e-7 {
+                        continue;
+                    }
+                    let x = sample.tip.x;
+                    let theta = (t + seam).to_degrees().rem_euclid(360.);
+                    if r < 8.01 && x > 9.5 && x < 12.5 {
+                        full[(theta / 10.).floor() as usize] = true;
+                    }
+                    for (i, (lo, angle)) in [(5., 0.), (14., 180.)].into_iter().enumerate() {
+                        // Exact distance on the flat radial end of the tool.
+                        // Axis-parallel distance and distance along its tangent
+                        // to the nearest radial plane of the protected sector.
+                        let dx = (x - x.clamp(lo, lo + 3.)).abs();
+                        let a = (theta - angle).rem_euclid(360.);
+                        let d = (a - 210.).max(0.).min(360. - a).to_radians();
+                        if dx == 0. && r < 8.01 {
+                            lands[i] = true;
+                        }
+                        if d < std::f64::consts::FRAC_PI_2 {
+                            assert!(
+                                chipwise_trig::hypot(dx, r * chipwise_trig::tan(d))
+                                    >= CUTTER - 1e-5,
+                                "x={x} r={r} angle={theta} {i}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(full.into_iter().all(|cut| cut));
+            assert_eq!(lands, [true, true]);
+            loops.reverse();
+            for path in &mut loops {
+                path.reverse();
+            }
+        }
+    }
+    #[test]
+    fn joining_copies_does_not_fill_a_thin_physical_exclusion() {
+        let half = std::f64::consts::PI * RADIUS;
+        let band = Region2::rectangle(Point2::new(0., -half), Point2::new(22., half)).unwrap();
+        let stop = Region2::rectangle(Point2::new(10.9995, -2.), Point2::new(11.0005, 2.)).unwrap();
+        let cut = WrappedPocket {
+            region: band
+                .boolean(
+                    &stop,
+                    chipwise_geom::BooleanOp::Difference,
+                    Default::default(),
+                )
+                .unwrap()
+                .region,
+            around: true,
+            wall_pass: false,
+            ..pocket()
+        };
+        let mut reached = false;
+        for pass in generate(&cut, RADIUS, 2. * CUTTER, &ToleranceBudget::finishing()) {
+            let Pass::Poses { samples, .. } = pass else {
+                panic!()
+            };
+            for sample in &samples {
+                let (r, a) = polar(sample);
+                if r <= RADIUS && (a * RADIUS).abs() < 1.9 {
+                    assert!((sample.tip.x - 11.).abs() >= CUTTER + 0.0005 - 1e-6);
+                    reached = true;
+                }
+            }
+        }
+        assert!(reached);
+    }
+    #[test]
     fn rows_ramp_in_and_keep_the_radial_footprint_inside_the_walls() {
         let passes = passes(&pocket());
         assert_eq!(passes.len(), 2);
@@ -678,4 +775,131 @@ fn long_track_keeps_its_far_inner_wire_across_the_seam() {
             path.reverse();
         }
     }
+}
+
+#[test]
+fn physical_ports_do_not_turn_into_exterior_trims_at_the_chart_cut() {
+    let point = |x, angle: f64| Point3::X * x + radial(angle.to_radians()) * 8.;
+    let rim = |x| {
+        (0..=8)
+            .map(|i| point(x, 45. * i as f64))
+            .collect::<Vec<_>>()
+    };
+    let port = |x, a| {
+        vec![
+            point(x, a - 5.),
+            point(x + 1., a - 5.),
+            point(x + 1., a + 5.),
+            point(x, a + 5.),
+            point(x, a - 5.),
+        ]
+    };
+    let mut loops = [rim(0.), rim(10.), port(1., 180.), port(7., 32.)];
+    for angle in [0., 32., -148., 179., 90.] {
+        let frame = WrapFrame::on_cylinder(
+            Point3::ZERO,
+            Unit3::X,
+            10.,
+            Unit3::new(radial(f64::to_radians(angle))).unwrap(),
+        )
+        .unwrap();
+        let floor = frame.floor_loops(&loops, 1e-9).unwrap();
+        assert!(floor.around);
+        assert!((floor.region.area() - (10. * 360. - 20.) * TAU * 10. / 360.).abs() < 1e-7);
+        assert_eq!(floor.region.components()[0].holes.len(), 2);
+        loops.rotate_left(1);
+        for path in &mut loops {
+            path.reverse();
+        }
+    }
+}
+
+#[test]
+fn unresolved_half_turn_does_not_choose_a_side_by_rounding() {
+    let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10., Unit3::Y).unwrap();
+    let a = Point3::Y * 8.;
+    let b = -a;
+    for path in [
+        vec![a, b, b + Point3::X, a + Point3::X, a],
+        vec![a, Point3::Z * 8., b],
+    ] {
+        assert!(matches!(
+            frame.project_loops(&[path]),
+            Err(WrapError::AmbiguousTurn)
+        ));
+    }
+    assert!(matches!(
+        frame.unroll(&[a, b], 2.1),
+        Err(WrapError::AmbiguousTurn)
+    ));
+    assert!(frame.unroll(&[a, Point3::Z * 8., b], 2.1).is_ok());
+}
+
+fn staggered() -> Vec<Vec<Point3>> {
+    let point = |x, a: f64| Point3::X * x + radial(a.to_radians()) * 8.;
+    let rim = |x| (0..=8).map(|i| point(x, 45. * i as f64)).collect();
+    let port = |x, a| {
+        vec![
+            point(x, a),
+            point(x + 3., a),
+            point(x + 3., a + 105.),
+            point(x + 3., a + 210.),
+            point(x, a + 210.),
+            point(x, a + 105.),
+            point(x, a),
+        ]
+    };
+    vec![rim(0.), rim(22.), port(5., 0.), port(14., 180.)]
+}
+
+#[test]
+fn staggered_ports_can_cover_every_possible_angular_cut() {
+    let mut loops = staggered();
+    for angle in [0., 37., -149., 93., 180.] {
+        let frame = WrapFrame::on_cylinder(
+            Point3::ZERO,
+            Unit3::X,
+            10.,
+            Unit3::new(radial(f64::to_radians(angle))).unwrap(),
+        )
+        .unwrap();
+        let floor = frame.floor_loops(&loops, 1e-9).unwrap();
+        assert!(floor.around);
+        let period = TAU * 10.;
+        assert!((floor.region.area() - (22. - 6. * 210. / 360.) * period).abs() < 1e-5);
+        let start = floor.region.bounds().min.y;
+        for i in 0..360 {
+            let theta = i as f64 + 0.5;
+            let arc = ((theta - angle).to_radians() * 10. - start).rem_euclid(period) + start;
+            for (x, excluded) in [
+                (6., theta < 210.),
+                (15., theta > 180. || theta < 30.),
+                (11., false),
+            ] {
+                let gap = floor.region.signed_clearance(Point2::new(x, arc));
+                assert_eq!(gap < 0., excluded, "x={x} angle={theta} seam={angle}");
+            }
+        }
+        loops.rotate_left(1);
+        for path in &mut loops {
+            path.reverse();
+        }
+    }
+}
+
+#[test]
+fn staggered_ports_need_a_real_band_and_disjoint_physical_trims() {
+    let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10., Unit3::Y).unwrap();
+    let mut loops = staggered();
+    assert!(frame.project_loops(&loops[1..]).is_err());
+    // Angular overlap with a physical gap was valid. Collapse the axial
+    // gap and these same two trims intersect, including on the next turn.
+    for p in &mut loops[3] {
+        p.x -= 8.;
+    }
+    assert!(frame.project_loops(&loops).is_err());
+    for p in &mut loops[3] {
+        p.x += 14.;
+    }
+    assert!(frame.project_loops(&loops).is_err());
 }

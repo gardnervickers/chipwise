@@ -54,17 +54,13 @@ const MAX_RAMP_LEGS: f64 = 2_000.0;
 const WALL_LEAD_FRACTION: f64 = 0.75;
 /// Height of that lead point above the level's floor, in millimetres.
 const WALL_LEAD_LIFT_MM: f64 = 0.5;
-/// Spacing of the containment samples on a connection between rows.
-const CONNECTOR_SAMPLE_MM: f64 = 0.05;
 /// Most turns a wound pocket region may make round the part.
-const MAX_WINDING_TURNS: u16 = 64;
+pub(super) const MAX_WINDING_TURNS: u16 = 64;
 
 /// Turns repeated to either side of a region that runs around the part.
 const TURNS: i32 = 2;
 /// Parameter tolerance at the ends of a clipped line.
 const SPAN_EPS: f64 = 1e-9;
-/// Gap between neighbouring turns of a region that is closed as roundoff, in mm.
-const SEAM_CLOSE_MM: f64 = 1e-3;
 /// Distance within which wall chains meet across the turn's ends, in mm.
 const SEAM_JOIN_MM: f64 = 1e-4;
 
@@ -118,13 +114,12 @@ pub fn link_options() -> LinkOptions {
 /// flat end face exceeds a circle of that radius once the circumferential
 /// coordinate is scaled to make the two agree on both axes.
 fn footprint_excess(ratio: f64) -> f64 {
+    // The excess atan(r s) / atan(r) - s is concave on [0, 1].
+    // Its derivative vanishes at the unique maximum. A fixed sample
+    // grid would underestimate the required margin between samples.
     let full = chipwise_trig::atan(ratio);
-    (1..32)
-        .map(|i| {
-            let s = f64::from(i) / 32.0;
-            chipwise_trig::atan(ratio * s) / full - s
-        })
-        .fold(0.0, f64::max)
+    let s = ((ratio / full - 1.).max(0.).sqrt() / ratio).min(1.);
+    (chipwise_trig::atan(ratio * s) / full - s).max(0.) + 16. * f64::EPSILON
 }
 
 struct Level {
@@ -241,17 +236,33 @@ impl WrappedPocket {
             Self::error(ctx, None, PlanErrorKind::InvalidInput, error.to_string())
         };
         let turns = if self.around { -TURNS..=TURNS } else { 0..=0 };
-        let mut region = Region2::default();
+        // Union even and odd copies on a single grid. Sequential
+        // clipping rounds one seam before its mate and can leave a gap.
+        // Globally closing that gap would fill genuine narrow exclusions.
+        let mut copies = [Vec::new(), Vec::new()];
+        let bounds = self.region.bounds();
         for turn in turns {
             let shift = f64::from(turn) * period;
-            let mut loops = Vec::new();
+            let loops = &mut copies[turn.rem_euclid(2) as usize];
             for component in self.region.components() {
                 for contour in std::iter::once(&component.outer).chain(&component.holes) {
                     let points = contour.flatten(flatten).map_err(failed)?;
                     let points: Vec<_> = points
                         .points()
                         .iter()
-                        .map(|p| Point2::new(p.x, (p.y + shift) * scale))
+                        .map(|p| {
+                            // Share the exact same seam coordinate at both
+                            // ends within the chart's construction budget.
+                            let y = if self.around
+                                && p.y == bounds.max.y
+                                && ((bounds.max.y - bounds.min.y) - period).abs() <= 1e-7
+                            {
+                                bounds.min.y + f64::from(turn + 1) * period
+                            } else {
+                                p.y + shift
+                            };
+                            Point2::new(p.x, y * scale)
+                        })
                         .collect();
                     let segments = points
                         .windows(2)
@@ -264,22 +275,17 @@ impl WrappedPocket {
                     loops.push(Contour2::new(segments, true, 1e-9).map_err(failed)?);
                 }
             }
-            let copy = Region2::from_contours(loops, 1e-9).map_err(failed)?;
-            region = region
-                .boolean(&copy, BooleanOp::Union, OffsetOptions::default())
-                .map_err(failed)?
-                .region;
         }
-        if self.around {
-            // Neighbouring turns only touch. Close any hairline left between
-            // them by roundoff so the region runs on without a seam.
-            for distance in [SEAM_CLOSE_MM, -SEAM_CLOSE_MM] {
-                region = region
-                    .offset(distance, OffsetOptions::default())
-                    .map_err(failed)?
-                    .region;
-            }
+        let [even, odd] = copies;
+        let region = Region2::from_contours(even, 1e-9).map_err(failed)?;
+        if odd.is_empty() {
+            return Ok(region);
         }
+        let other = Region2::from_contours(odd, 1e-9).map_err(failed)?;
+        let region = region
+            .boolean(&other, BooleanOp::Union, OffsetOptions::default())
+            .map_err(failed)?
+            .region;
         Ok(region)
     }
 
@@ -535,8 +541,8 @@ impl WrappedPocket {
                 let chart = |q: Point2| Point2::new(q.x, q.y / scale);
                 let joined = match last {
                     Some(last) if last == from => true,
-                    // Rows end on the eroded boundary, so a connection may run
-                    // along it. Sample it densely against the filled region.
+                    // Allow a connection along the eroded boundary only
+                    // if the entire segment lies in the closed region.
                     Some(last) => connects(&eroded, last, from),
                     None => false,
                 };
@@ -1036,25 +1042,34 @@ fn around_loops(
         }
         used[first] = true;
         let mut points = chains[first].clone();
+        let mut current = first;
         loop {
             let tail = *points.last()?;
-            // The chain that carries on from this end, as it lies one turn on.
-            let follow = |chain: &Vec<Point2>| {
+            // Match ends on opposite edges of the original chart. A trim
+            // crossing the seam twice closes with zero *net* translation.
+            let original_end = chains[current].last()?.y;
+            let mut matches = chains.iter().enumerate().filter_map(|(i, chain)| {
                 let head = chain[0];
-                let turns = ((tail.y - head.y) / period).round();
+                let shift = ((tail.y - head.y) / period).round() * period;
                 ((head.x - tail.x).abs() <= SEAM_JOIN_MM
-                    && turns != 0.0
-                    && (head.y + turns * period - tail.y).abs() <= SEAM_JOIN_MM)
-                    .then_some(turns * period)
-            };
-            if let Some(shift) = follow(&chains[first]) {
+                    && ((original_end - head.y).abs() - period).abs() <= SEAM_JOIN_MM
+                    && (head.y + shift - tail.y).abs() <= SEAM_JOIN_MM)
+                    .then_some((i, shift))
+            });
+            let (next, shift) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            if next == first {
                 points.pop();
                 closed.push((points, shift));
                 break;
             }
-            let next = (0..chains.len()).find(|&i| !used[i] && follow(&chains[i]).is_some())?;
+            if used[next] {
+                return None;
+            }
             used[next] = true;
-            let shift = follow(&chains[next])?;
+            current = next;
             points.extend(
                 chains[next][1..]
                     .iter()
@@ -1065,9 +1080,6 @@ fn around_loops(
     Some(closed)
 }
 
-/// Whether a straight tool-centre move stays inside a cleared region.
-/// Rows end on the region's boundary, so a move may run along it; sample
-/// it densely against the filled area instead of intersecting edges.
 /// The angle from the arc direction to the long direction of `region`,
 /// from the spread of its outline, in radians; zero when it has none.
 fn slant(region: &Region2, flatten: f64) -> Result<f64, chipwise_geom::plane2d::Plane2dError> {
@@ -1135,13 +1147,57 @@ fn map_region(
 }
 
 fn connects(region: &Region2, from: Point2, to: Point2) -> bool {
-    let steps = (from.distance(to) / CONNECTOR_SAMPLE_MM).ceil().max(1.0);
-    (0..=steps as u32).all(|i| {
-        let p = from.lerp(to, f64::from(i) / steps);
-        region.signed_clearance_within(p, 1e-3) >= -1e-6
-    })
+    if from == to {
+        return region.signed_clearance(from) >= 0.;
+    }
+    region
+        .segment_intervals(Seg2::Line { from, to })
+        .is_ok_and(|spans| matches!(spans.as_slice(), [span] if span.start == 0. && span.end == 1.))
 }
 
+#[cfg(test)]
+#[test]
+fn a_short_exclusion_between_row_endpoints_breaks_the_connection() {
+    let area = Region2::rectangle(Point2::ZERO, Point2::ONE).unwrap();
+    let from = Point2::new(0., 0.5);
+    let to = Point2::new(1., 0.5);
+    assert!(connects(&area, from, to));
+    let gap = Region2::rectangle(Point2::new(0.22, 0.3), Point2::new(0.23, 0.7)).unwrap();
+    let cut = area
+        .boolean(&gap, BooleanOp::Difference, Default::default())
+        .unwrap()
+        .region;
+    assert!(!connects(&cut, from, to));
+    assert!(connects(&cut, Point2::ZERO, Point2::X));
+}
+
+#[cfg(test)]
+#[test]
+fn a_port_split_by_the_cut_has_one_wall_with_zero_net_turns() {
+    let points = [
+        (0., 0.),
+        (1., 0.),
+        (1., 2.),
+        (3., 2.),
+        (3., 0.),
+        (5., 0.),
+        (5., 10.),
+        (3., 10.),
+        (3., 8.),
+        (1., 8.),
+        (1., 10.),
+        (0., 10.),
+    ]
+    .map(|(x, y)| Point2::new(x, y))
+    .to_vec();
+    let mut shifts: Vec<_> = around_loops(vec![points], (0., 10.))
+        .unwrap()
+        .into_iter()
+        .map(|(_, shift)| shift)
+        .collect();
+    shifts.sort_by(f64::total_cmp);
+    assert_eq!(shifts, [-10., 0., 10.]);
+}
 /// Unsigned angle between two plane directions, in radians.
 fn turn_between(a: Vec2, b: Vec2) -> f64 {
     chipwise_trig::atan2(a.perp_dot(b).abs(), a.dot(b))

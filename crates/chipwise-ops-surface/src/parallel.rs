@@ -38,6 +38,10 @@ pub struct ParallelFinish {
 }
 
 impl Pattern for ParallelFinish {
+    fn contact_domain(&self) -> Option<&chipwise_camcore::select::ContactDomain> {
+        Some(chipwise_camcore::select::ContactDomain::mesh())
+    }
+
     fn guide_footprint(&self) -> GuideFootprint {
         GuideFootprint::Contact
     }

@@ -1178,6 +1178,7 @@ pub(crate) struct SurfaceTargets<'a> {
     setup: &'a Value,
     edges: OnceCell<Result<Vec<Vec<usize>>, String>>,
     boundary: Option<&'a BoundaryCapture>,
+    finish_mm: f64,
 }
 
 impl<'a> SurfaceTargets<'a> {
@@ -1187,7 +1188,13 @@ impl<'a> SurfaceTargets<'a> {
             setup,
             edges: OnceCell::new(),
             boundary: None,
+            finish_mm: 0.01,
         }
+    }
+
+    pub(crate) fn finishing(mut self, mm: f64) -> Self {
+        self.finish_mm = mm;
+        self
     }
 
     // Scope the capture to one receiving operation, after donor expansion
@@ -1200,6 +1207,7 @@ impl<'a> SurfaceTargets<'a> {
     ) -> Result<Value, String> {
         let query = SurfaceTargets {
             boundary: Some(out),
+            finish_mm: self.finish_mm,
             ..SurfaceTargets::new(self.part, self.setup)
         };
         geometry(op, templates, &query)

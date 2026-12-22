@@ -3,6 +3,9 @@
 //! The host supplies scene identity and execution services to the same
 //! kernel used by the acceptance gate.
 
+#[doc(hidden)]
+pub mod motion;
+
 pub use chipwise_chain::{
     ChainError, ClearanceMemo, ControllerPost as PostInput, LowerOutput, LowerTool,
     post_program as post, post_with_blocks, xyz_setup_top,

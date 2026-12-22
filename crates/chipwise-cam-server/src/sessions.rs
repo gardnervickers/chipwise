@@ -1301,7 +1301,16 @@ impl App {
                 }
             })));
             engine.set_cancellation((*cancellation).clone());
-            let plan = engine.plan_with_stock_checks(part, input, self.registry());
+            let plan = chipwise::plan::plan_with_machine(
+                &mut engine,
+                part,
+                || input.clone(),
+                self.registry(),
+                &cancellation,
+                &self.replay_memo,
+                false,
+            )
+            .map_err(|err| err.to_string());
             engine.set_progress(None);
             engine.set_intent_observer(None);
             engine.set_built(None);

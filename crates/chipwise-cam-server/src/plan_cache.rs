@@ -95,6 +95,11 @@ impl PlanCache {
         self.matching(key).ok()?.into_iter().find_map(|(_, path)| {
             let (input, reconciled) = entry_keys(path.file_name()?.to_str()?)?;
             let record: CheckedPlan<Planned> = Self::read(&path)?;
+            // A rotary plan needs the exact checked motion and incoming
+            // stocks. Neither survives serialization. Reject old entries too.
+            if record.plan.requires_motion() {
+                return None;
+            }
             ((input == key && record.ordered.input == ordered)
                 || (reconciled == key && record.ordered.reconciled == ordered))
                 .then_some(record.plan)
@@ -110,7 +115,7 @@ impl PlanCache {
         // SetupProgram.entry_stock is an in-memory snapshot. Lowering a
         // body blank needs that material even on the first setup, so a
         // resumed job must rebuild it from the saved picks and STEP.
-        if matches!(plan.job.stock, chipwise_cam::Stock::Mesh { .. }) {
+        if plan.requires_motion() || matches!(plan.job.stock, chipwise_cam::Stock::Mesh { .. }) {
             return Ok(false);
         }
         self.store(keys, &CheckedPlan { ordered, plan })
@@ -391,10 +396,8 @@ mod tests {
     fn a_body_blank_rebuilds_its_entry_stock_after_restart() {
         use chipwise_cam::{Setup, bodies, engine::NextRegistry};
 
-        let part = analyse_step(include_bytes!(
-            "../../../cam/fixtures/coupons/bodies.step"
-        ))
-        .unwrap();
+        let part =
+            analyse_step(include_bytes!("../../../cam/fixtures/coupons/bodies.step")).unwrap();
         let mut job = Job {
             setups: vec![Setup::default()],
             ..Job::default()

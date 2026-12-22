@@ -12,6 +12,7 @@ mod entry;
 mod finish_stock;
 mod in_piece;
 mod lead;
+mod limits;
 mod links;
 mod live;
 mod options;
@@ -32,8 +33,8 @@ pub use cleared_plane::ClearedPlane;
 pub use options::{
     Between, ClearanceChoice, ClearanceOptions, EntryOptions, EntryProbe, EntryStyle,
     FinishStockLimits, LeadLog, LeadOptions, LeadShape, LeadSide, LeadStyle, LiftProfile,
-    LinkOptions, LinkRuntime, OrderingMode, ScheduleOptions, StockLinking, StockOptions,
-    TransferOptions, WindingBalance,
+    LinkOptions, LinkRuntime, OrderingMode, RouteReceipt, ScheduleOptions, StockLinking,
+    StockOptions, TransferOptions, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
@@ -260,6 +261,10 @@ pub struct PieceLinkReport {
 /// Diagnostic report for the accepted plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkReport {
+    /// Number of additional complete-itinerary trials, including rejected
+    /// alternatives. No optimality or machine feasibility is implied.
+    #[serde(default)]
+    pub trials: usize,
     /// Base clearance geometry before retract allowance and any local raise.
     pub clearance: Clearance,
     /// Decisions in execution order.
@@ -443,7 +448,7 @@ impl<'a> StandardLinker<'a> {
             seam::mark_loops(passes, &mut schedule.steps);
         }
         let positioned = order::positioned(&schedule, job, env, &self.options, &mut regions)?;
-        drop(regions);
+
         // Each cutting move is swept once, as emitted, before any piece is
         // linked. Links, retries and the fallback below rely on it. Only an
         // arc or helix emitted reversed can owe more than a move emitted as
@@ -499,34 +504,39 @@ impl<'a> StandardLinker<'a> {
             report(&ordered);
             env.cancellation.check(&job.op, Stage::Linking)?;
         }
+        let check = || env.cancellation.check(&job.op, Stage::Linking);
+        let lines = LineCertificates::default();
+        let link = |route: &routes::Route<'_>| {
+            let result = self.link_once(passes, route, job, env, cuts, &lines);
+            if self.options.transfers.prefer_local_link
+                && result.as_ref().is_err_and(|error| {
+                    matches!(
+                        error.kind,
+                        PlanErrorKind::CollisionUnresolved | PlanErrorKind::NoAdmissibleEntry
+                    )
+                })
+            {
+                // A bare exit may make a later connection unavailable. Reuse the
+                // resolved cuts and try the configured leads from the same incoming
+                // snapshot. The speculative rolling commits were private.
+                let mut fallback = Self {
+                    draft: None,
+                    ..self.clone()
+                };
+                fallback.options.transfers.prefer_local_link = false;
+                return fallback.link_once(passes, route, job, env, cuts, &lines);
+            }
+            result
+        };
         let chosen = routes::choose(
             &schedule,
+            &mut regions,
             &sweeps,
             positioned.as_deref(),
             &self.options,
-            || env.cancellation.check(&job.op, Stage::Linking),
-            |route| {
-                let result = self.link_once(passes, route, job, env, cuts);
-                if self.options.transfers.prefer_local_link
-                    && result.as_ref().is_err_and(|error| {
-                        matches!(
-                            error.kind,
-                            PlanErrorKind::CollisionUnresolved | PlanErrorKind::NoAdmissibleEntry
-                        )
-                    })
-                {
-                    // A bare exit may make a later connection unavailable. Reuse the
-                    // resolved cuts and try the configured leads from the same incoming
-                    // snapshot. The speculative rolling commits were private.
-                    let mut fallback = Self {
-                        draft: None,
-                        ..self.clone()
-                    };
-                    fallback.options.transfers.prefer_local_link = false;
-                    return fallback.link_once(passes, route, job, env, cuts);
-                }
-                result
-            },
+            cuts == CutClearance::OnPreviewPath,
+            check,
+            link,
         )?;
         if let Some(log) = &self.options.runtime.lead_log {
             log.record(&chosen.1.pieces);
@@ -543,6 +553,7 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         cuts: CutClearance<'_>,
+        line_certificates: &LineCertificates,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         let schedule = route.steps;
         // The pipeline checked each piece in this fixed scene before linking,
@@ -593,6 +604,20 @@ impl<'a> StandardLinker<'a> {
                 env,
                 self.options.schedule.ordering,
             )?;
+            // A later peer may take the place of an entry the fixed
+            // prefix could not reach. Only invariant prefixes can refuse.
+            let prefix = schedule[..prefix]
+                .iter()
+                .enumerate()
+                .take_while(|(i, s)| {
+                    !s.movable_start()
+                        && !self.options.schedule.allow_reverse
+                        && (self.options.schedule.ordering != OrderingMode::ByRegion
+                            || schedule.get(*i + 1).is_some_and(|next| {
+                                passes[next.index].info.depth < passes[s.index].info.depth
+                            }))
+                })
+                .count();
             if prefix == 0 {
                 return Err(inconclusive());
             }
@@ -720,7 +745,7 @@ impl<'a> StandardLinker<'a> {
         let bands = env.assembly.bounding_cylinders();
         let count = AtomicUsize::new(0);
         let support_cache = SupportCache::default();
-        let line_certificates = LineCertificates::default();
+        let levels = limits::Levels::new(job, env, passes)?;
         let cut_track = check::CutTrack::default();
         let fixed = ClearanceChecker::new(
             env.scene,
@@ -745,6 +770,11 @@ impl<'a> StandardLinker<'a> {
             total.outside_scope += batch.outside_scope;
         };
         let pass_limits = finish_stock::PassLimits::new(passes, self.options.stock.finish, job)?;
+        let retract_options = route.withdraw.map(|_| {
+            let mut policy = self.options.clone();
+            policy.transfers.full_retract_between_pieces = true;
+            policy
+        });
         let mut cursor = 0;
         let mut recovery = recovery::Recovery::default();
         while cursor < schedule.len() {
@@ -826,7 +856,8 @@ impl<'a> StandardLinker<'a> {
                     bands: &bands,
                     stock_support: &stock_support,
                     support_cache: &support_cache,
-                    line_certificates: &line_certificates,
+                    line_certificates,
+                    material: Default::default(),
                     cut_track: &cut_track,
                     scene_checked: resolved,
                     prepared_contacts: match cuts {
@@ -875,7 +906,12 @@ impl<'a> StandardLinker<'a> {
                 let mut linked = 0;
                 let mut linked_pieces = Vec::new();
                 let mut entries_from = from;
+                let mut turn = false;
                 loop {
+                    checks.material = levels.between(
+                        state.reports.last().map(|r| &passes[r.piece_index]),
+                        chunk.get(linked).map(|item| &passes[item.index]),
+                    );
                     let Some(item) = chunk.get(linked) else {
                         if probe.is_some() || cursor + linked != schedule.len() {
                             break;
@@ -895,19 +931,37 @@ impl<'a> StandardLinker<'a> {
                         }
                         break 'batch true;
                     };
-                    let (pass, piece) = route.resolve(&checks, passes, *item)?;
+                    checks.options = retract_options
+                        .as_ref()
+                        .filter(|_| route.withdraw == Some(item.index))
+                        .unwrap_or(&self.options);
+                    let (pass, mut piece) = route.resolve(&checks, passes, *item)?;
+                    let turned = std::mem::take(&mut turn);
+                    if turned {
+                        piece.reversed = !piece.reversed;
+                        piece.start = order::Start::Relocated;
+                    }
                     let pass = if piece.reversed {
                         Cow::Owned(reverse_piece(pass))
                     } else {
                         Cow::Borrowed(pass)
                     };
+                    // An alternate winding or travel direction can emit
+                    // reversed circular interpolation. Recheck the actual
+                    // changed curve before using the fixed-scene shortcut.
+                    if turned || route.changed.contains(&piece.index) {
+                        audit_cuts(&[(pass.as_ref(), piece.reversed)], job, env, CutAudit::ALL)?;
+                    }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
                     let retry = progress.can_retry(&state, from);
                     let may_omit = self.options.schedule.skip_unlinkable || at_obstacle(&pass);
                     // A retry or an omission keeps none of the trial's motion,
                     // material history or coverage. Its approach cannot clear
                     // its own way. Never replay a fraction of a refused pass.
-                    let mark = (may_omit || retry).then(|| state.checkpoint(&cut_track));
+                    let other_end =
+                        (!turned && route.can_turn(piece.index)).then(|| checks.link_diagnostics());
+                    let mark = (may_omit || retry || other_end.is_some())
+                        .then(|| state.checkpoint(&cut_track));
                     let result = (|| {
                         if let Some(check) = finish_stock {
                             let start = link_profile.as_ref().map(|_| Instant::now());
@@ -935,6 +989,28 @@ impl<'a> StandardLinker<'a> {
                         }
                         Ok::<_, PlanError>(cut)
                     })();
+                    // A speculative arrival cannot modify the prefix.
+                    // When committed stock might resolve the first choice,
+                    // prefer the ordinary prefix retry. Otherwise allow
+                    // one attempt at the opposite end at this same cursor.
+                    let commit_first = retry
+                        && result.as_ref().is_err_and(|e| {
+                            e.kind == PlanErrorKind::NoAdmissibleEntry
+                                || e.kind.is_finish_stock_refusal()
+                                || e.pose_hit.is_some()
+                        });
+                    if let Some(before) = other_end
+                        && !commit_first
+                        && (matches!(result, Ok(false))
+                            || result.as_ref().is_err_and(|e| {
+                                recovery::obstruction(e) || e.kind.is_finish_stock_refusal()
+                            }))
+                    {
+                        state.restore(mark.expect("direction checkpoint"), &cut_track);
+                        checks.restore_link_diagnostics(before);
+                        turn = true;
+                        continue;
+                    }
                     if let Some(mark) = mark {
                         match &result {
                             Err(_) => state.restore(mark, &cut_track),
@@ -961,12 +1037,7 @@ impl<'a> StandardLinker<'a> {
                         // An accepted prefix may already have opened this entry,
                         // or another way round the machine. Commit just that
                         // prefix and retry the unchanged piece.
-                        Err(error)
-                            if retry
-                                && (error.kind == PlanErrorKind::NoAdmissibleEntry
-                                    || error.kind.is_finish_stock_refusal()
-                                    || error.pose_hit.is_some()) =>
-                        {
+                        Err(_) if commit_first => {
                             if let Some((profile, queries)) = profile {
                                 profile.retry_queries += queries;
                             }
@@ -1101,6 +1172,7 @@ impl<'a> StandardLinker<'a> {
         Ok((
             path.spans,
             LinkReport {
+                trials: 0,
                 clearance: surface,
                 pieces: state.reports,
                 swept_queries: count.load(Ordering::Relaxed),
@@ -1131,6 +1203,9 @@ impl Linker for StandardLinker<'_> {
             h.write_value(&self.retract_support);
         }
         if self.stock.is_some() != stock.is_some() {
+            h.mark_uncacheable();
+        }
+        if self.options.runtime.route_rank != 0 {
             h.mark_uncacheable();
         }
         h.write_value(&self.options);
@@ -1199,7 +1274,7 @@ fn screen_entry_prefix<'a>(
         || schedule.iter().any(|item| {
             let pass = &passes[item.index];
             item.reversed
-                || item.movable_start
+                || item.movable_start()
                 || pass.info.wear.is_some()
                 || pass.samples.iter().any(|sample| !sample.kind.is_cutting())
         })

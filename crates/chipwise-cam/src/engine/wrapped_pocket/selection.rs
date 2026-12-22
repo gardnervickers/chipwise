@@ -143,12 +143,9 @@ fn match_ends(
     let face = floor["id"].as_u64()? as usize;
     let trims = wires
         .iter()
-        .enumerate()
-        .map(|(index, chain)| {
-            if index != 0
-                && let Some(path) = super::openings::source_trim(part, face, chain)
-            {
-                return Some(path);
+        .map(|chain| {
+            if part.model.is_some() {
+                return super::openings::source_trim(part, face, chain, &frame);
             }
             Some(
                 part.resolve_chain(chain)

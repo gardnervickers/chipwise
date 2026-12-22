@@ -226,6 +226,7 @@ impl StandardLinker<'_> {
             stock_support: support.as_slice().as_flattened(),
             support_cache: &SupportCache::default(),
             line_certificates: &LineCertificates::default(),
+            material: Default::default(),
             stock_certificates: &StockCertificates::default(),
             cut_track: &super::check::CutTrack::default(),
             live: None,

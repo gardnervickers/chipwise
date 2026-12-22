@@ -559,6 +559,7 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
+    pub(super) material: super::limits::Scope<'a>,
     pub(super) stock_certificates: &'a StockCertificates,
     /// The cuts this operation has made so far.
     pub(super) cut_track: &'a CutTrack,
@@ -626,10 +627,11 @@ impl<'a> Checks<'a, '_, '_> {
     /// the previous piece; any other refusal at the piece's start.
     pub(super) fn blocked_entry(&self, pose: ToolPose, block: Option<EntryBlock>) -> PlanError {
         const NO_ENTRY: &str = "No admissible entry, lead-in or link reaches this piece.";
-        let why = block.map_or(
-            "Could not verify a clear approach. Check the entry position, tool orientation and remaining stock.",
-            EntryBlock::explanation,
-        );
+        let why = block.map_or_else(|| if self.material.active() {
+            "Check the selected machining limits and the stock along the entry. A cutting approach must remain inside those limits wherever it can meet stock."
+        } else {
+            "Could not verify a clear approach. Check the entry position, tool orientation and remaining stock."
+        }, EntryBlock::explanation);
         let mut error = self.error(
             pose.tip,
             PlanErrorKind::NoAdmissibleEntry,
@@ -768,11 +770,11 @@ impl<'a> Checks<'a, '_, '_> {
         moves: &[Motion],
     ) -> Result<Option<bool>, PlanError> {
         self.entry_held.store(false, Ordering::Relaxed);
-        if self.entering(cut_start, || self.path(moves, true, 0.0))? {
+        if self.entering(cut_start, || self.path(moves, self.material.incoming()))? {
             return Ok(Some(true));
         }
         let held = self.entry_held.swap(false, Ordering::Relaxed);
-        Ok((held && self.path(moves, true, 0.0)?).then_some(false))
+        Ok((held && self.path(moves, self.material.incoming())?).then_some(false))
     }
 
     /// Depth a move may sit in the part: the cut tolerance, or less while
@@ -1809,6 +1811,18 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
+        if cutting && !self.authorized(motion, self.material)? {
+            return Ok(false);
+        }
+        self.checked_geometry(motion, cutting, margin)
+    }
+
+    fn checked_geometry(
+        &self,
+        motion: Motion,
+        cutting: bool,
+        margin: f64,
+    ) -> Result<bool, PlanError> {
         if motion.curve.validate(CURVE_EPS).is_err()
             || !self.stock_clear(motion, cutting, margin)?
         {
@@ -1882,6 +1896,9 @@ impl<'a> Checks<'a, '_, '_> {
 
         if motion.curve.validate(CURVE_EPS).is_err() {
             return Ok(LeadObstacle::Unknown);
+        }
+        if cutting && !self.authorized(motion, self.material)? {
+            return Ok(LeadObstacle::Stock);
         }
         if !self.stock_clear(motion, cutting, margin)? {
             if evidence.is_some() {
@@ -2021,9 +2038,19 @@ impl<'a> Checks<'a, '_, '_> {
     pub(super) fn path(
         &self,
         motions: &[Motion],
-        cutting: bool,
-        margin: f64,
+        scope: super::limits::Scope<'_>,
     ) -> Result<bool, PlanError> {
+        let cutting = true;
+        let margin = 0.0;
+        // Both the swept-box shortcut and the batched checker can
+        // bypass individual checks. Neither establishes cutting scope.
+        if scope.active() {
+            for &motion in motions {
+                if !self.authorized(motion, scope)? {
+                    return Ok(false);
+                }
+            }
+        }
         let stock_clear = motions.len() >= 4
             && self.scoped_stock().is_some()
             && motions.iter().all(|motion| motion.axis == motions[0].axis)
@@ -2045,7 +2072,7 @@ impl<'a> Checks<'a, '_, '_> {
                     && self.machine_blocked(*motion).is_none()
                     && self.scene_clear(&motion.path())?)
             } else {
-                self.checked(*motion, cutting, margin)
+                self.checked_geometry(*motion, cutting, margin)
             }
         };
         if motions.len() < 4 {

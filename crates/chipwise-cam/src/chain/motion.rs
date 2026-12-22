@@ -4,19 +4,22 @@
 //! under the content of those inputs, so an edit to one toolpath relowers
 //! only the toolpaths whose inputs it changes.
 
-use super::*;
-use chipwise_cam::traces::{TraceStore, input_key};
+use crate::traces::{TraceStore, input_key};
+use crate::{chain, chain::ChainError, engine::environment::ProgramGeometry};
+use chipwise_cutter::Assembly;
 use chipwise_geom::TriMesh;
+use chipwise_kinematics::lower::LowerControl;
 use chipwise_kinematics::lower::{Carried, OperationLowering, OperationStore};
 use chipwise_kinematics::{Joints, LoweringError, MachineModel, Setup};
 use chipwise_stockview::StockSnapshot;
 use chipwise_toolpath::Toolpath;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 type Stocks = BTreeMap<String, Arc<dyn StockSnapshot>>;
 
-pub(super) struct MotionInputs<'a> {
+pub struct MotionInputs<'a> {
     pub env: &'a ProgramGeometry,
     pub body_stock: Option<&'a dyn StockSnapshot>,
     pub machine: &'a MachineModel,
@@ -32,7 +35,7 @@ pub(super) struct MotionInputs<'a> {
 }
 
 impl MotionInputs<'_> {
-    pub(super) fn blend_scene(&self) -> chain::BlendScene<'_> {
+    pub fn blend_scene(&self) -> chain::BlendScene<'_> {
         chain::BlendScene {
             part: &self.env.part,
             fixtures: self.fixtures,
@@ -42,7 +45,7 @@ impl MotionInputs<'_> {
         }
     }
 
-    pub(super) fn tools(&self) -> BTreeMap<String, chain::LowerTool<'_>> {
+    pub fn tools(&self) -> BTreeMap<String, chain::LowerTool<'_>> {
         self.assemblies
             .iter()
             .map(|(id, assembly)| {
@@ -57,12 +60,13 @@ impl MotionInputs<'_> {
             .collect()
     }
 
-    pub(super) fn keys(&self) -> Option<MotionKeys> {
-        // BlendScene names analytic blanks only. Never reuse that proof
-        // for a selected body's (possibly equal) enclosing box.
-        if self.body_stock.is_some() {
-            return None;
-        }
+    fn keys(&self) -> Option<MotionKeys> {
+        // Selected stock is part of a plan-local identity even though
+        // the reusable BlendScene names analytic blanks only.
+        let body = match self.body_stock {
+            Some(stock) => Some(stock.material_fingerprint()?),
+            None => None,
+        };
         // The machine record may reference STL files. Key the geometry
         // actually loaded, including the empty mesh list of an unseated setup.
         let bodies: Vec<(&str, &TriMesh)> = self
@@ -88,6 +92,7 @@ impl MotionInputs<'_> {
             self.roughing_clearances,
             &self.env.part,
             self.env.blank,
+            body,
             self.env.tolerance,
             // Indexed lowering constructs its per-operation geometry from
             // this mapping before it visits the first operation.
@@ -123,10 +128,10 @@ impl MotionInputs<'_> {
         })
     }
 
-    pub(super) fn lower(
+    fn lower(
         &self,
         canceled: Option<&AtomicBool>,
-        memo: Option<&ReplayMemo>,
+        memo: Option<MotionMemo<'_>>,
         keys: Option<&MotionKeys>,
     ) -> Result<chain::LowerOutput, ChainError> {
         let check_cancel = || {
@@ -143,7 +148,7 @@ impl MotionInputs<'_> {
             .zip(keys)
             .filter(|_| !self.preview)
             .map(|(memo, keys)| Keyed {
-                traces: &memo.lowerings,
+                traces: memo.lowerings,
                 keys,
             });
         let scene = chain::clearance_scene(&self.env.part, self.fixtures, self.allowance)
@@ -163,7 +168,7 @@ impl MotionInputs<'_> {
             tools: &tools,
             remember: memo
                 .filter(|_| self.body_stock.is_none())
-                .map(|memo| (&memo.clearances, &built_from)),
+                .map(|memo| (memo.clearances, &built_from)),
         };
         let control = LowerControl {
             cancel: canceled,
@@ -190,7 +195,7 @@ const LOWER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Content keys of one setup's lowering inputs.
 #[derive(Clone)]
-pub(super) struct MotionKeys {
+pub struct MotionKeys {
     scope: [u8; 32],
     operations: Vec<[u8; 32]>,
     /// The whole lowering's inputs, which name its motion.
@@ -219,17 +224,16 @@ impl MotionKeys {
     }
 
     /// The setup-wide part of every operation's key.
-    pub(super) fn scope(&self) -> [u8; 32] {
+    pub fn scope(&self) -> [u8; 32] {
         self.scope
     }
 
     /// The key of each operation's lowering in `lowered`, when it was
     /// lowered one operation at a time.
-    pub(super) fn operation_keys(
-        &self,
-        lowered: &chipwise_kinematics::Lowered,
-    ) -> Option<Vec<[u8; 32]>> {
-        (lowered.spans.len() == self.operations.len())
+    pub fn operation_keys(&self, lowered: &chipwise_kinematics::Lowered) -> Option<Vec<[u8; 32]>> {
+        // An operation's own key does not name a terminal branch
+        // selected by what follows. Keep only the whole setup trace.
+        (!lowered.continuation.changed && lowered.spans.len() == self.operations.len())
             .then(|| {
                 lowered
                     .spans
@@ -241,7 +245,6 @@ impl MotionKeys {
             .flatten()
     }
 }
-
 
 impl OperationStore for Keyed<'_> {
     fn load(&self, op: usize, carried: &Carried) -> Option<Arc<OperationLowering>> {
@@ -274,18 +277,18 @@ impl OperationStore for Keyed<'_> {
     }
 }
 
-pub(crate) struct LoweringTraces {
+pub struct LoweringTraces {
     entries: Mutex<TraceStore<[u8; 32], (), Arc<OperationLowering>>>,
     reused: AtomicUsize,
     lowered: AtomicUsize,
 }
 
 impl LoweringTraces {
-    pub(crate) fn stats(&self) -> chipwise_cam::traces::TraceStats {
+    pub fn stats(&self) -> crate::traces::TraceStats {
         self.entries.lock().expect("lowering traces").stats()
     }
 
-    pub(crate) fn counts(&self) -> (usize, usize) {
+    pub fn counts(&self) -> (usize, usize) {
         (
             self.reused.load(Ordering::Relaxed),
             self.lowered.load(Ordering::Relaxed),
@@ -300,5 +303,201 @@ impl Default for LoweringTraces {
             reused: Default::default(),
             lowered: Default::default(),
         }
+    }
+}
+
+/// Caches for an individual lowering, borrowed from the host replay memo.
+#[derive(Clone, Copy)]
+pub struct MotionMemo<'a> {
+    pub lowerings: &'a LoweringTraces,
+    pub clearances: &'a chain::ClearanceMemo,
+}
+
+/// Keep a key with the borrowed request that produced it. Host callers
+/// cannot publish a different lowering under this identity.
+pub struct Request<'a, 'b> {
+    inputs: &'b MotionInputs<'a>,
+    keys: Option<MotionKeys>,
+}
+
+impl<'a> MotionInputs<'a> {
+    pub fn request(&self, identify: bool) -> Request<'a, '_> {
+        Request {
+            inputs: self,
+            keys: identify.then(|| self.keys()).flatten(),
+        }
+    }
+}
+
+impl Request<'_, '_> {
+    pub fn keys(&self) -> Option<&MotionKeys> {
+        self.keys.as_ref()
+    }
+
+    pub fn lower(
+        &self,
+        cancel: Option<&AtomicBool>,
+        memo: Option<MotionMemo<'_>>,
+    ) -> Result<chain::LowerOutput, ChainError> {
+        // A selected mesh blank must not use an analytic-only cache.
+        self.inputs.lower(
+            cancel,
+            memo,
+            self.keys().filter(|_| self.inputs.body_stock.is_none()),
+        )
+    }
+
+    pub fn select(
+        &self,
+        cancel: &AtomicBool,
+        memo: Option<MotionMemo<'_>>,
+    ) -> Result<BoundMotion, ChainError> {
+        let key = self
+            .keys()
+            .ok_or("Cannot identify the material for the rotary motion")?
+            .motion;
+        if self.inputs.preview {
+            return Err("Preview motion cannot bind a rotary schedule".into());
+        }
+        let output = self.lower(Some(cancel), memo)?;
+        let mut indexes = self.inputs.indexes.clone();
+        for movement in output.lowered.moves() {
+            let id = &output.lowered.ops[movement.op].0;
+            if let Some(index) = indexes.get_mut(id) {
+                index[3..].copy_from_slice(&movement.to[3..]);
+            }
+        }
+        Ok(BoundMotion {
+            key,
+            output,
+            indexes,
+        })
+    }
+}
+
+/// A checked solution and its input identity. Neither can be replaced
+/// independently. No posting or release authority is attached.
+pub struct BoundMotion {
+    key: [u8; 32],
+    output: chain::LowerOutput,
+    indexes: BTreeMap<String, Joints>,
+}
+
+impl BoundMotion {
+    pub fn checked(&self, key: Option<[u8; 32]>) -> Result<&chain::LowerOutput, ChainError> {
+        if key != Some(self.key) {
+            return Err("The selected rotary motion no longer matches the setup".into());
+        }
+        Ok(&self.output)
+    }
+}
+
+#[derive(Default)]
+pub struct RotaryBindings {
+    entries: BTreeMap<String, BoundMotion>,
+    restored: bool,
+}
+impl RotaryBindings {
+    pub(crate) fn missing() -> Self {
+        Self {
+            restored: true,
+            ..Self::default()
+        }
+    }
+    pub fn insert(&mut self, setup: String, selected: BoundMotion) -> bool {
+        self.entries.insert(setup, selected).is_none()
+    }
+    pub fn get(&self, setup: &str) -> Option<&BoundMotion> {
+        self.entries.get(setup)
+    }
+    pub fn index(&self, setup: &str, op: &str) -> Option<Joints> {
+        self.get(setup)?.indexes.get(op).copied()
+    }
+}
+
+impl crate::Planned {
+    // An index request is modulo a turn. Even a single fixed path may have
+    // multiple machine realizations. Resolve it before reporting its winding.
+    // Only a refusal can trigger new canonical proposals.
+    #[doc(hidden)]
+    pub fn requires_motion(&self) -> bool {
+        use chipwise_toolpath::Span;
+        self.programs.iter().any(|p| {
+            !p.rotary_indexes.is_empty()
+                || p.toolpaths.iter().any(|t| {
+                    t.spans.iter().any(|span| match span {
+                        Span::Simultaneous { .. } => true,
+                        Span::Reposition { from, to, .. } => from.axis != to.axis,
+                        _ => false,
+                    })
+                })
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn checked_selection(&self, setup: &str) -> Result<Option<&BoundMotion>, ChainError> {
+        if self.motion.restored && self.requires_motion() {
+            return Err("Rotary motion must be planned again from the saved job and part".into());
+        }
+        let bound = self.motion.get(setup);
+        if bound.is_none() && !self.motion.entries.is_empty() {
+            return Err("The selected rotary motion no longer matches the setup".into());
+        }
+        Ok(bound)
+    }
+
+    /// Attach the checked schedule and publish its actual physical indexes.
+    /// The geometric representatives used as input remain unchanged.
+    #[doc(hidden)]
+    pub fn bind_motion(&mut self, bindings: RotaryBindings) -> Result<(), String> {
+        if self.motion.restored || !self.motion.entries.is_empty() {
+            return Err("Replan from the authored job to replace a rotary selection".into());
+        }
+        if bindings.entries.is_empty() {
+            return Ok(());
+        }
+        if self
+            .programs
+            .iter()
+            .any(|p| !p.toolpaths.is_empty() && bindings.get(&p.setup).is_none())
+        {
+            return Err("Incomplete rotary selection".into());
+        }
+        for operation in &mut self.job.operations {
+            if let Some(selected) = bindings.get(&operation.setup)
+                && let Some(&joints) = selected.indexes.get(&operation.id)
+            {
+                operation.readouts["rotaryIndex"] =
+                    crate::engine::indexed::words(&selected.output.machine, joints);
+            }
+        }
+        // CLI plan JSON and the axis preview consume this second projection.
+        for setup in self.plan["setups"].as_array_mut().into_iter().flatten() {
+            let Some(selected) = setup["id"].as_str().and_then(|id| bindings.get(id)) else {
+                continue;
+            };
+            for op in setup["operations"].as_array_mut().into_iter().flatten() {
+                if let Some(&joints) = op["id"].as_str().and_then(|id| selected.indexes.get(id)) {
+                    op["readouts"]["rotaryIndex"] =
+                        crate::engine::indexed::words(&selected.output.machine, joints);
+                }
+            }
+        }
+        self.motion = bindings;
+        Ok(())
+    }
+
+    /// Fixed index in XYZABC slots, including the selected physical turn
+    /// when the program passed machine qualification. Until then only the
+    /// geometric planning representative is available.
+    pub fn rotary_index(&self, setup: &str, operation: &str) -> Option<Joints> {
+        self.motion.index(setup, operation).or_else(|| {
+            self.programs
+                .iter()
+                .find(|p| p.setup == setup)?
+                .rotary_indexes
+                .get(operation)
+                .copied()
+        })
     }
 }

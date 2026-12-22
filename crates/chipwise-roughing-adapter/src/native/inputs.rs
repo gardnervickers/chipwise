@@ -19,7 +19,7 @@ use chipwise_camcore::{
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
-    BooleanOp, Contour2, OffsetOptions, Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn,
+    BooleanOp, OffsetOptions, Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn,
 };
 use chipwise_ops_prismatic::{
     adaptive::{
@@ -1654,27 +1654,10 @@ fn roughing_boundary(
         } => Region2::rectangle(Point2::new(min_x, min_y), Point2::new(max_x, max_y))
             .map_err(invalid)?,
         BoundarySource::EdgeLoop { edges } => {
-            let inverse = frame.frame.inverse();
-            let mut vertices = input
-                .part
-                .edge_loop(&edges)?
-                .into_iter()
-                .map(|position| {
-                    let point = inverse
-                        .apply_point(PointIn::new(Point3::from_array(position)))
-                        .into_inner();
-                    [point.x, point.y, 0.0]
-                })
-                .collect::<Vec<_>>();
-            vertices.dedup_by(|a, b| chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]) <= 1e-6);
-            if vertices
-                .first()
-                .zip(vertices.last())
-                .is_some_and(|(a, b)| chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]) <= 1e-6)
-            {
-                vertices.pop();
-            }
-            let contour = Contour2::from_bulges(&vertices, true, 1e-6).map_err(invalid)?;
+            let contour =
+                input
+                    .part
+                    .machining_loop(&edges, frame, input.job().finish_tolerance_mm())?;
             Region2::from_contours(vec![contour], 1e-6).map_err(invalid)?
         }
         BoundarySource::ParallelLimits { picks } => {

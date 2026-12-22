@@ -9,6 +9,7 @@ impl LoweringError {
     /// Where in the canonical motion lowering failed, when it knows.
     pub fn location(&self) -> Option<&Location> {
         match self {
+            Self::ContinuationLimit { witness } => witness.location(),
             Self::UnreachableOrientation { at }
             | Self::WindingExhausted { at }
             | Self::Singular { at }
@@ -77,8 +78,8 @@ impl LoweringError {
             ),
             Self::RepositionBlocked { .. } => (
                 "reposition_blocked",
-                Class::Unreachable,
-                "The tool has no clear way to reposition here".into(),
+                Class::Inconclusive,
+                "Clearance for the requested reposition could not be confirmed".into(),
             ),
             Self::MachineCollision {
                 collision,
@@ -125,9 +126,21 @@ impl LoweringError {
                 ),
             ),
             Self::Timing { message, .. } => ("timing", Class::Unsupported, (*message).into()),
+            Self::ContinuationLimit { witness } => {
+                let mut finding = witness.finding();
+                let obstacle = finding.text();
+                finding.code = Code::scoped(code::LOWER, "continuation_limit");
+                if !finding.dangerous() {
+                    finding.class = Class::Inconclusive;
+                }
+                finding.detail = Some(format!(
+                    "Rotary search stopped at its work limit. The first route failed. {obstacle}"
+                ));
+                return finding;
+            }
             Self::WorkLimit { .. } => (
                 "work_limit",
-                Class::Unsupported,
+                Class::Inconclusive,
                 "This motion needs more steps than lowering allows".into(),
             ),
         };
@@ -211,6 +224,16 @@ mod tests {
         assert_eq!(hit.machine_part.as_deref(), Some("Right bearing stand"));
         assert_eq!(hit.text(), "Right bearing stand would hit target");
 
+        let stopped = LoweringError::ContinuationLimit {
+            witness: Box::new(collision(false)),
+        };
+        assert_eq!(stopped.operation(), Some(2));
+        let partial = stopped.finding();
+        assert_eq!(partial.code.as_str(), "lower.continuation_limit");
+        assert!(partial.dangerous() && partial.blocks_post());
+        assert_eq!(partial.machine_part, hit.machine_part);
+        assert_eq!(partial.source, hit.source);
+        assert!(partial.text().contains(&hit.text()));
         let unsure = collision(true).finding();
         assert_eq!(unsure.code.as_str(), "lower.machine_clearance_unresolved");
         assert_eq!(unsure.class, Class::Inconclusive);

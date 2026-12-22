@@ -65,7 +65,7 @@ pub(super) fn geometry(
         && base.edges.is_empty()
         && base.filter.is_none();
     // A rim's edges also border the face above it, which is not its floor.
-    let floors = if floor_strategy && !joined && !stock && (standalone || !open) {
+    let floors = if floor_strategy && standalone && !joined && !stock {
         matching_floors(surface, &base.chains)?
     } else {
         Vec::new()
@@ -84,8 +84,9 @@ pub(super) fn geometry(
     } else {
         geometry_without_chains(&original, templates, surface)?
     };
-    // A complete floor pick retains its native wall/open-mouth classification.
-    // A second geometric fence would turn the stock opening into a wall.
+    // A standalone trim naming a complete floor retains its open-mouth
+    // classification. A separate chain attached to a face is a limit,
+    // even if the same edges also happen to bound the face today.
     let authored_boundary_rule = resolution == Resolution::Roughing
         && [BOUNDARY_CONTAINMENT, BOUNDARY_OFFSET]
             .iter()
@@ -245,6 +246,44 @@ fn matching_floors(
     Ok(if matched == wanted { faces } else { Vec::new() })
 }
 
+impl crate::Part {
+    /// A closed override loop in the selected operation chart. Finishing
+    /// and adaptive roughing use the same placed curves as picked areas.
+    pub fn machining_loop(
+        &self,
+        edges: &[String],
+        frame: crate::engine::OperationFrame,
+        finish_mm: f64,
+    ) -> Result<Contour2, String> {
+        let chart = frame.frame.inverse();
+        let map = |p| {
+            chart
+                .apply_point(chipwise_geom::PointIn::new(
+                    chipwise_geom::Point3::from_array(p),
+                ))
+                .into_inner()
+                .to_array()
+        };
+        let chain = self.geometry_chain(edges, false)?;
+        if !chain.closed {
+            return Err("A machining limit needs a closed edge loop.".into());
+        }
+        if self.model.is_some() {
+            return crate::region::Source::new(self)?
+                .route(&chain, None)?
+                .planar(&map, crate::region::Projection::new(None, finish_mm)?);
+        }
+        projected_contour(
+            self.resolve_curve(&chain)?.in_frame(&map),
+            &Value::Null,
+            OpenClosure::Join,
+            None,
+            || {},
+            |_, _| {},
+        )
+    }
+}
+
 /// Resolve each STEP chain in its part frame and transform it to the setup
 /// frame. From `projected_contour` onward, only the directed geometry and
 /// the stock closure rule matter. Assemble all contours together so an inner
@@ -264,14 +303,39 @@ fn project_region(
     mut returns: Option<&mut Vec<ChainReturn>>,
 ) -> Result<Region2, String> {
     let project = crate::plan::setup_transform(surface.setup)?;
+    let source = surface
+        .part
+        .model
+        .as_ref()
+        .map(|_| crate::region::Source::new(surface.part))
+        .transpose()?;
     let mut contours = Vec::new();
     for (chain_index, chain) in chains.iter().enumerate() {
-        let curve = surface.part.resolve_curve(chain)?.in_frame(&project);
+        let mut curve = surface.part.resolve_curve(chain)?;
+        let mut tangent = None;
+        if let Some(source) = &source {
+            let route = source.route(chain, None)?;
+            let projection = crate::region::Projection::new(None, surface.finish_mm)?;
+            if chain.closed {
+                contours.push(route.planar(&project, projection)?);
+                continue;
+            }
+            if matches!(method, OpenClosure::Tangent | OpenClosure::Parallel) {
+                tangent = Some(route.directions(&project)?);
+            }
+            curve.points = route
+                .bounded(projection)?
+                .into_iter()
+                .map(|p| p.to_array())
+                .collect();
+        }
+        let curve = curve.in_frame(&project);
         let capture = surface.boundary.filter(|_| returns.is_some());
         contours.push(projected_contour(
             curve,
             &surface.setup["stock"],
             method,
+            tangent,
             || {
                 if let Some(capture) = capture {
                     capture.tie.set(Some(chain_index));
@@ -296,6 +360,7 @@ fn projected_contour(
     curve: DirectedCurve,
     stock: &Value,
     method: OpenClosure,
+    tangent: Option<[Point2; 2]>,
     tie: impl Fn(),
     record: impl FnOnce(Vec<Point2>, usize),
 ) -> Result<Contour2, String> {
@@ -312,7 +377,7 @@ fn projected_contour(
     } else if !curve.closed {
         let stock: crate::Bounds = serde_json::from_value(stock.clone())
             .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
-        close_to_stock(&mut points, stock, method, tie)?;
+        close_to_stock(&mut points, stock, method, tangent, tie)?;
     }
     let ring = contour(&points)?;
     if !curve.closed {
@@ -402,6 +467,7 @@ fn close_to_stock(
     points: &mut Vec<Point2>,
     stock: crate::Bounds,
     method: OpenClosure,
+    tangent: Option<[Point2; 2]>,
     tie: impl Fn(),
 ) -> Result<(), String> {
     if points.len() < 2 {
@@ -424,10 +490,12 @@ fn close_to_stock(
         return Err("Open pocket must lie within a nonempty stock rectangle.".into());
     }
     let last = points.len() - 1;
-    let directions = [
-        (points[0] - points[1]).normalize(),
-        (points[last] - points[last - 1]).normalize(),
-    ];
+    let directions = tangent.unwrap_or_else(|| {
+        [
+            (points[0] - points[1]).normalize(),
+            (points[last] - points[last - 1]).normalize(),
+        ]
+    });
     let ends = [points[0], points[last]];
     let hits = |dirs: [Point2; 2]| -> Result<[(f64, Point2); 2], String> {
         let hit = |p: Point2, d: Point2| {
@@ -545,8 +613,15 @@ mod tests {
             closed: true,
         };
         assert!(curve.planar_profile().is_err());
-        let projected =
-            projected_contour(curve, &Value::Null, OpenClosure::Tangent, || {}, |_, _| {}).unwrap();
+        let projected = projected_contour(
+            curve,
+            &Value::Null,
+            OpenClosure::Tangent,
+            None,
+            || {},
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(projected.signed_area(), 6.);
     }
 
@@ -561,6 +636,7 @@ mod tests {
             curve,
             &json!(blank()),
             OpenClosure::Tangent,
+            None,
             || panic!(),
             |points, end| {
                 assert_eq!(end, 2);
@@ -598,7 +674,7 @@ mod tests {
                 if reversed {
                     points.reverse();
                 }
-                close_to_stock(&mut points, blank(), method, || {}).unwrap();
+                close_to_stock(&mut points, blank(), method, None, || {}).unwrap();
                 let region = Region2::from_contours(vec![contour(&points).unwrap()], TOL).unwrap();
                 assert_eq!(region.signed_clearance(Point2::new(3., 5.)) > 0., !reversed);
                 assert_eq!(region.signed_clearance(Point2::new(8., 5.)) > 0., reversed);
@@ -612,8 +688,15 @@ mod tests {
             points: vec![[0., 0., 0.], [4., 0., 0.], [4., 3., 0.]],
             closed: false,
         };
-        let joined =
-            projected_contour(curve, &Value::Null, OpenClosure::Join, || {}, |_, _| {}).unwrap();
+        let joined = projected_contour(
+            curve,
+            &Value::Null,
+            OpenClosure::Join,
+            None,
+            || {},
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(joined.signed_area().abs(), 6.);
     }
 
@@ -627,18 +710,76 @@ mod tests {
             Point2::new(4., 6.),
         ];
         let mut tangent = original.clone();
-        assert!(close_to_stock(&mut tangent, blank(), OpenClosure::Tangent, || {}).is_err());
+        assert!(close_to_stock(&mut tangent, blank(), OpenClosure::Tangent, None, || {}).is_err());
         let mut closest = original.clone();
         assert!(
-            close_to_stock(&mut closest, blank(), OpenClosure::Closest, || {})
+            close_to_stock(&mut closest, blank(), OpenClosure::Closest, None, || {})
                 .unwrap_err()
                 .contains("equally close")
         );
         let mut parallel = original;
-        close_to_stock(&mut parallel, blank(), OpenClosure::Parallel, || {}).unwrap();
+        close_to_stock(&mut parallel, blank(), OpenClosure::Parallel, None, || {}).unwrap();
         let area = Region2::from_contours(vec![contour(&parallel).unwrap()], TOL).unwrap();
         assert!(area.signed_clearance(Point2::new(1., 5.)) > 0.);
         assert!(area.signed_clearance(Point2::new(1., 2.)) < 0.);
+    }
+
+    #[test]
+    fn the_same_rim_can_name_a_floor_or_independently_exclude_the_bore() {
+        let mut part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0], "stock":part.bbox});
+        let mut chains = part.face_chains(2).unwrap();
+        assert_eq!(chains.len(), 2);
+        // Keep the native edge and change the visual approximation only.
+        let bore = part.chain_steps(&chains[1]).unwrap()[0].0;
+        let samples = part.mesh["edges"][bore].as_array_mut().unwrap();
+        let last = samples.len() / 3 - 1;
+        let mut index = 0;
+        samples.retain(|_| {
+            let point = index / 3;
+            index += 1;
+            point == last || point % 2 == 0
+        });
+        let surface = SurfaceTargets::new(&part, &setup);
+        for reverse in [false, true] {
+            if reverse {
+                chains.reverse();
+                for wire in &mut chains {
+                    wire.reversed = !wire.reversed;
+                }
+            }
+            for (face, offset) in [(false, false), (true, false), (false, true)] {
+                let mut op = Operation {
+                    targets: Some(OperationTargets {
+                        faces: if face { vec![2] } else { Vec::new() },
+                        chains: chains.clone(),
+                        ..Default::default()
+                    }),
+                    ..Operation::new(OpKind::Roughing)
+                };
+                if offset {
+                    op.overrides.insert(BOUNDARY_OFFSET.into(), json!(0.125));
+                }
+                let resolved = geometry(&op, &[], &surface, Resolution::Roughing).unwrap();
+                assert_eq!(resolved["target_faces"], json!([2]));
+                if face || offset {
+                    let boundary: Region2 =
+                        serde_json::from_value(resolved["machining_boundary"]["area"].clone())
+                            .unwrap();
+                    assert!((boundary.signed_clearance(Point2::ZERO) + 2.5).abs() < 1e-9);
+                    assert!(boundary.signed_clearance(Point2::new(2.4999, 0.)) < 0.);
+                    assert!(boundary.signed_clearance(Point2::new(2.5001, 0.)) > 0.);
+                } else {
+                    assert!(resolved.get("machining_boundary").is_none());
+                    let area: Region2 =
+                        serde_json::from_value(resolved["roughing_region"].clone()).unwrap();
+                    assert!(area.signed_clearance(Point2::ZERO) > 2.5);
+                }
+            }
+        }
     }
 
     #[test]

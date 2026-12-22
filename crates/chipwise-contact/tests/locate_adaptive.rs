@@ -953,3 +953,84 @@ fn flat_ring(surface: TriMesh) {
         locator.locate(&query).unwrap().tip
     });
 }
+
+#[test]
+fn requested_refinement_shares_certification_limits_and_cancellation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let part = strips(&[Vec2::new(-2., 0.), Vec2::new(2., 0.)]);
+    let bvh = Bvh::new(&part);
+    let cutter = ball(0.5);
+    let locator = Locator::new(&bvh, &cutter, 0., &FINISH).unwrap();
+    let path = path_between(Vec3::ZERO, Vec3::X);
+    let guide = drop_guide(&path);
+    let options = coarse_options(1.);
+    let stop = AtomicBool::new(false);
+    let ordinary = locator
+        .sample_guide_until(&guide, &options, &FINISH, &stop, None)
+        .unwrap();
+    let mut calls = 0;
+    let same = locator
+        .sample_guide_refining_until(&guide, &options, &FINISH, &stop, None, &mut |_| {
+            calls += 1;
+            false
+        })
+        .unwrap();
+    assert_eq!(ordinary, same);
+    assert_eq!(calls, 1);
+    let mut queries = 0;
+    let finer = locator
+        .sample_guide_refining_until(
+            &guide,
+            &options,
+            &FINISH,
+            &stop,
+            Some(&mut queries),
+            &mut |[a, m, b]| {
+                assert_eq!(a.s.midpoint(b.s), m.s);
+                b.s - a.s > 0.26
+            },
+        )
+        .unwrap();
+    assert_eq!(queries, finer.stats.locate_queries);
+    assert!(queries > ordinary.stats.locate_queries);
+    assert_eq!(finer.intervals.len(), 4);
+    assert!(
+        finer
+            .intervals
+            .iter()
+            .all(|x| matches!(x, AdaptiveInterval::Certified { .. }))
+    );
+    for limit in [
+        AdaptiveOptions {
+            max_depth: 1,
+            ..options
+        },
+        AdaptiveOptions {
+            minimum_step: 0.5,
+            ..options
+        },
+    ] {
+        let incomplete = locator
+            .sample_guide_refining_until(&guide, &limit, &FINISH, &stop, None, &mut |_| true)
+            .unwrap();
+        assert_eq!(incomplete.stats.unresolved_intervals, 2);
+        assert_eq!(incomplete.intervals, [AdaptiveInterval::Unresolved; 2]);
+    }
+    queries = 0;
+    let cancelled = locator.sample_guide_refining_until(
+        &guide,
+        &options,
+        &FINISH,
+        &stop,
+        Some(&mut queries),
+        &mut |_| {
+            stop.store(true, Ordering::Relaxed);
+            true
+        },
+    );
+    assert!(matches!(
+        cancelled,
+        Err(chipwise_contact::ContactError::Stopped { .. })
+    ));
+    assert_eq!(queries, ordinary.stats.locate_queries);
+}
