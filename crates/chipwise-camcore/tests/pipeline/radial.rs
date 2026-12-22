@@ -201,3 +201,56 @@ fn contact_does_not_infer_a_level_field_from_custom_point_queries() {
     assert_eq!(error.kind, PlanErrorKind::ToleranceNotAchievable);
     assert!(error.message.contains("continuous height"));
 }
+
+#[test]
+fn empty_slope_band_needs_a_whole_drive_proof_in_the_actual_frame() {
+    // An axis-aligned box has no 45 degree facets. Tilting the chart
+    // changes that fact, even though no physical vertex or pose changed.
+    let band = Selection {
+        slope: Some((0.74, 0.81)),
+        ..Selection::default()
+    };
+    let ends = [-1., 1.].map(|x| Point3::new(x, 0., 0.));
+    let empty = solve(&chart(), ends, &band).unwrap_err();
+    assert_eq!(empty.kind, PlanErrorKind::RegionEmpty);
+    let tilted = PlaneChart::new(
+        Rigid::<Chart, Part>::from_rotation_translation(
+            DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4),
+            Vec3::ZERO,
+        )
+        .unwrap(),
+    );
+    let actual = solve(&tilted, ends, &band).unwrap();
+    assert_eq!(actual.passes.len(), 1);
+    // A chord leaving the actual facet cannot borrow that exclusion.
+    let unsupported = [ends[0], Point3::new(4.5, 0., 0.)];
+    let partial = solve(&tilted, unsupported, &band).unwrap();
+    assert_eq!(partial.passes.len(), 1);
+    let end = partial.passes[0].samples.last().unwrap();
+    assert!((end.tip.x - 4.).abs() < 1e-12);
+    assert!(matches!(
+        partial.trimmed.first_uncertain_track,
+        Some((27, _, chipwise_camcore::select::TrackBreak::Gap))
+    ));
+}
+
+#[test]
+fn cylinder_empty_band_requires_actual_coverage() {
+    // A line on the top of a box seen from a horizontal cylinder axis.
+    // The normal angle lies between zero and atan(1/2) on the whole line.
+    let cylinder = CylinderChart::with_seam(-2. * Vec3::Z, Unit3::X, 2., Unit3::Z).unwrap();
+    let line = |x| [-1., 1.].map(|y| Point3::new(x, y, 0.));
+    let band = Selection {
+        slope: Some((0.74, 0.81)),
+        ..Selection::default()
+    };
+    let excluded = solve(&cylinder, line(0.), &band).unwrap_err();
+    assert_eq!(excluded.kind, PlanErrorKind::MotionRemoved);
+    // Two measured poses and their incoming chord.
+    assert_eq!(excluded.outside_selection.unwrap().slope, 3);
+    // Same normal angles, but the line beyond the end has no support.
+    // The empty-band proof must not conceal this gap.
+    let missing = solve(&cylinder, line(5.), &band).unwrap_err();
+    assert_eq!(missing.kind, PlanErrorKind::ToleranceNotAchievable);
+    assert!(missing.outside_selection.is_none());
+}

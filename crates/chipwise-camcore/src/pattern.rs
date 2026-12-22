@@ -91,6 +91,11 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Progress into stock at this chart depth. Where cutter footprints
+    /// overlap, a lower numbered front must run before a higher one.
+    /// Passes on the same front and unrelated cuts impose no such order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_front: Option<u32>,
     /// Measured depth below the closed rim at a roughing component.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_cavity_depth_mm: Option<f64>,
@@ -126,6 +131,7 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            stock_front: None,
             closed_cavity_depth_mm: None,
             loop_seam: None,
             finish_link: None,

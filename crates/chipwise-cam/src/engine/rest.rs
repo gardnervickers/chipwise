@@ -42,6 +42,26 @@ use super::{
 
 pub(super) struct RestPlanner;
 
+/// The built-in rest recipe permits ramps and chooses their style.
+/// A clipped roughing offset can start with an arc, leaving no straight
+/// runway and no room for a helix. Follow the pass at the same grade
+/// before considering a different order. Never move the cleanup wall
+/// ahead of its stock front just to create an entry.
+pub(super) fn entry_styles(ramp_angle: f64, roughing: bool) -> Vec<EntryStyle> {
+    let mut styles = vec![
+        EntryStyle::RampAlongPass { ramp_angle },
+        EntryStyle::RampZigzag { ramp_angle },
+        EntryStyle::Helix {
+            radius_fraction: 0.2,
+            ramp_angle,
+        },
+    ];
+    if roughing {
+        styles.push(EntryStyle::RampFollowingPass { ramp_angle });
+    }
+    styles
+}
+
 impl NextPlanner for RestPlanner {
     fn plan(
         &self,
@@ -282,14 +302,7 @@ impl NextPlanner for RestPlanner {
                     ..Default::default()
                 },
                 entry: chipwise_camcore::link::EntryOptions {
-                    styles: vec![
-                        EntryStyle::RampAlongPass { ramp_angle },
-                        EntryStyle::RampZigzag { ramp_angle },
-                        EntryStyle::Helix {
-                            radius_fraction: 0.2,
-                            ramp_angle,
-                        },
-                    ],
+                    styles: entry_styles(ramp_angle, !finishing),
                     ..Default::default()
                 },
                 ..Default::default()

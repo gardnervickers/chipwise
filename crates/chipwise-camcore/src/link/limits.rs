@@ -114,17 +114,22 @@ impl Levels {
 
 impl Checks<'_, '_, '_> {
     pub(super) fn authorized(&self, motion: Motion, scope: Scope<'_>) -> Result<bool, PlanError> {
-        if let Some(level) = scope.current
-            && !self.permitted(motion, level)?
+        for level in [
+            scope.current,
+            scope.previous.filter(|previous| {
+                !scope
+                    .current
+                    .is_some_and(|current| std::ptr::eq(current, *previous))
+            }),
+        ]
+        .into_iter()
+        .flatten()
         {
-            return Ok(false);
-        }
-        if let Some(level) = scope.previous
-            && !scope
-                .current
-                .is_some_and(|current| std::ptr::eq(current, level))
-        {
-            return self.permitted(motion, level);
+            if !self.permitted(motion, level)? {
+                self.boundary_held
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                return Ok(false);
+            }
         }
         Ok(true)
     }

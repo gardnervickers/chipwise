@@ -228,7 +228,7 @@ impl RestRough<'_> {
             ContourClassifier::new(&level.front, -options.tolerance_mm * 0.1).map_err(geometry)?;
         let mut stock_front = level.front.clone();
         let mut result = Vec::new();
-        let mut append = |region: &Region2, allowed: &ContourClassifier<'_>| {
+        let mut append = |region: &Region2, allowed: &ContourClassifier<'_>, stock_front: u32| {
             for ring in region
                 .components()
                 .iter()
@@ -241,6 +241,7 @@ impl RestRough<'_> {
                         selection,
                         run,
                         height,
+                        stock_front,
                         spacing,
                         self.cut_feed,
                         &mut result,
@@ -256,7 +257,7 @@ impl RestRough<'_> {
                 break;
             }
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            append(&stock_front, &free)?;
+            append(&stock_front, &free, index as u32)?;
             stock_front = next_ring(&level.front, &stock_front, spacing, index, options).map_err(
                 |error| {
                     PlanError::new(
@@ -272,7 +273,7 @@ impl RestRough<'_> {
                 },
             )?;
         }
-        append(&level.free, &front)?;
+        append(&level.free, &front, count as u32 + 1)?;
         Ok(result)
     }
 }
@@ -599,12 +600,18 @@ fn append_ring(
     selection: &Selection,
     mut ring: Vec<Seg2>,
     height: f64,
+    stock_front: u32,
     spacing: f64,
     cut_feed: f64,
     result: &mut Vec<Pass>,
 ) -> Result<(), PlanError> {
     let ctx = residue.ctx;
-    let info = PassInfo::cut(result.len() as u32, height);
+    // Each offset assumes the swept strip of its predecessor. Keep
+    // this fact on every clipped run, including pose-filtered pieces.
+    let info = |id| PassInfo {
+        stock_front: Some(stock_front),
+        ..PassInfo::cut(id, height)
+    };
     let filtered_by_level = matches!(residue.settings.source,
         RestSource::Reference(tool) if tool.corner_radius_mm == 0.0);
     if matches!(selection.target, Target::WholePart)
@@ -633,7 +640,7 @@ fn append_ring(
             ring.rotate_left(seam);
         }
         result.push(Pass::Chart {
-            info,
+            info: info(result.len() as u32),
             path: ChartPath::new(ring),
             projection: Some(Projection::CheckOnlyAnalytic),
         });
@@ -644,7 +651,7 @@ fn append_ring(
     let flush = |samples: &mut Vec<PoseSample>, result: &mut Vec<Pass>| {
         if samples.len() > 1 {
             result.push(Pass::Poses {
-                info: PassInfo::cut(result.len() as u32, height),
+                info: info(result.len() as u32),
                 samples: std::mem::take(samples),
             });
         } else {

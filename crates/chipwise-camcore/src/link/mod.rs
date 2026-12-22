@@ -887,6 +887,7 @@ impl<'a> StandardLinker<'a> {
                     count: &count,
                     entry_gouge: AtomicU64::new(f64::NAN.to_bits()),
                     entry_held: std::sync::atomic::AtomicBool::new(false),
+                    boundary_held: std::sync::atomic::AtomicBool::new(false),
                     radius,
                     travel_clearance,
                 };

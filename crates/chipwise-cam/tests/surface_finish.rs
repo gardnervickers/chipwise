@@ -152,7 +152,8 @@ fn a_parallel_drive_face_reaches_its_rim_unless_it_also_bounds_the_tool() {
         if !boundary.is_null() {
             overrides.insert("boundary".to_owned(), boundary);
         }
-        let (planned, id) = plan_parallel(&part, job.clone(), faces[0], chains, overrides);
+        let (planned, id) =
+            parallel_with_entry_checks(&part, job.clone(), faces[0], chains, overrides);
         cut_curves(&planned, &id)
             .map(|curve| curve.end())
             .map(|p| {
@@ -202,7 +203,7 @@ fn parallel_bridges_closed_trims_unless_disabled_or_excluded_by_a_contour() {
         if let Some(enabled) = setting {
             overrides.insert("machine_over_openings".into(), json!(enabled));
         }
-        let (planned, id) = plan_parallel(&part, job.clone(), face, chains, overrides);
+        let (planned, id) = parallel_with_entry_checks(&part, job.clone(), face, chains, overrides);
         let mut nearest = f64::INFINITY;
         for curve in cut_curves(&planned, &id) {
             let count = (curve.length() / 0.1).ceil().max(1.0) as usize;
@@ -221,6 +222,67 @@ fn parallel_bridges_closed_trims_unless_disabled_or_excluded_by_a_contour() {
     assert!(over <= 0.52, "center of the cap missed by {over} mm");
     assert!((2.35..2.75).contains(&drive), "drive radius {drive}");
     assert!((5.25..5.75).contains(&bounded), "bounded radius {bounded}");
+}
+
+/// Keep drive-only requests unchanged. With a cutter boundary, exercise
+/// the same region first on uncleared stock without a cutting ramp, then
+/// with a clear stock top and finally with an explicitly permitted ramp.
+fn parallel_with_entry_checks(
+    part: &chipwise_cam::Part,
+    job: Job,
+    face: u64,
+    chains: Vec<chipwise_cam::GeometryChain>,
+    mut overrides: serde_json::Map<String, serde_json::Value>,
+) -> (Planned, String) {
+    if chains.is_empty() && !overrides.contains_key("boundary") {
+        return plan_parallel(part, job, face, chains, overrides);
+    }
+    for explicit in [false, true] {
+        if explicit {
+            overrides.insert("allow_finish_ramps".into(), json!(false));
+        }
+        let (refused, id) =
+            plan_parallel(part, job.clone(), face, chains.clone(), overrides.clone());
+        let outcomes = serde_json::to_value(&refused.operation_outcomes).unwrap();
+        let result = outcomes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == id)
+            .unwrap();
+        assert_eq!(result["status"], "refused", "{result}");
+        assert_eq!(result["planning_finding"]["code"], "plan.entry_blocked");
+        let diagnostic = &result["diagnostic"];
+        assert_eq!(diagnostic["stage"], "Linking");
+        assert_eq!(diagnostic["code"], "entry_blocked");
+        assert_eq!(diagnostic["entryBlock"], "boundary");
+        let reason = result["reason"].as_str().unwrap().to_lowercase();
+        for clue in ["selected boundary", "remaining stock", "clear an entry"] {
+            assert!(reason.contains(clue), "{reason}");
+        }
+        assert!(
+            refused
+                .programs
+                .iter()
+                .flat_map(|setup| &setup.toolpaths)
+                .all(|path| path.op.0 != id)
+        );
+    }
+    let mut blank = Job::default();
+    let chipwise_cam::Stock::Relative { z_max, .. } = &mut blank.stock else {
+        panic!("expected relative stock")
+    };
+    *z_max = 0.;
+    let flush = Planner::default()
+        .with_suggested_setups(part, blank)
+        .unwrap();
+    let (cleared, id) = plan_parallel(part, flush, face, chains.clone(), overrides.clone());
+    assert!(
+        cut_curves(&cleared, &id).next().is_some(),
+        "a clear entry must not require ramp permission"
+    );
+    overrides.insert("allow_finish_ramps".into(), json!(true));
+    plan_parallel(part, job, face, chains, overrides)
 }
 
 fn plan_parallel(

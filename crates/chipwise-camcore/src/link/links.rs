@@ -591,6 +591,9 @@ impl State {
             &[Approach::Normal]
         };
         checks.reset_avoid();
+        checks
+            .boundary_held
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.withdrawal_blocked.set(false);
         self.rejected_entry.set(None);
         let tag = tag(pass.info.id);
@@ -906,10 +909,13 @@ impl State {
         }
         // The diagnostic machine-free retry must not supply the candidate.
         let rejected = self.rejected_entry.get();
+        let boundary = checks
+            .boundary_held
+            .load(std::sync::atomic::Ordering::Relaxed);
         if let Some(error) = checks.machine_refusal(without_machine)? {
             return Ok(error);
         }
-        let mut error = checks.no_entry(start);
+        let mut error = checks.blocked_entry(start, boundary.then_some(EntryBlock::Boundary));
         match rejected {
             Some(RejectedEntry::Station(pose)) => {
                 if let Some(attempt) = error.entry_attempt.as_mut() {

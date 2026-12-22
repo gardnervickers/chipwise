@@ -537,8 +537,8 @@ fn selected_face_and_avoid_boundary_limit_cut_motion() {
             .all(|tip| tip.y <= -coupons::HALF_Y || tip.x >= coupons::HALF_X)
     );
 
-    // Cover the middle of the right edge. There is clearance on either end
-    // for the standard linker to use its fallback entry if necessary.
+    // Cover the middle of the right edge. The explicit tangent lead
+    // would enter stock over the keep-out before reaching the upper stub.
     let avoid = Region2::rectangle(Point2::new(1.45, -0.45), Point2::new(2.4, 0.45)).unwrap();
     let selection = Selection {
         avoid: vec![Avoid {
@@ -551,13 +551,34 @@ fn selected_face_and_avoid_boundary_limit_cut_motion() {
         }],
         ..selection
     };
-    let limited = plan(
+    let bounded = pattern(edges.clone(), selection.clone());
+    let error = plan(&case, &bounded, Rigid::identity(), &blank(case.stock)).unwrap_err();
+    assert_eq!(error.kind, pipeline::PlanErrorKind::NoAdmissibleEntry);
+    // Automatic chamfer leads can also arrive from the side.
+    let (limited, _) = plan_with_links(
         &case,
-        &pattern(edges.clone(), selection.clone()),
+        &bounded,
         Rigid::identity(),
         &blank(case.stock),
+        false,
+        false,
+        Chamfer::default_link_options(WIDTH),
     )
     .unwrap();
+    // The cleared side lead reaches the upper segment without crossing
+    // the keep-out. Both ends are above its Y maximum, as is the line.
+    assert!(limited.spans.iter().any(|span| {
+        let Span::ConstantAxis { moves, .. } = span else {
+            return false;
+        };
+        moves.iter().any(|movement| {
+            movement.kind == MoveKind::Lead
+                && matches!(movement.curve,
+                    Curve3::Line { from, to } if from.x > to.x && to.x > coupons::HALF_X
+                        && from.y > 0.45 && to.y > 0.45 && (to.y-from.y).abs() < 1e-9
+                )
+        })
+    }));
     let path_length: f64 = cut_moves(&selected).map(|m| m.curve.length()).sum();
     let limited_length: f64 = cut_moves(&limited).map(|m| m.curve.length()).sum();
     assert!(

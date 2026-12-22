@@ -546,6 +546,7 @@ pub(super) struct LinkDiagnostics<'a> {
     hit: Option<PoseHit>,
     avoid_hit: Option<AvoidHit<'a>>,
     entry_held: bool,
+    boundary_held: bool,
 }
 
 pub(super) struct Checks<'a, 'job, 'env> {
@@ -591,6 +592,9 @@ pub(super) struct Checks<'a, 'job, 'env> {
     /// Set when the part stopped a move only because an entry is held to
     /// less than the cut's tolerance.
     pub(super) entry_held: std::sync::atomic::AtomicBool,
+    /// A proposed connector lacked both permission and a proof of air.
+    /// Diagnostic only, reset before each piece's entry search.
+    pub(super) boundary_held: std::sync::atomic::AtomicBool,
 }
 
 fn cutter_offsets(axis: Vec3, radius: f64) -> impl Iterator<Item = Vec3> {
@@ -889,6 +893,7 @@ impl<'a> Checks<'a, '_, '_> {
                 .clone(),
             avoid_hit: self.avoid_hit(),
             entry_held: self.entry_held.load(Ordering::Relaxed),
+            boundary_held: self.boundary_held.load(Ordering::Relaxed),
         }
     }
 
@@ -899,6 +904,8 @@ impl<'a> Checks<'a, '_, '_> {
             *avoid.block.lock().unwrap_or_else(|e| e.into_inner()) = before.avoid_hit;
         }
         self.entry_held.store(before.entry_held, Ordering::Relaxed);
+        self.boundary_held
+            .store(before.boundary_held, Ordering::Relaxed);
     }
 
     /// The machine provider while link motions are checked against it. The

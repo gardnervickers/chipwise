@@ -1326,52 +1326,39 @@ fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
             .iter()
             .all(|motion| carriage(motion.to).distance(expected) < 1e-8)
     );
-    // The normal policy can raise past this projection. Restrict that search
-    // so the negative test models an obstruction with no higher parking pose.
+    // With room to retract the machine can park higher and clear the jaw.
     let passes =
         chipwise_kinematics::lower(&paths, &machine, &setup, &options, Some(&clearance)).unwrap();
-    let raised = passes
-        .items
-        .iter()
-        .find_map(|item| match item {
-            LoweredItem::Reposition(reposition)
-                if reposition
-                    .expanded
-                    .iter()
-                    .any(|motion| motion.from[3] != motion.to[3]) =>
-            {
-                Some(reposition.via)
-            }
-            _ => None,
-        })
-        .unwrap();
-    let original = clear
-        .items
-        .iter()
-        .find_map(|item| match item {
-            LoweredItem::Reposition(reposition)
-                if reposition
-                    .expanded
-                    .iter()
-                    .any(|motion| motion.from[3] != motion.to[3]) =>
-            {
-                Some(reposition.via)
-            }
-            _ => None,
-        })
-        .unwrap();
-    assert_ne!(raised, original);
-    let error = chipwise_kinematics::lower(
-        &paths,
-        &machine,
-        &setup,
-        &chipwise_kinematics::LowerOptions {
-            rewind_distance_mm: 0.001,
-            ..options
-        },
-        Some(&clearance),
-    )
-    .unwrap_err();
+    let parking = |program: &chipwise_kinematics::Lowered| {
+        program
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LoweredItem::Reposition(turn)
+                    if turn.expanded.iter().any(|m| m.from[3] != m.to[3]) =>
+                {
+                    Some(turn.via)
+                }
+                _ => None,
+            })
+            .expect("index reposition")
+    };
+    assert_ne!(parking(&passes), parking(&clear));
+    let restricted = chipwise_kinematics::LowerOptions {
+        rewind_distance_mm: 0.001,
+        ..options
+    };
+    // Restrict the lift and pin the physical winding. The holder crosses
+    // the jaw at +45° even though both endpoints are clear.
+    let exact = chipwise_kinematics::LowerOptions {
+        indexed_rotaries: BTreeMap::from([("a0".into(), start), ("a90".into(), end)]),
+        exact_index_windings: true,
+        ..restricted.clone()
+    };
+    assert_eq!((start[3], end[3]), (0., 90.));
+    assert!(clearance.pose_margin(park_tip, Unit3::new(half_turn_axis).unwrap()) < 0.);
+    let error =
+        chipwise_kinematics::lower(&paths, &machine, &setup, &exact, Some(&clearance)).unwrap_err();
     let chipwise_kinematics::LoweringError::RepositionBlocked { at } = error else {
         panic!("{error:?}");
     };
@@ -1382,6 +1369,91 @@ fn projecting_vise_jaw_blocks_the_middle_of_the_reposition() {
         "{at}, mid-turn tip {park_tip}"
     );
     eprintln!("jaw blockage at {at}");
+
+    // Without the physical pin the same restricted park can turn the other
+    // way. Check the whole emitted turn independently of path_clear and the
+    // rotation certificate. Half the part-frame chord plus the assembly
+    // radius times half the unwrapped angle bounds any material point's
+    // displacement from the midpoint, throughout each coordinated move.
+    let other = chipwise_kinematics::lower(&paths, &machine, &setup, &restricted, Some(&clearance))
+        .unwrap();
+    assert_eq!(parking(&other), parking(&clear));
+    // On this single table axis the tip rotates about the machine pivot.
+    // Each chord stays in the same enclosing ball. Include the gauge when
+    // bounding carriage travel between the stationary commanded endpoints.
+    let pivot = Point3::from_array(machine.rotaries()[0].pivot);
+    let extent = pivot.length() + tip(start).distance(pivot) + gauge;
+    assert!(
+        machine
+            .linear()
+            .iter()
+            .all(|j| j.contains(-extent) && j.contains(extent))
+    );
+    let mut joint = start;
+    let mut min_margin = f64::INFINITY;
+    for turn in other.moves().filter(|m| m.from[3] != m.to[3]) {
+        assert_eq!(turn.from, joint);
+        assert!(matches!(
+            turn.motion,
+            chipwise_kinematics::TcpMotion::Rapid | chipwise_kinematics::TcpMotion::Linear
+        ));
+        let next = turn.to;
+        assert!(next[3] < joint[3] && machine.rotaries()[0].travel.contains(next[3]));
+        assert!(carriage(next).distance(expected) < 1e-8);
+        assert!(pivot.length() + tip(next).distance(pivot) + gauge <= extent + 1e-8);
+        let mid = std::array::from_fn(|i| joint[i].midpoint(next[i]));
+        let sweep = tip(joint).distance(tip(next))
+            + clearance.clearance_radius_mm() * (joint[3] - next[3]).to_radians();
+        let margin = clearance.pose_margin(tip(mid), axis(mid)) - sweep / 2.;
+        assert!(margin > 0., "A{} to A{} margin {margin}", joint[3], next[3]);
+        min_margin = min_margin.min(margin);
+        joint = next;
+    }
+    eprintln!("reverse turn clearance at least {min_margin:.4} mm");
+    assert_eq!(joint[3], -270.);
+    assert!(tip(joint).distance(tip(end)) < 1e-8);
+    assert!(axis(joint).angle_to(&axis(end)) < 1e-9);
+
+    // The open negative turn is not available on a shorter-travel machine.
+    let mut limited = machine.machine().clone();
+    limited.rotaries[0].winding_limit_deg = Some(180.);
+    let limited = MachineModel::from_machine(&limited).unwrap();
+    let error = chipwise_kinematics::lower(&paths, &limited, &setup, &restricted, Some(&clearance))
+        .expect_err("the winding limit excludes the reverse turn");
+    assert!(matches!(
+        error,
+        chipwise_kinematics::LoweringError::RepositionBlocked { .. }
+    ));
+
+    drop(clearance);
+    drop(scene);
+
+    // Also obstruct the reverse turn, retaining the same reachable endpoints.
+    let reverse = other
+        .moves()
+        .find(|m| m.from[3] > -135. && m.to[3] <= -135.)
+        .unwrap();
+    let center = tip(reverse.to) + axis(reverse.to).get() * 4.6;
+    case.fixtures.push(
+        Fixture::box_from_bounds(
+            "opposite vise jaw",
+            center - Vec3::splat(0.28),
+            center + Vec3::splat(0.28),
+        )
+        .unwrap(),
+    );
+    let both = coupon_scene(&case);
+    let blocked =
+        chipwise_camcore::link::lowering_clearance(&both, &assembly, Some(&stock)).unwrap();
+    assert!(blocked.pose_margin(tip(start), axis(start)) > 0.);
+    assert!(blocked.pose_margin(tip(end), axis(end)) > 0.);
+    assert!(blocked.pose_margin(tip(reverse.to), axis(reverse.to)) < 0.);
+    let error = chipwise_kinematics::lower(&paths, &machine, &setup, &restricted, Some(&blocked))
+        .expect_err("both directions are blocked");
+    assert!(matches!(
+        error,
+        chipwise_kinematics::LoweringError::RepositionBlocked { .. }
+    ));
 }
 
 fn coupon_scene(case: &Case) -> chipwise_contact::ClearanceScene<'_> {

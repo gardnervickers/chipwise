@@ -59,8 +59,7 @@ pub struct IndexMoveContext<'a> {
 pub struct IndexEnd {
     /// Tool tip and axis in the part frame.
     pub pose: Pose,
-    /// The machine's joints there. The turn takes the nearest winding of
-    /// the next orientation from these.
+    /// The machine's joints there, including the physical rotary windings.
     pub joints: Joints,
 }
 
@@ -78,8 +77,8 @@ pub struct IndexMove {
     pub seconds: f64,
     /// The joints at the end of the approach.
     pub joints: Joints,
-    /// The rotary went the long way round because the nearest winding of
-    /// the next orientation was blocked.
+    /// At least one rotary turns more than half a revolution between
+    /// the two ends. This includes an explicitly requested long turn.
     pub long_way: bool,
 }
 
@@ -244,10 +243,9 @@ impl From<LoweringError> for IndexMoveError {
 /// surface, turn there, cross over, and approach along the new axis to
 /// `to`.
 ///
-/// The rotaries take the nearest winding of the next orientation. When that
-/// move is blocked, the rotary that turns the most is sent the other way
-/// round, if its travel allows, before the move is refused; the refusal is
-/// then the nearest winding's.
+/// Lowering selects and checks the winding from the supplied starting
+/// joints. It may take the complementary turn when the short one is
+/// blocked. An exact index in the lowering options stays pinned.
 ///
 /// With no `from` the move is the approach alone, from the safe surface
 /// above `to` along its axis, as at the start of an operation.
@@ -256,57 +254,18 @@ pub fn index_move(
     from: Option<IndexEnd>,
     to: Pose,
 ) -> Result<IndexMove, IndexMoveError> {
-    let nearest = attempt(context, from, to, None);
-    let (Err(refusal), Some(end)) = (&nearest, from) else {
-        return nearest;
-    };
-    if matches!(refusal, IndexMoveError::Invalid(_)) {
-        return nearest;
-    }
-    if let Some(joints) = other_winding(context, end, to)
-        && let Ok(planned) = attempt(context, from, to, Some(joints))
-    {
-        return Ok(IndexMove {
-            long_way: true,
-            ..planned
-        });
-    }
-    nearest.map_err(|refusal| match refusal {
-        IndexMoveError::Contact { at, .. } => match touched(context, end.pose, to) {
+    // Keep the lowerer's physical choice. Retrying with a synthetic
+    // index here would also replace a caller's explicit winding.
+    attempt(context, from, to).map_err(|error| match (error, from) {
+        (IndexMoveError::Contact { at, .. }, Some(end)) => match touched(context, end.pose, to) {
             Some((contact, at)) => IndexMoveError::Contact {
                 at,
                 contact: Some(Box::new(contact)),
             },
             None => IndexMoveError::Contact { at, contact: None },
         },
-        other => other,
+        (other, _) => other,
     })
-}
-
-/// The joints of the next orientation with the rotary that turns the most
-/// sent the other way round.
-fn other_winding(context: &IndexMoveContext<'_>, from: IndexEnd, to: Pose) -> Option<Joints> {
-    let nearest = crate::indexed::resolve(
-        context.machine,
-        context.setup,
-        Some(crate::indexed::Orientation::ToolAxis {
-            axis: to.axis.get().to_array(),
-            from: None,
-        }),
-        from.joints,
-    )
-    .ok()?
-    .joints;
-    let (slot, turn) = (3..6)
-        .map(|slot| (slot, nearest[slot] - from.joints[slot]))
-        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
-    if turn.abs() < 1e-9 {
-        return None;
-    }
-    let mut joints = nearest;
-    joints[..3].copy_from_slice(&to.tip.to_array());
-    joints[slot] -= 360.0 * turn.signum();
-    Some(joints)
 }
 
 /// What the assembly first touches on the move as asked for, and the tip
@@ -372,7 +331,6 @@ fn attempt(
     context: &IndexMoveContext<'_>,
     from: Option<IndexEnd>,
     to: Pose,
-    pinned: Option<Joints>,
 ) -> Result<IndexMove, IndexMoveError> {
     let (start, reason) = match from {
         Some(end) => (end.pose, RepositionReason::OrientationChange),
@@ -393,26 +351,11 @@ fn attempt(
         start_joints: from.map(|end| end.joints),
         ..context.setup.clone()
     };
-    // A pinned index sends the rotaries to those joints, whatever winding
-    // is nearest.
-    let pinned_options;
-    let options = match pinned {
-        Some(joints) => {
-            let mut options = context.options.clone();
-            options
-                .indexed_rotaries
-                .insert(context.op.0.clone(), joints);
-            options.exact_index_windings = true;
-            pinned_options = options;
-            &pinned_options
-        }
-        None => context.options,
-    };
     let lowered = lower(
         std::slice::from_ref(&path),
         context.machine,
         &setup,
-        options,
+        context.options,
         Some(context.clearance),
     )?;
     let reposition = lowered
@@ -443,7 +386,9 @@ fn attempt(
             .sum(),
         moves: reposition.expanded,
         joints,
-        long_way: false,
+        long_way: from.is_some_and(|start| {
+            (3..6).any(|i| (joints[i] - start.joints[i]).abs() > 180.0 + 1e-9)
+        }),
     })
 }
 
@@ -813,10 +758,57 @@ mod tests {
         };
         let planned = index_move(&context, Some(from), to).unwrap();
         assert!(planned.long_way);
-        assert!(
-            ((planned.joints[3] - from.joints[3]).abs() - 270.0).abs() < 1e-9,
-            "{:?}",
-            planned.joints
-        );
+        assert!((planned.joints[3] + 270.0).abs() < 1e-9);
+
+        // The short turn really is blocked. No operation-local retry may
+        // replace an explicit physical winding with the clear one.
+        let pinned = |angle| {
+            let mut options = options.clone();
+            options.exact_index_windings = true;
+            options
+                .indexed_rotaries
+                .insert(op.0.clone(), [0., 0., 0., angle, 0., 0.]);
+            index_move(
+                &IndexMoveContext {
+                    options: &options,
+                    ..context
+                },
+                Some(from),
+                to,
+            )
+        };
+        assert!(matches!(pinned(90.), Err(IndexMoveError::Contact { .. })));
+        let exact = pinned(-270.).unwrap();
+        assert!(exact.long_way);
+        assert_eq!(exact.moves, planned.moves);
+
+        // Turning from one full revolution farther on ends at +90, still
+        // a long turn. The winding at the end alone cannot tell us this.
+        let mut wound = from;
+        wound.joints[3] = 360.;
+        let shifted = index_move(&context, Some(wound), to).unwrap();
+        assert!(shifted.long_way);
+        assert!((shifted.joints[3] - 90.).abs() < 1e-9);
+
+        // Independently bound the assembly's travel about the midpoint
+        // of each commanded turn chord to verify the post really clears.
+        let kin = machine.kinematics(&setup).unwrap();
+        let tip = |q: Joints| Point3::new(q[0], q[1], q[2]);
+        let mut previous = from.joints;
+        for motion in &planned.moves {
+            assert_eq!(previous, motion.from);
+            let next = motion.to;
+            assert!(next[3] <= previous[3] && machine.rotaries()[0].travel.contains(next[3]));
+            if next[3] < previous[3] {
+                let mid = std::array::from_fn(|i| previous[i].midpoint(next[i]));
+                let axis = Unit3::new(kin.forward(mid).axis.into()).unwrap();
+                let travel = tip(previous).distance(tip(next))
+                    + clearance.clearance_radius_mm() * (previous[3] - next[3]).to_radians();
+                assert!(clearance.pose_margin(tip(mid), axis) > travel / 2.);
+            }
+            previous = next;
+        }
+        assert_eq!(previous, planned.joints);
+        assert_eq!(tip(previous), to.tip);
     }
 }

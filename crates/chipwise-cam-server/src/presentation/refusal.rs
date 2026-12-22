@@ -45,6 +45,7 @@ pub(crate) fn entry_detail(
     required_clearance_mm: Option<f64>,
 ) -> String {
     let mut detail = match block {
+        Some("boundary") => "An approach may meet remaining stock outside the selected boundary. Clear an entry opening first or choose an approach inside the boundary.".into(),
         Some("holder") => "Check shank or holder clearance at the start of this pass. Longer flutes move the shank back. Extra stickout moves the holder back.".into(),
         Some("withdrawal") => {
             let margin = required_clearance_mm.filter(|mm| *mm > 0.)
@@ -138,7 +139,17 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                     });
                 detail = format!("{finding} {detail}").trim_end().to_owned();
             }
-            if matches!(kind, "parallel" | "waterline" | "contour") {
+            if block == Some("boundary")
+                && spec_for_client(kind)
+                    .or_else(|| spec_for_display(kind))
+                    .is_some_and(|spec| {
+                        spec.settings
+                            .iter()
+                            .any(|field| field.client == "allowFinishRamps")
+                    })
+            {
+                actions.push(field("Review cutting ramps…", "allowFinishRamps"));
+            } else if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
                 if kind == chipwise_cam::spec::adaptive::KIND {
@@ -155,6 +166,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 detail = format!("{detail} {advice}").trim_start().to_owned();
             }
             match block {
+                Some("boundary") => "Entry blocked at the machining boundary",
                 Some("holder") => "Entry clearance is unverified",
                 Some("withdrawal") => "Retract clearance unverified",
                 _ if obstruction.is_some() && diagnostic["contactAt"].is_object() => {
@@ -707,6 +719,12 @@ mod tests {
         for (block, stock, title, explanation) in [
             (None, None, "No clear approach to the cut", ENTRY_ADVICE),
             (
+                Some("boundary"),
+                Some(0.2),
+                "Entry blocked at the machining boundary",
+                "remaining stock outside the selected boundary",
+            ),
+            (
                 Some("withdrawal"),
                 None,
                 "Retract clearance unverified",
@@ -736,7 +754,11 @@ mod tests {
             assert!(!detail.contains("99 mm"), "{info}");
             assert_eq!(
                 info["actions"],
-                json!([{"label":"Change depth limit…","field":"floorZ"}])
+                if block == Some("boundary") {
+                    json!([{"label":"Review cutting ramps…","field":"allowFinishRamps"}])
+                } else {
+                    json!([{"label":"Change depth limit…","field":"floorZ"}])
+                }
             );
         }
     }

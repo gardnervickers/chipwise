@@ -1015,3 +1015,50 @@ fn interruption_during_an_alternative_cannot_publish_an_earlier_result() {
         assert_eq!(result.unwrap_err().kind, PlanErrorKind::Cancelled);
     });
 }
+
+#[test]
+fn stock_front_order_constrains_only_dependent_visits_and_every_retry() {
+    let mut passes = [
+        row(80, 0., 0., -1.),
+        row(10, 0., 0.2, -1.),
+        row(20, 20., 0., -1.),
+        row(30, 0., 0.4, -1.),
+    ];
+    // IDs and proximity favour the later stock front. The last two
+    // strokes are independent by position and by shared front respectively.
+    for (p, front) in passes.iter_mut().zip([0, 1, 2, 0]) {
+        p.info.stock_front = Some(front);
+    }
+    with_env(&plane(), |job, env| {
+        for ordering in [
+            OrderingMode::ByRegion,
+            OrderingMode::ByDepth,
+            OrderingMode::ShortestLink,
+        ] {
+            let mut options = LinkOptions::default();
+            options.schedule.ordering = ordering;
+            let (schedule, _) = scheduled(&passes, job, env, &options).unwrap();
+            let sequence = pass_ids(&passes, &schedule.steps);
+            let at = |id| sequence.iter().position(|&p| p == id).unwrap();
+            assert!(
+                at(80) < at(10) && at(30) < at(10),
+                "{ordering:?} {sequence:?}"
+            );
+            let accepts = |indices: [usize; 4]| {
+                let trial = indices.map(|index| PieceOrder {
+                    index,
+                    reversed: false,
+                    start: Start::Fixed,
+                });
+                schedule
+                    .obligations
+                    .accepts(&trial, |_| true, |_, _| true, || Ok(()))
+                    .unwrap()
+            };
+            assert!(accepts([0, 3, 1, 2]));
+            assert!(accepts([2, 3, 0, 1]));
+            assert!(!accepts([0, 1, 3, 2]));
+            assert!(!accepts([3, 1, 0, 2]));
+        }
+    });
+}

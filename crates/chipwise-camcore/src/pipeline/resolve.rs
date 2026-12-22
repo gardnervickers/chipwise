@@ -414,6 +414,15 @@ pub(super) fn resolve_passes_with_joins(
             selected_level(job, env, job.depth, explicit_targets, &mut stats)?,
         );
     }
+    if selection::slope_excludes_drive(job, env)? {
+        return Err(PlanError::new(
+            &job.op,
+            Stage::Pattern,
+            None,
+            PlanErrorKind::RegionEmpty,
+            "No selected drive facet is in the requested slope range.",
+        ));
+    }
     let region = regions.get(&level_key(job.depth));
     pattern_ctx.region = region
         .and_then(|selection| selection.region.as_ref())

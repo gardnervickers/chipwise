@@ -81,6 +81,7 @@ fn steep_a_trunnion_hits_the_nose_and_reposition_raises_the_retract() {
     );
     let setup = Setup {
         start_joints: Some([0.0; 6]),
+        work_offset: Some([0.0; 3]),
         gauge_lengths: [("flat".into(), 15.0)].into(),
         ..Setup::default()
     };
@@ -170,33 +171,99 @@ fn steep_a_trunnion_hits_the_nose_and_reposition_raises_the_retract() {
         rewind_distance_mm: 0.001,
         ..LowerOptions::default()
     };
-    let error = lower(
-        std::slice::from_ref(&path),
-        &model,
-        &setup,
-        &limited,
-        Some(&provider),
-    )
-    .unwrap_err();
-    let LoweringError::MachineCollision {
-        at,
-        collision,
-        reposition: true,
-    } = error
-    else {
-        panic!("expected named reposition refusal, got {error}");
+    // The positive sweep must still fail if a physical index requires it.
+    let positive = LowerOptions {
+        indexed_rotaries: [(path.op.0.clone(), at(145.0))].into(),
+        exact_index_windings: true,
+        ..limited.clone()
     };
-    assert_eq!(at.op_id.0, "index");
-    assert_eq!(at.tip, collision.tip);
-    assert_eq!(collision.second, "trunnion lug");
-    let raised = lower(
-        std::slice::from_ref(&path),
-        &model,
-        &setup,
-        &LowerOptions::default(),
-        Some(&provider),
-    )
-    .unwrap();
+    let solve = |machine: &MachineModel, options: &LowerOptions| {
+        lower(
+            std::slice::from_ref(&path),
+            machine,
+            &setup,
+            options,
+            Some(&provider),
+        )
+    };
+    let blocked = |machine: &MachineModel, options: &LowerOptions, lug: &str| {
+        let error = solve(machine, options).unwrap_err();
+        let LoweringError::MachineCollision {
+            at,
+            collision,
+            reposition: true,
+        } = error
+        else {
+            panic!("expected named reposition refusal, got {error}");
+        };
+        assert_eq!(at.op_id.0, "index");
+        assert_eq!(at.tip, collision.tip);
+        assert_eq!(collision.first, "spindle_nose");
+        assert_eq!(collision.second, lug);
+        assert!(!collision.unresolved);
+    };
+    blocked(&model, &positive, "trunnion lug");
+
+    // The same tool direction is reachable by turning the other way. Check
+    // every emitted TCP chord, including retract and approach, with its own
+    // linearly interpolated tip and unwrapped angles.
+    let reverse = solve(&model, &limited).unwrap();
+    let [LoweredItem::Reposition(link)] = reverse.items.as_slice() else {
+        panic!("missing reverse turn")
+    };
+    assert!(matches!(link.via, Clearance::Sphere { radius: 2.0, .. }));
+    let mut previous = setup.start_joints.unwrap();
+    let point = |q: Joints| Vec3::new(q[0], q[1], q[2]);
+    for motion in &link.expanded {
+        let (from, to) = (motion.from, motion.to);
+        assert_eq!(from, previous);
+        assert!(to[3] <= from[3] && model.rotaries()[0].travel.contains(to[3]));
+        assert!(matches!(
+            motion.motion,
+            chipwise_kinematics::TcpMotion::Rapid | chipwise_kinematics::TcpMotion::Linear
+        ));
+        let (a, b) = (point(from), point(to));
+        assert!(b.x.abs() < 1e-9 && b.length() <= 2.0 + 1e-9);
+        let hit = checker.check_motion(
+            Some(&assembly),
+            &[],
+            15.0,
+            from,
+            to,
+            |t| a.lerp(b, t),
+            a.distance(b),
+            true,
+        );
+        assert!(hit.is_none(), "{from:?} to {to:?}: {hit:?}");
+        previous = to;
+    }
+    assert_eq!(point(previous), Point3::ZERO);
+    assert!((previous[3] + 215.0).abs() < 1e-9);
+    assert!(pose(previous[3]).axis.angle_to(&pose(145.0).axis) < 1e-9);
+
+    // Exclude the complementary turn, then block it independently with
+    // a second lug that sweeps through the spindle at A−90.
+    let mut bounded = model.machine().clone();
+    bounded.rotaries[0].winding_limit_deg = Some(180.0);
+    let bounded = MachineModel::from_machine(&bounded).unwrap();
+    let both = machine(
+        "xyza-table",
+        json!([
+            {"name": "trunnion lug", "mount": "A", "shape": "box",
+             "center": [6, 28, 0], "size": [3, 3, 3], "clearance_mm": 0.1},
+            {"name": "opposite lug", "mount": "A", "shape": "box",
+             "center": [6, -28, 0], "size": [3, 3, 3], "clearance_mm": 0.1}
+        ]),
+    );
+    blocked(&bounded, &limited, "trunnion lug");
+    blocked(&both, &limited, "trunnion lug");
+    let negative = LowerOptions {
+        indexed_rotaries: [(path.op.0.clone(), previous)].into(),
+        ..positive
+    };
+    blocked(&both, &negative, "opposite lug");
+
+    let raised = solve(&model, &LowerOptions::default()).unwrap();
     let scalar_scene = ClearanceScene::with_backend(ContactBackend::Scalar);
     let scalar_provider = Geometry {
         assembly: &tool,
@@ -214,6 +281,7 @@ fn steep_a_trunnion_hits_the_nose_and_reposition_raises_the_retract() {
         .unwrap()
     );
     assert_ne!(raised, unchanged);
+    assert!((raised.moves().last().unwrap().to[3] - 145.).abs() < 1e-9);
     let [LoweredItem::Reposition(link)] = raised.items.as_slice() else {
         panic!("missing reposition")
     };

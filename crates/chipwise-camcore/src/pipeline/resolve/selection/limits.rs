@@ -82,6 +82,27 @@ impl Run {
         at(self.chart, p).1.map(|n| self.normal.angle_to(&n))
     }
 
+    /// Strict separation, stronger than failure of the inclusion test.
+    /// On either side of the alignment station slope is monotone. An
+    /// interval straddling the band is not empty even if both ends miss.
+    pub(super) fn misses_slope(&self, range: (f64, f64), error: f64) -> bool {
+        if self.min_radius <= error {
+            return false;
+        }
+        let spread = chipwise_trig::asin(error / self.min_radius);
+        let mut below = true;
+        let mut above = true;
+        for t in [0., self.turns[1], 1.] {
+            let Some(angle) = self.slope(t) else {
+                return false;
+            };
+            let (lo, hi) = (angle - spread, angle + spread);
+            below &= hi < range.0 && !in_range(hi, range);
+            above &= lo > range.1 && !in_range(lo, range);
+        }
+        below || above
+    }
+
     pub(super) fn check(&self, selection: &Selection, error: f64) -> Result<(), TrackBreak> {
         let [near, align] = self.turns;
         if let Some(range) = selection.height {

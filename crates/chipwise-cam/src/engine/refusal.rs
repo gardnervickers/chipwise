@@ -333,6 +333,7 @@ impl NextPlanError {
                 }) => {
                     if let Some(block) = block {
                         let reason = match block {
+                            EntryBlock::Boundary => "boundary",
                             EntryBlock::Holder => "holder",
                             EntryBlock::Withdrawal { clearance_mm } => {
                                 diagnostic["requiredClearanceMm"] = json!(clearance_mm);

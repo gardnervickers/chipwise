@@ -83,6 +83,17 @@ fn stock_and_permission_are_independent_whole_motion_checks() {
         let denied = |result: Result<Move, PlanError>| {
             let error = result.expect_err("no alternative entry was offered");
             assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error:?}");
+            use chipwise_camcore::pipeline::{EntryBlock, LinkRefusal};
+            assert!(
+                matches!(
+                    error.link_refusal,
+                    Some(LinkRefusal::Entry {
+                        block: Some(EntryBlock::Boundary),
+                        ..
+                    })
+                ),
+                "{error:?}"
+            );
         };
         denied(extension(-3., -3.48, Inside, tilt));
         denied(extension(-3., -3.24, Center, tilt));

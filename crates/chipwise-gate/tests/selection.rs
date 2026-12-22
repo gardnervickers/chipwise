@@ -145,7 +145,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
     };
     let mount = Rigid::<Part, Part>::from_rotation_translation(tilt.inverse(), Vec3::ZERO).unwrap();
     let target_faces = ["finish".into()];
-    let selection = Selection {
+    let selected = |left| Selection {
         target: Target::Faces(vec![TARGET]),
         // Allow for the shift from a tilted ball's center to its witness on
         // the horizontal part while keeping tool centers on the finish side.
@@ -153,10 +153,10 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
             geometry: BoundaryGeometry::Chart(
                 Contour2::from_bulges(
                     &[
-                        [-1.995, -1.7, 0.0],
+                        [left, -1.7, 0.0],
                         [-0.005, -1.7, 0.0],
                         [-0.005, 1.7, 0.0],
-                        [-1.995, 1.7, 0.0],
+                        [left, 1.7, 0.0],
                     ],
                     true,
                     1e-9,
@@ -173,7 +173,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
         }],
         ..Selection::default()
     };
-    let slice = |selection: &Selection| {
+    let slice = |selection: &Selection, styles| {
         let selected = operation.with_selection(selection);
         let operation = selected.as_input();
         GateRun::run_twice(&Slice {
@@ -190,7 +190,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
             spacing_mm: PITCH,
             link_options: LinkOptions {
                 entry: chipwise_camcore::link::EntryOptions {
-                    styles: vec![EntryStyle::FromOutsideStock { max_distance: 8.0 }],
+                    styles,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -199,7 +199,31 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
         })
     };
 
-    let report = slice(&selection);
+    // With one-way rows, an outside-only approach would have to enter
+    // virgin stock to the left of the permitted tool centres.
+    let selection = selected(-1.995);
+    let outside = || EntryStyle::FromOutsideStock { max_distance: 8.0 };
+    let refused = slice(&selection, vec![outside()]).failure.unwrap();
+    assert_eq!(refused.stage, Stage::Link);
+    assert_eq!(
+        refused.plan_error.unwrap().kind,
+        chipwise_camcore::pipeline::PlanErrorKind::NoAdmissibleEntry
+    );
+    // Authorising the run-in beyond the blank makes the same style viable.
+    let open = slice(&selected(-2.9), vec![outside()]);
+    assert!(open.failure.is_none(), "{:?}", open.failure);
+    assert_eq!(open.stages.last(), Some(&Stage::Determinism));
+
+    // Keep the original tighter limit and explicitly offer an in-row runway.
+    let entries = || {
+        vec![
+            outside(),
+            EntryStyle::RampZigzag {
+                ramp_angle: 10.0_f64.to_radians(),
+            },
+        ]
+    };
+    let report = slice(&selection, entries());
     assert!(report.failure.is_none(), "{:?}", report.failure);
     assert_eq!(report.stages.last(), Some(&Stage::Determinism));
     assert_eq!(
@@ -213,12 +237,19 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
     );
     let path = report.canonical.unwrap();
     let mut checked_cuts = 0;
+    let mut checked_ramps = 0;
     for span in &path.spans {
         if let Span::ConstantAxis {
             axis: cut_axis,
             moves,
         } = span
         {
+            for motion in moves.iter().filter(|motion| motion.kind == MoveKind::Ramp) {
+                checked_ramps += 1;
+                for p in [motion.curve.start(), motion.curve.end()] {
+                    assert!((-1.995001..=-0.004999).contains(&p.x), "{p:?}");
+                }
+            }
             for motion in moves.iter().filter(|motion| motion.kind == MoveKind::Cut) {
                 checked_cuts += 1;
                 assert!(axis.angle_to(cut_axis) < 1e-9);
@@ -228,6 +259,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
         }
     }
     assert!(checked_cuts > 0);
+    assert!(checked_ramps > 0);
 
     // This witness is sensitive to the avoid offset even when face selection
     // still keeps cutter centers on the finish side of the coupon.
@@ -235,7 +267,7 @@ fn tilted_face_selection_preserves_avoided_stock_through_post_and_replay() {
         avoid: Vec::new(),
         ..selection
     };
-    let report = slice(&unprotected);
+    let report = slice(&unprotected, entries());
     assert_eq!(
         report.failure.as_ref().map(|failure| failure.stage),
         Some(Stage::Verify)

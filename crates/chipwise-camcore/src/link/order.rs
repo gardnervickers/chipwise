@@ -112,6 +112,11 @@ pub(super) fn stable_prefix_len(
     env: &PlanEnv<'_>,
     mode: OrderingMode,
 ) -> Result<usize, PlanError> {
+    // A later chunk can still contribute an earlier stock front at the
+    // same depth. A partial schedule cannot certify the final prefix.
+    if passes.iter().any(|p| p.info.stock_front.is_some()) {
+        return Ok(0);
+    }
     let axis = passes[0].samples[0].axis;
     if !passes
         .windows(2)
@@ -300,22 +305,26 @@ pub(super) fn scheduled<'a>(
     let depth_ordered = passes.windows(2).all(|pair| {
         pair[0].info.section != pair[1].info.section || pair[0].info.depth >= pair[1].info.depth
     });
+    let fronts = passes.iter().any(|p| p.info.stock_front.is_some());
+    let prepared = options.schedule.ordering == OrderingMode::AsPrepared
+        && passes.iter().any(|pass| pass.info.prepared_entry);
     let mode = if options.schedule.ordering == OrderingMode::AsPrepared {
-        if passes.iter().any(|pass| pass.info.prepared_entry) {
+        if prepared && !fronts {
             return finish(graph, given(), Regions::new(0));
         }
         OrderingMode::AsGiven
     } else {
         options.schedule.ordering
     };
-    if mode == OrderingMode::AsGiven && depth_ordered {
+    if mode == OrderingMode::AsGiven && depth_ordered && !fronts {
         return finish(graph, balance(given())?, Regions::new(0));
     }
     let by_region = matches!(
         mode,
         OrderingMode::ByRegion | OrderingMode::InsideOut | OrderingMode::OutsideIn
     );
-    let overlaps_matter = by_region
+    let overlaps_matter = fronts
+        || by_region
         || (mode != OrderingMode::ByDepth
             && pieces.windows(2).any(|pair| pair[0].depth != pair[1].depth));
     let mut regions = Regions::new(pieces.len());
@@ -339,30 +348,46 @@ pub(super) fn scheduled<'a>(
         // box around an outer contour also covers every feature inside it,
         // so by area the pieces' paths must come within two cutter radii.
         let reach = 2.0 * radius + env.tolerance.total();
-        let traces = (by_region && period == Vec2::ZERO && job.chart.uniform_metric()).then(|| {
-            passes
-                .iter()
-                .map(|pass| Trace::new(pass, job.chart, reach))
-                .collect::<Vec<_>>()
-        });
+        let traces = ((by_region || fronts) && period == Vec2::ZERO && job.chart.uniform_metric())
+            .then(|| {
+                passes
+                    .iter()
+                    .map(|pass| Trace::new(pass, job.chart, reach))
+                    .collect::<Vec<_>>()
+            });
         visit_overlaps(&footprints, period, |a, b| {
             env.cancellation.check(&job.op, Stage::Linking)?;
-            if traces
-                .as_ref()
-                .is_some_and(|traces| !traces[a].near(&traces[b], reach))
+            if (by_region || pieces[a].depth == pieces[b].depth)
+                && traces
+                    .as_ref()
+                    .is_some_and(|traces| !traces[a].near(&traces[b], reach))
             {
                 return Ok(());
             }
             if by_region {
                 regions.join(a, b);
             }
-            if pieces[a].depth > pieces[b].depth {
+            // Equal height does not imply equal stock. A later offset can
+            // assume an earlier sweep has already opened its cutting side.
+            // Record this in the graph used for the seed and every retry.
+            if pieces[a].depth == pieces[b].depth
+                && let (Some(x), Some(y)) = (passes[a].info.stock_front, passes[b].info.stock_front)
+            {
+                match x.cmp(&y) {
+                    std::cmp::Ordering::Less => graph.edge(a, b),
+                    std::cmp::Ordering::Greater => graph.edge(b, a),
+                    std::cmp::Ordering::Equal => {}
+                }
+            } else if !prepared && pieces[a].depth > pieces[b].depth {
                 graph.edge(a, b);
-            } else if pieces[b].depth > pieces[a].depth {
+            } else if !prepared && pieces[b].depth > pieces[a].depth {
                 graph.edge(b, a);
             }
             Ok(())
         })?;
+    }
+    if prepared {
+        return finish(graph, given(), regions);
     }
     if mode == OrderingMode::AsGiven && graph.respects_input() {
         return finish(graph, balance(given())?, regions);

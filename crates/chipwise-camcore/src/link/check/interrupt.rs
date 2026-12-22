@@ -168,6 +168,7 @@ fn run(
         travel_clearance: 2.,
         entry_gouge: AtomicU64::new(f64::NAN.to_bits()),
         entry_held: AtomicBool::new(false),
+        boundary_held: AtomicBool::new(false),
     };
     let motion = Motion::line(
         Point3::new(1., 2., 3.9),

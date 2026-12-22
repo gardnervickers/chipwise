@@ -12,7 +12,7 @@ use chipwise_camcheck::{
 use chipwise_camcore::{
     axis::{Admissible, Fixed},
     chart::PlaneChart,
-    link::{EntryStyle, LinkOptions, OrderingMode, StandardLinker, StockLinking},
+    link::{LinkOptions, OrderingMode, StandardLinker, StockLinking},
     pattern::Pattern,
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, Projection},
     select::{Selection, Target},
@@ -258,14 +258,7 @@ fn plan_coupon_with(
             ..Default::default()
         },
         entry: chipwise_camcore::link::EntryOptions {
-            styles: vec![
-                EntryStyle::RampAlongPass { ramp_angle },
-                EntryStyle::RampZigzag { ramp_angle },
-                EntryStyle::Helix {
-                    radius_fraction: 0.2,
-                    ramp_angle,
-                },
-            ],
+            styles: super::super::rest::entry_styles(ramp_angle, kind == "rest_rough"),
             ..Default::default()
         },
         ..Default::default()

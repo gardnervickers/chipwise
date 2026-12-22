@@ -152,9 +152,11 @@ impl FinishStockLimit {
     }
 }
 
-/// What keeps every entry from a piece, when the linker can tell.
+/// Evidence for a failed entry search. Different candidates can fail for different reasons.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EntryBlock {
+    /// A candidate could meet remaining stock beyond a machining limit.
+    Boundary,
     /// The tool cannot be lifted out of the end of the previous piece.
     Withdrawal {
         /// Extra stock margin required above the flutes, in millimetres.
@@ -168,6 +170,9 @@ impl EntryBlock {
     /// Explanation shared by general linking and finishing advice.
     pub fn explanation(self) -> &'static str {
         match self {
+            Self::Boundary => {
+                "An approach could not be verified clear of remaining stock outside the selected boundary. Clear an entry opening first or choose a cutting approach that stays inside the boundary."
+            }
             Self::Holder => {
                 "Could not verify shank or holder clearance at the start of the pass. Check flute length for shank clearance and stickout for holder clearance."
             }

@@ -168,7 +168,7 @@ impl PassResolver<'_, '_, '_> {
             && work.split_before.is_none()
             && work.split_after.is_none()
             && located.access.is_none()
-            && located.splits.iter().all(Option::is_none);
+            && (located.splits.iter().all(Option::is_none) || self.outside_slope_band(&located)?);
         let mut measured_out = 0;
         let mut pieces = Pieces::new(
             work.info,

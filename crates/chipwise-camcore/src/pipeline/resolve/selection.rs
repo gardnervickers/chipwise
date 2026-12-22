@@ -22,6 +22,73 @@ pub(super) const CONTACT_SPACING_MM: f64 = 0.25;
 const MAX_CHORD_DEPTH: u8 = 24;
 type CheckOnlySamples = (Vec<PoseSample>, Vec<f64>, Vec<usize>);
 
+/// A plane chart has one nominal normal everywhere. Every possible run,
+/// including one on a rim or an edge shared with another face, requires
+/// an eligible one-sided drive normal. If none exists, the slope band is
+/// empty before we try to lift a witness through an unrelated fold.
+/// Keep the ordinary trace whenever a candidate or uncertainty remains.
+pub(super) fn slope_excludes_drive(
+    job: &super::OpInput<'_>,
+    env: &super::PlanEnv<'_>,
+) -> Result<bool, PlanError> {
+    let selection = job.selection();
+    let Some(range) = selection.slope else {
+        return Ok(false);
+    };
+    let (Some(domain), Some(chart @ StandardChart::Plane(_))) =
+        (job.pattern.contact_domain(), job.chart.standard())
+    else {
+        return Ok(false);
+    };
+    let Some(axis) = limits::at(chart, Point3::ZERO).1 else {
+        return Ok(false);
+    };
+    let mut seen = false;
+    let mut check = |face| {
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        if !domain.is_bound(face) {
+            return Ok::<_, PlanError>(false);
+        }
+        for id in env
+            .part
+            .face_triangle_ranges(face)
+            .iter()
+            .cloned()
+            .flatten()
+        {
+            if id % 256 == 0 {
+                env.cancellation.check(&job.op, Stage::Pattern)?;
+            }
+            let Some(normal) = env.part.triangle_normal(id) else {
+                return Ok(false);
+            };
+            seen = true;
+            let slope = normal.angle_to(&axis);
+            if !slope.is_finite() || in_range(slope, range) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    match &selection.target {
+        Target::Faces(ids) => {
+            for &id in ids {
+                if !check(id)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Target::WholePart => {
+            for face in env.part.faces() {
+                if !check(face.id)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(seen)
+}
+
 /// A sample outside the selection. `measured` when the contact, slope,
 /// height or chart position that excludes it was found and lies outside its
 /// limit, not when it could not be found.
@@ -37,6 +104,50 @@ impl PassResolver<'_, '_, '_> {
         matches!(selection.target, Target::Faces(_))
             || selection.slope.is_some()
             || selection.height.is_some()
+    }
+
+    /// The trace that cut a chord at a slope limit can stop on the first
+    /// violation. To prove an empty band, cover every run independently,
+    /// including intervals behind that first violation. Never join them.
+    pub(super) fn outside_slope_band(&self, located: &super::Located) -> Result<bool, PlanError> {
+        use crate::select::Track;
+        let ResolveCtx { job, env, .. } = self.context;
+        let (Some(range), Some(model), Some(domain)) = (
+            job.selection().slope,
+            job.chart.standard(),
+            job.pattern.contact_domain(),
+        ) else {
+            return Ok(false);
+        };
+        if !located
+            .splits
+            .iter()
+            .all(|reason| *reason == Some(SplitReason::SlopeLimit))
+        {
+            return Ok(false);
+        }
+        let mut track = Track::default();
+        for pair in located.samples.windows(2) {
+            env.cancellation.check(&job.op, Stage::Contact)?;
+            let [Some(a), Some(b)] = [pair[0].contact, pair[1].contact] else {
+                return Ok(false);
+            };
+            let mut outside = true;
+            let complete = track.trace(
+                domain,
+                env.part_bvh,
+                [a, b],
+                env.tolerance.share(ToleranceStage::Contact),
+                |_, normal, ends, error| {
+                    outside &= limits::Run::new(model, ends, normal).misses_slope(range, error);
+                    Ok(())
+                },
+            );
+            if complete.is_err() || !outside {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn trace_contacts(

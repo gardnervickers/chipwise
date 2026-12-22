@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use chipwise_geom::{Curve3, Point3};
-use chipwise_toolpath::{CompensationSide, MoveKind};
+use chipwise_toolpath::{CompensationSide, MoveKind, ValidateOptions};
 
 use crate::pipeline::{CutAudit, PlanError, ResolvedPass, audit_cuts, resolved_curve};
 
@@ -106,6 +106,7 @@ fn preferred_station(
     end: Option<Point3>,
 ) -> Option<Station> {
     let target = start.or(end)?;
+    let continuity = ValidateOptions::default().continuity;
     if pass.samples.len() < 2 || !independent_loop(pass) || pass.info.finish_link.is_some() {
         return None;
     }
@@ -140,7 +141,7 @@ fn preferred_station(
         }
         let length = curve.length();
         let mut interior = |s: f64| {
-            if s > CURVE_EPS && length - s > CURVE_EPS {
+            if s > continuity && length - s > continuity {
                 // As in rotate(), an interior split has no contact witness.
                 offer(s, curve.point_at(s));
             }
@@ -253,6 +254,7 @@ pub(super) fn alternatives(pass: &ResolvedPass) -> impl Iterator<Item = Resolved
         })
         .collect();
     let stations = [0.125, 0.875, 0.25, 0.75, 0.375, 0.625, 0.5];
+    let continuity = ValidateOptions::default().continuity;
     let mut tried = Vec::new();
     stations
         .into_iter()
@@ -260,10 +262,10 @@ pub(super) fn alternatives(pass: &ResolvedPass) -> impl Iterator<Item = Resolved
         .chain(std::iter::once(middle))
         .filter_map(move |s| {
             let curve = |i: usize| resolved_curve(pass, i, &pass.samples[i..i + 2]);
-            let i = ends.partition_point(|&end| end <= s + CURVE_EPS);
+            let i = ends.partition_point(|&end| end <= s + continuity);
             let from = if i == 0 { 0.0 } else { ends[i - 1] };
             let to = *ends.get(i)?;
-            let at = if s - from > CURVE_EPS {
+            let at = if s - from > continuity {
                 s
             } else if i > 0 && smooth_join(curve(i - 1), curve(i)) {
                 // A circle represented by quadrants offers exactly the
@@ -324,6 +326,13 @@ fn rotate(pass: &ResolvedPass, i: usize, distance: f64) -> Option<ResolvedPass> 
 
     let curve = resolved_curve(pass, i, &pass.samples[i..i + 2]);
     let (head, tail) = split(curve, distance)?;
+    // Geometric subdivision can resolve distances too short to emit as
+    // individual moves. Check both actual lengths after rounding before
+    // exposing either half as a candidate. Keep the source cut intact.
+    let continuity = ValidateOptions::default().continuity;
+    if head.length() <= continuity || tail.length() <= continuity {
+        return None;
+    }
     if conformance::subdivision(curve, &[head, tail]) != Verdict::Conforms {
         return None;
     }

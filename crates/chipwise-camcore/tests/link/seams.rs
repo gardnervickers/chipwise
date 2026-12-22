@@ -647,3 +647,75 @@ fn an_exit_pick_cannot_lock_out_a_reachable_source_station() {
     }
     assert!(run(&[slab(-8., -8., 8., 8.)], true).is_err());
 }
+
+/// The nearest point can bisect an edge too close to a corner to encode
+/// both moves. Keep the source stroke and consider another legal station.
+#[test]
+fn automatic_seam_preserves_both_sides_of_the_continuity_limit() {
+    let mill = tool(CutterShape::Flat { diameter: 0.4 });
+    let rotation = DQuat::from_rotation_y(0.51);
+    let stock = AnalyticStock::new(
+        StockBlank::Cylinder {
+            start: rotation * Vec3::new(0., 0., -2.),
+            end: rotation * Vec3::new(0., 0., -0.65),
+            radius: 11.,
+        },
+        0.005,
+    )
+    .unwrap();
+    let row = rectangle(rotation, 0.);
+    let limit = ValidateOptions::default().continuity;
+    for before in [false, true] {
+        for factor in [0.5, 2.] {
+            let offset = factor * limit;
+            let target = rotation
+                * if before {
+                    Vec3::new(5. - offset, 0., 0.)
+                } else {
+                    Vec3::new(5., -offset, 0.)
+                };
+            let mut options = LinkOptions::default();
+            options.stock.linking = StockLinking::Incoming;
+            options.schedule.allow_reseam = true;
+            options.schedule.preferred_start = Some(target);
+            let (path, report) = linked_pattern(
+                &mill,
+                Some(&stock),
+                &[],
+                rotation,
+                options,
+                Some(&stock),
+                &row,
+            )
+            .unwrap();
+            assert!(report.omitted.is_empty());
+            let cuts: Vec<_> = fixed_moves(&path)
+                .filter(|m| m.kind == MoveKind::Cut)
+                .collect();
+            assert_eq!(
+                cuts.first().unwrap().curve.start(),
+                cuts.last().unwrap().curve.end()
+            );
+            let gap = cuts[0].curve.start().distance(target);
+            if factor > 1. {
+                assert!(gap < 1e-10);
+            } else {
+                assert!(gap > limit * 0.25);
+            }
+            // Each original edge has a distinct programmed feed. Count
+            // the directed travel on that edge even if the seam split it.
+            for pair in row.0.windows(2) {
+                let delta = pair[1].tip - pair[0].tip;
+                let mut along = 0.;
+                for m in cuts.iter().filter(|m| m.feed == pair[1].feed) {
+                    let v = m.curve.end() - m.curve.start();
+                    assert!(v.dot(delta) > 0. && v.cross(delta).length() < 1e-9);
+                    assert!((m.curve.start() - pair[0].tip).cross(delta).length() < 1e-9);
+                    assert!(m.curve.length() > limit);
+                    along += m.curve.length();
+                }
+                assert!((along - delta.length()).abs() < 1e-9);
+            }
+        }
+    }
+}
