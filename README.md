@@ -2,7 +2,7 @@
 
 Chipwise is a native Rust CAM library for three-, four- and five-axis machines. A host supplies the part, setup, stock, tools and machining intent. Chipwise plans the motion, simulates removal, checks the posted program and reports what each operation achieved or omitted.
 
-[Architecture](docs/kernel.md) · [Machining intent](docs/machining-intent.md) · [Workbench API](cam/API.md) · [Cutting data](docs-feeds-and-speeds.md) · [Validation](docs/integration.md)
+[Architecture](docs/kernel.md) · [Roadmap](docs/roadmap.md) · [Machining intent](docs/machining-intent.md) · [Workbench API](cam/API.md) · [Cutting data](docs-feeds-and-speeds.md) · [Validation](docs/integration.md)
 
 ## Run the STEP workbench
 
