@@ -6,6 +6,9 @@ mod slicer_client;
 #[path = "plan_preview/intent.rs"]
 mod intent;
 
+#[path = "plan_preview/outcome.rs"]
+mod outcome;
+
 use chipwise::{Engine, EngineOptions, Error, Part, PlanControl, PostRequest};
 use slicer_client::*;
 use std::sync::{Arc, Mutex};
@@ -82,6 +85,10 @@ fn unreachable_side_reports_a_refusal_without_a_path() {
     }));
     let plan = engine.plan(&doc, &control).unwrap();
     assert!(*refused.lock().unwrap());
+    let result = plan.outcome(ROTARY, FACE_SIDE).unwrap();
+    assert!(result.path.is_none() && result.omitted.is_none());
+    assert!(result.planning_finding.is_some() && !result.no_material_remaining);
+    assert!(plan.outcome(VISE, FACE_SIDE).is_none());
     assert!(
         plan.toolpaths(ROTARY)
             .iter()

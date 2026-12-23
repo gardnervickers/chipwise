@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { num } from '../lib/format.ts';
 import { surfacePatchPreview, type TargetInspection } from '../app/machiningTarget.ts';
+import { openPanel } from '../app/select.ts';
 import { S, viewport } from '../app/state.ts';
 import type { TargetFact } from '../types.ts';
 import { SURFACE_PATCH_COLOR } from '../../view/overlays.js';
@@ -26,7 +27,7 @@ function Facts({facts}: {facts: TargetFact[]}) {
   </dl>;
 }
 
-export function MachiningTargetView({inspection}: {inspection: TargetInspection | null}) {
+export function MachiningTargetView({inspection, plannedZ}: {inspection: TargetInspection | null, plannedZ?: number}) {
   const target = inspection?.target;
   // A setup or part replacement can publish its target before the mesh
   // arrives. Wait for the viewport's geometry to match the snapshot.
@@ -77,6 +78,16 @@ export function MachiningTargetView({inspection}: {inspection: TargetInspection 
           <Facts facts={group.facts} />
         </section>
       )}
+      {target?.exterior && !inspection.provisional && <>
+        {Number.isFinite(plannedZ) && <Facts facts={[
+          {label:'Deepest planned cut Z · whole operation', value:plannedZ!, unit:'mm'},
+        ]} />}
+        {target.exterior.viseLimited && <p class="note">
+          The vise limits exterior access. Pockets can run deeper.{' '}
+          {!S.preview && <button type="button" class="link"
+            onClick={() => openPanel({kind:'setup', id:target.setup, tab:'hold'})}>Review grip depth and clearance</button>}
+        </p>}
+      </>}
     </div>
   </details>;
 }

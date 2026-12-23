@@ -319,6 +319,15 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
         "summary": view.summary,
         "groups": view.groups,
     });
+    if let Target::Roughing(goal) = &intent.target
+        && let Some(stop) = goal.exterior_stop()
+    {
+        target["exterior"] = json!({
+            "requestedFloorZ":stop.requested_floor, "floorZ":stop.floor,
+            "bottomAllowance":stop.bottom_allowance, "tipZ":stop.tip_z(),
+            "viseLimited":stop.vise_limited(), "text":super::cut_outcome::exterior_text(stop),
+        });
+    }
     if let Target::Surface(goal) = &intent.target
         && !goal.patches.is_empty()
     {
@@ -606,15 +615,12 @@ fn walls(group: &WallIntent) -> Readout {
 fn roughing(goal: &RoughingIntent) -> Readout {
     let p = &goal.params;
     let mut facts = vec![
-        mm("Floor limit Z", p.floor),
+        mm("Overall floor limit Z", p.floor),
         mm("Wall stock", p.radial_allowance),
-        mm("Floor stock", p.bottom_allowance),
+        mm("Bottom allowance", p.bottom_allowance),
     ];
     if p.floor_allowance() > p.bottom_allowance {
         facts.push(mm("Minimum over flats", p.floor_allowance()));
-    }
-    if goal.vise_limited() {
-        facts.push(mm("Requested floor Z", goal.requested_floor));
     }
     if goal.reserve_holes {
         // A stepped hole can contribute more than one protected cylinder.
@@ -644,6 +650,15 @@ fn roughing(goal: &RoughingIntent) -> Readout {
     };
     facts.push(fact("Traversal", mode));
     let mut view = Readout::new(summary, facts);
+    if let Some(stop) = goal.exterior_stop() {
+        let mut rows = vec![mm("Requested floor Z", stop.requested_floor)];
+        if stop.vise_limited() {
+            rows.push(mm("Vise limit Z", stop.floor));
+            view.summary.push_str(" · Vise limits exterior");
+        }
+        rows.push(mm("Tip target Z", stop.tip_z()));
+        view.push(Some("Exterior · operation frame".into()), rows);
+    }
     if let Some(picked) = &goal.picks {
         view = view.sites(
             picked.floors().map(|floor| vec![mm("Tip stop Z", floor)]),

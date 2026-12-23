@@ -24,6 +24,7 @@ use crate::{
 
 mod calculator_notes;
 mod collision_clock;
+pub(crate) mod cut_outcome;
 mod diagnostics;
 mod machining_target;
 mod plan_warnings;
@@ -143,7 +144,7 @@ pub(crate) fn snapshot(
                     let outcome = planned.and_then(|plan| {
                         plan.operation_outcomes
                             .iter()
-                            .find(|outcome| outcome["id"] == op.id)
+                            .find(|outcome| outcome["id"] == op.id && outcome["setup"] == setup.id)
                     });
                     // A saved operation that did not load has no plan outcome.
                     let unloaded = (outcome.is_none() && op.status.as_deref() == Some("refused"))
@@ -186,11 +187,21 @@ pub(crate) fn snapshot(
                     // bore's exit has changed. Get its target from this plan only.
                     // Verification errors do not invalidate the planned operation.
                     if !stale && !working && op.enabled
-                        && let Some(target) = outcome.and_then(|row| row.intent())
-                        && target.setup == setup.id && target.operation == op.id
-                        && let Some(readout) = machining_target(target)
+                        && let Some(result) = planned.and_then(|plan| plan.outcome(&setup.id, &op.id))
                     {
-                        view["readouts"]["machiningTarget"] = readout;
+                        if let Some(readout) = result.intent.and_then(machining_target) {
+                            view["readouts"]["machiningTarget"] = readout;
+                        }
+                        if let Some(cuts) = result.omitted.filter(|cuts| !cuts.is_empty())
+                            && let gaps = &mut view["readouts"]["cutOmissions"]
+                            && let Some(summary) = cut_outcome::omitted_text(gaps)
+                        {
+                            gaps["summary"] = json!(summary);
+                            gaps["intervals"] = json!(cut_outcome::intervals(cuts));
+                        }
+                    }
+                    if stale && let Some(fields) = view["readouts"].as_object_mut() {
+                        fields.remove("cutOmissions");
                     }
                     if !stale && view["switchedOff"].is_string() && outcome.and_then(|row| row.planning_finding.as_ref()).is_some_and(|finding| finding.code.as_str() == "plan.no_strategy") {
                         view["switchedOff"] = json!("No strategy available yet.");
@@ -458,33 +469,9 @@ pub(crate) fn snapshot(
             notes.extend(speed_limit_notes(
                 setups.iter().flat_map(|setup| rows(&setup["ops"])),
             ));
-            // A cut the vise jaws hold above the bottom of the part leaves
-            // the rest of that side standing, which the toolpath's own
-            // height does not say. A note, not a warning: a one-setup vise
-            // job leaving the part's bottom is the ordinary case (Fusion
-            // does not warn of it either).
-            for setup in &setups {
-                let Some(bottom) = setup["partBounds"]["min"][2].as_f64() else {
-                    continue;
-                };
-                for view in rows(&setup["ops"]) {
-                    let (Some(name), Some(deepest)) =
-                        (view["name"].as_str(), view["zMin"].as_f64())
-                    else {
-                        continue;
-                    };
-                    if view["enabled"] == false
-                        || view["readouts"]["viseLimited"] != true
-                        || deepest - bottom <= 1e-6
-                    {
-                        continue;
-                    }
-                    let note = issue(
-                        "vise",
-                        &format!("{name}: stops at Z{deepest:.1}, above the vise jaws."),
-                        json!({"op":view["id"], "name":name}),
-                    );
-                    notes.push(note);
+            if !stale && !working {
+                for setup in &setups {
+                    notes.extend(rows(&setup["ops"]).filter_map(|view| vise_note(setup, view)));
                 }
             }
             plan_warnings::append(
@@ -2632,6 +2619,38 @@ fn merge_left_out(labels: &DiagnosticLabels, notes: &mut Vec<Value>) {
     }
 }
 
+fn vise_note(setup: &Value, view: &Value) -> Option<Value> {
+    if view["enabled"] == false || view["status"] != "generated" {
+        return None;
+    }
+    let name = view["name"].as_str()?;
+    let target = &view["readouts"]["machiningTarget"];
+    if target["kind"] == spec::OpKind::Roughing.as_str() {
+        // An interior pocket can reach deeper than the exterior. Only
+        // the resolved exterior objective can identify its restriction.
+        let side = &target["exterior"];
+        if side["viseLimited"] != true {
+            return None;
+        }
+        return Some(issue(
+            "vise",
+            &format!("{name}: {}", side["text"].as_str()?),
+            json!({"op":view["id"], "setup":target["setup"], "name":name}),
+        ));
+    }
+    // A profile has its own vise constraint and planned depth in setup Z.
+    let bottom = setup["partBounds"]["min"][2].as_f64()?;
+    let deepest = view["zMin"].as_f64()?;
+    if view["readouts"]["viseLimited"] != true || deepest - bottom <= 1e-6 {
+        return None;
+    }
+    Some(issue(
+        "vise",
+        &format!("{name}: stops at Z{deepest:.1}, above the vise jaws."),
+        json!({"op":view["id"], "name":name}),
+    ))
+}
+
 fn issue(kind: &str, text: &str, target: Value) -> Value {
     json!({"kind":kind, "text":text, "target":target})
 }
@@ -2789,6 +2808,31 @@ mod tests {
     use super::*;
     use chipwise_cam::spec::OpKind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_profile_depth_cannot_substitute_for_an_exterior_objective() {
+        let setup = json!({"partBounds":{"min":[0,0,-10]}});
+        let mut view = json!({
+            "enabled":true, "status":"generated", "name":"Cut", "id":"op", "zMin":-7,
+            "readouts":{"viseLimited":true}
+        });
+        assert!(vise_note(&setup, &view).is_some());
+        view["zMin"] = json!(-10);
+        assert!(vise_note(&setup, &view).is_none());
+        view["zMin"] = json!(-7);
+        let target = &mut view["readouts"]["machiningTarget"];
+        target["kind"] = json!(OpKind::Roughing.as_str());
+        assert!(vise_note(&setup, &view).is_none(), "selected work");
+        view["readouts"]["machiningTarget"]["exterior"] =
+            json!({"viseLimited":false,"text":"Intentional leave"});
+        assert!(vise_note(&setup, &view).is_none(), "an unrestricted floor");
+        view["readouts"]["machiningTarget"]["exterior"] =
+            json!({"viseLimited":true,"text":"Outside limited to Z-3"});
+        let note = vise_note(&setup, &view).unwrap();
+        assert_eq!(note["text"], "Cut: Outside limited to Z-3");
+        view["enabled"] = json!(false);
+        assert!(vise_note(&setup, &view).is_none());
+    }
 
     #[test]
     fn inherited_draft_parameters_follow_the_selected_recipe_and_operation() {

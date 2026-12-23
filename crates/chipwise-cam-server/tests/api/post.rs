@@ -109,6 +109,93 @@ fn cli_post_refuses_an_operation_of_an_unknown_kind() {
     assert!(!program.exists());
 }
 
+#[test]
+fn cli_posts_one_scoped_warning_when_the_vise_limits_adaptive_depth() {
+    let directory = tempfile::tempdir().unwrap();
+    let step = directory.path().join("pocket.step");
+    let job_file = directory.path().join("pocket.json");
+    let program = directory.path().join("pocket.ngc");
+    let model = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
+    fs::write(&step, model).unwrap();
+    let part = chipwise_cam::analyse_step(model).unwrap();
+    let mut job = json!({
+        "schema_version": 2,
+        "step": {"filename": "pocket.step", "sha256": part.sha256},
+        "units": "mm", "material": "aluminum", "machine": "generic-mill",
+        "postprocessor": "linuxcnc",
+        "post_options": {"g28": false, "units": "mm", "pathMode": "off"},
+        "stock": {"kind": "relative", "xMin": 0, "xMax": 0, "yMin": 0, "yMax": 0, "zMin": 0, "zMax": 0},
+        "setups": [{
+            "id": "top", "work_offset": "G54",
+            "axes": {"x": {"direction": [1, 0, 0]}, "z": {"direction": [0, 0, 1]}},
+            "origin": {"reference": "stock", "xy": "min_min", "z": "top"},
+        }],
+        "operations": [{
+            "id": "7739fe1e-f244-4df5-86d7-3bcd84fe7f00", "setup": "top", "enabled": true,
+            "kind": "roughing", "command": "clear_material", "method": "adaptive",
+            "name": "Coupon adaptive", "order": 0, "targets": {},
+            "overrides": {
+                "tool": "em4", "floor_z_mm": -8, "radial_allowance_mm": 0.25,
+                "bottom_allowance_mm": 0.25, "stepover_mm": 0.6, "stepdown_mm": 1.5,
+                "feed_mm_min": 450, "plunge_mm_min": 120, "spindle_rpm": 7000,
+            },
+        }],
+    });
+    let post = |job: &Value| {
+        fs::write(&job_file, serde_json::to_vec(job).unwrap()).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
+            .arg("post")
+            .arg(&step)
+            .arg("--job")
+            .arg(&job_file)
+            .arg("--out")
+            .arg(&program)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{stderr}");
+        assert!(fs::metadata(&program).unwrap().len() > 0);
+        stderr
+    };
+    let limited = post(&job);
+    assert_eq!(
+        limited.matches("Vise limits the exterior floor").count(),
+        1,
+        "{limited}"
+    );
+    assert!(
+        limited.contains("warning: pocket-setup1.ngc / Coupon adaptive: Vise limits the exterior floor to Z-4.000 mm in the operation frame (requested Z-8.000 mm, before 0.250 mm bottom allowance)."),
+        "{limited}",
+    );
+    assert!(
+        limited.contains("Exterior tip target Z-3.750 mm"),
+        "{limited}"
+    );
+    // The interior reaches its own deeper shelf, so the whole-path minimum
+    // is not evidence of access beside the vise.
+    job["setups"][0]["fixture"] = json!("vise");
+    job["setups"][0]["vise"] = json!({"gripDepth":6.145});
+    job["stock"] = json!({"kind":"relative","xMin":2,"xMax":2,"yMin":2,"yMax":2,"zMin":0,"zMax":0});
+    job["operations"][0]["overrides"]["floor_z_mm"] = json!(-6);
+    let mixed = post(&job);
+    assert_eq!(
+        mixed.matches("Vise limits the exterior floor").count(),
+        1,
+        "{mixed}"
+    );
+    assert!(mixed.contains("Exterior tip target Z-2.605 mm"), "{mixed}");
+    assert!(
+        mixed.contains("whole operation in setup coordinates Z-3.7500 mm"),
+        "{mixed}"
+    );
+    job["setups"][0]["vise"] = json!({"gripDepth":5});
+    job["stock"] = json!({"kind":"relative","xMin":0,"xMax":0,"yMin":0,"yMax":0,"zMin":0,"zMax":0});
+    job["operations"][0]["overrides"]["floor_z_mm"] = json!(-3);
+    let clean = post(&job);
+    assert!(!clean.contains("Vise limits the exterior floor"), "{clean}");
+    assert!(!clean.contains("Stock left:"), "{clean}");
+}
+
 /// Post the saved job through the web workbench and the CLI library entry
 /// and require one decision: the same blocked reasons, or the same NC.
 async fn assert_web_and_cli_release_agree(

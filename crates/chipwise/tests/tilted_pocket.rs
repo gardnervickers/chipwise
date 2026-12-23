@@ -129,7 +129,10 @@ fn rough(machine: &str) -> Verification {
     op.overrides.insert("ramp_mm_min".into(), json!(RAMP));
     op.overrides.insert("ramp_angle_deg".into(), json!(3.75));
     let second = job.duplicate_operation(&first).unwrap();
-    let document = Document::new(part, job);
+    for op in &mut job.operations {
+        op.name = "Clear stock".into();
+    }
+    let mut document = Document::new(part, job);
     let engine = Engine::new(EngineOptions::default());
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
     let repeat = plan
@@ -140,10 +143,16 @@ fn rough(machine: &str) -> Verification {
         .unwrap();
     assert_eq!(repeat["status"], "skipped", "{repeat:?}");
     assert_eq!(repeat["diagnostic"]["code"], "no_material_remaining");
+    let repeat = plan.outcome(&id, &second).unwrap();
+    assert!(repeat.no_material_remaining);
+    assert!(repeat.path.is_none() && repeat.omitted.is_none());
+    assert!(repeat.planning_finding.is_none());
     let [path] = plan.toolpaths(&id) else {
         panic!("only the first roughing should cut")
     };
     assert_eq!(path.op.0, first);
+    assert!(plan.outcome(&id, "Clear stock").is_none());
+    assert_eq!(plan.outcome(&id, &first).unwrap().path, Some(path));
     let (mut flat, mut pocket, mut helix) = (false, false, false);
     for span in &path.spans {
         let (tool, moves) = match span {
@@ -190,5 +199,21 @@ fn rough(machine: &str) -> Verification {
             );
         }
     }
+    // Both operations have the same display name. Removing the first
+    // changes the second from already clear to the only retained path.
+    document.edit(|job| job.operations.retain(|op| op.id != first));
+    let edited = engine.plan(&document, &PlanControl::default()).unwrap();
+    assert!(edited.outcome(&id, &first).is_none());
+    let surviving = edited.outcome(&id, &second).unwrap();
+    assert!(!surviving.no_material_remaining);
+    assert_eq!(surviving.path.unwrap().op.0, second);
+    let fresh = Engine::new(EngineOptions::default())
+        .plan(&document, &PlanControl::default())
+        .unwrap();
+    let expected = fresh.outcome(&id, &second).unwrap();
+    assert_eq!(surviving.intent, expected.intent);
+    assert_eq!(surviving.path, expected.path);
+    assert_eq!(surviving.omitted, expected.omitted);
+    assert!(plan.outcome(&id, &second).unwrap().no_material_remaining);
     verification
 }

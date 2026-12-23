@@ -12,7 +12,8 @@ use chipwise_stockview::{StockBuilder, StockView};
 use chipwise_toolpath::Toolpath;
 
 pub use chipwise_cam::{
-    CancellationToken, DraftGeometry, PlanBuilt, PlanWarning, PlanWarningCode, WarningTarget,
+    CancellationToken, DraftGeometry, PlanBuilt, PlanWarning, PlanWarningCode, RetainedOperation,
+    WarningTarget,
 };
 
 use crate::{Document, Error, Rev, strategy::Registry};
@@ -326,11 +327,13 @@ impl Plan {
     /// for a refusal, an unresolved operation or a provider without a target.
     /// The actual linked cuts and omissions are reported separately.
     pub fn intent(&self, setup: &str, operation: &str) -> Option<&crate::intent::MachiningIntent> {
-        self.planned
-            .operation_outcomes
-            .iter()
-            .filter_map(chipwise_cam::OperationOutcome::intent)
-            .find(|goal| goal.setup == setup && goal.operation == operation)
+        self.outcome(setup, operation)?.intent
+    }
+
+    /// The operation's retained objective, path and gaps, or its empty or
+    /// refused result. None for an unknown setup/operation pair.
+    pub fn outcome(&self, setup: &str, operation: &str) -> Option<RetainedOperation<'_>> {
+        self.planned.outcome(setup, operation)
     }
 
     /// The physical fixed index selected for this operation, in the machine's

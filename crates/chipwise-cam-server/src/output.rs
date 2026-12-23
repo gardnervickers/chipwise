@@ -15,11 +15,11 @@ use crate::presentation::{self, DiagnosticLabels};
 use chipwise::release::{self, Candidate, HeldBy, Hold, ReplayEvidence};
 use chipwise_finding::FindingEvidence;
 
-use chipwise::post::{failure_finding, post_setup_reusing};
 pub(crate) use chipwise::post::{
     Lowering, PostHeader, clean_stem, lookup, post_setup_with_lowering, post_work_offset,
     program_file_name, program_number, setup_index, tcp_options,
 };
+use chipwise::post::{failure_finding, post_setup_reusing};
 
 /// The workbench's name for each of a setup's operations.
 pub(crate) fn operation_names(
@@ -210,6 +210,7 @@ pub fn post(
     let mut numbers = BTreeSet::new();
     let mut wear_registers = BTreeSet::new();
     let mut limitations = BTreeSet::new();
+    let mut cut_warnings = Vec::new();
     let mut held_files = Vec::new();
     let mut held = Vec::new();
     for setup in &planned.programs {
@@ -267,6 +268,7 @@ pub fn post(
                 limitations.extend(posted.warnings.iter().cloned());
 
                 // What the post wrote, held or not: its sections and facts.
+                let first_section = sections.len();
                 sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
                 let mut info = json!({
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
@@ -289,6 +291,13 @@ pub fn post(
                     wear_registers.extend(posted.wear_registers.iter().copied());
                     info["url"] = json!(format!("{}/{name}", file_base.trim_end_matches('/')));
                     file_infos.push(info);
+                    cut_warnings.extend(posted_cut_warnings(
+                        planned,
+                        &decision,
+                        &labels,
+                        &sections[first_section..],
+                        &name,
+                    ));
                     files.push((name.clone(), posted.text));
                 }
                 // The replay holds such a program with its own finding; the
@@ -301,10 +310,7 @@ pub fn post(
                             departure.degrees, departure.line
                         ),
                     ),
-                    _ => (
-                        "pass",
-                        "Program readback matches lowered motion".to_owned(),
-                    ),
+                    _ => ("pass", "Program readback matches lowered motion".to_owned()),
                 };
                 let mut check = json!({
                     "id":format!("{}-readback", setup.setup), "status":status, "setup":setup.setup,
@@ -357,13 +363,15 @@ pub fn post(
             json!({"number":number, "description":description})
         })
         .collect();
+    let mut warnings = listed(&issues, "warn");
+    warnings.extend(cut_warnings);
     let mut response = json!({
         "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
         "skippedSetups":skipped_setups,
         "toolNumbers":numbers, "programTools":program_tools,
         "export":{"state":state, "eligible":!files.is_empty(), "decisions":decisions,
             "blockedReasons":blockers, "limitations":limitations,
-            "warnings":listed(&issues, "warn")},
+            "warnings":warnings},
     });
     if !blockers.is_empty() {
         response["export"]["heldBy"] = json!(held_by);
@@ -383,6 +391,75 @@ pub fn post(
         decisions,
         held,
     })
+}
+
+/// Only emitted operations of a released file. An omission or changed
+/// objective remains advisory and cannot affect the release decision.
+fn posted_cut_warnings(
+    planned: &Planned,
+    decision: &release::SetupDecision,
+    labels: &DiagnosticLabels,
+    sections: &[Value],
+    file: &str,
+) -> Vec<Value> {
+    use presentation::cut_outcome::{exterior_text, intervals, omitted_text};
+    let mut warnings = Vec::new();
+    for outcome in &planned.operation_outcomes {
+        let Some(operation) = outcome["id"].as_str().filter(|id| {
+            outcome["setup"] == decision.setup
+                && decision
+                    .operations
+                    .iter()
+                    .any(|op| op.id == *id && op.emitted)
+        }) else {
+            continue;
+        };
+        let Some(result) = planned.outcome(&decision.setup, operation) else {
+            continue;
+        };
+        let name = labels.operation(operation).unwrap_or(operation);
+        let mut warn = |title: &str| {
+            warnings.push(json!({
+                "text": format!("{file} / {name}: {title}"), "title": title,
+                "target": {"op": operation, "setup": decision.setup},
+            }));
+        };
+        if let Some(chipwise_cam::intent::Target::Roughing(goal)) = result.intent.map(|i| &i.target)
+            && let Some(stop) = goal.exterior_stop().filter(|stop| stop.vise_limited())
+        {
+            let mut text = exterior_text(stop);
+            if let Some(z) = sections
+                .iter()
+                .find(|row| row["op"] == operation)
+                .and_then(|row| row["bottomZMm"].as_f64())
+            {
+                text.push_str(&format!(
+                    " Decoded minimum for the whole operation in setup coordinates Z{z:.4} mm."
+                ));
+            }
+            warn(&text);
+        }
+        if let Some(cuts) = result.omitted.filter(|cuts| !cuts.is_empty())
+            && let Some(summary) = omitted_text(&outcome["cutOmissions"])
+        {
+            warn(&summary);
+            for gap in intervals(cuts) {
+                if let Some(text) = gap["text"].as_str() {
+                    warn(text);
+                }
+            }
+        }
+        // Keep the planner's significance threshold for routine corner residue.
+        if let Some(text) = outcome["stockLeft"]["text"].as_str() {
+            let location: Option<[f64; 3]> =
+                serde_json::from_value(outcome["stockLeft"]["xyzPart"].clone()).ok();
+            match location {
+                Some([x, y, z]) => warn(&format!("{text} near part X{x:.2}, Y{y:.2}, Z{z:.2} mm")),
+                None => warn(text),
+            }
+        }
+    }
+    warnings
 }
 
 /// The open issues of one severity as the Issues list words them: what
@@ -595,6 +672,30 @@ pub fn setup_sheet(
             .flatten()
         {
             omit_null(op, "reason");
+            // Only the current operation projection can supply these. The
+            // sheet already reads its posted depth from the checked section.
+            let Some(readouts) = op.get_mut("readouts").filter(|v| v.is_object()) else {
+                continue;
+            };
+            let gaps = &readouts["cutOmissions"];
+            let notes: Vec<_> = [
+                &readouts["machiningTarget"]["exterior"]["text"],
+                &gaps["summary"],
+            ]
+            .into_iter()
+            .chain(presentation::rows(&gaps["intervals"]).map(|gap| &gap["text"]))
+            .filter(|value| value.is_string())
+            .cloned()
+            .collect();
+            if !notes.is_empty() {
+                let mut current = readouts["notes"].take();
+                if let Some(items) = current.as_array_mut() {
+                    items.extend(notes);
+                    readouts["notes"] = current;
+                } else {
+                    readouts["notes"] = Value::Array(notes);
+                }
+            }
         }
     }
     for fixture in job

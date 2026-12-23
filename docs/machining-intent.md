@@ -176,6 +176,29 @@ same mouth. For a through bore, `stock_exit_z` records the measured exit when
 backing had to be sampled. A counterbore remains a counterbore in
 `MachiningIntent::kind` even when its seat is cut by helical interpolation.
 
+Use `Plan::outcome(setup, operation)` to inspect the retained operation.
+The lookup returns `None` for an unknown pair. A known operation can have a
+`planning_finding` and no path. Only an explicit stock skip sets
+`no_material_remaining`. Without a path, `omitted` is unknown. With a path,
+an empty slice means the linker recorded no omissions. Inspect
+`adaptive_gaps` separately for stock left within a scheduled level.
+
+For `Target::Roughing(goal)`, `goal.exterior_stop()` distinguishes the
+whole-stock exterior from selected or bounded work. Compare its
+`requested_floor`, effective `floor` and `tip_z()` in the operation frame.
+The tip target adds the intentional bottom allowance once. Grip and
+clearance can raise the exterior floor even when an interior pocket goes
+deeper. Compare path tips in that frame before drawing conclusions about
+depth. A single minimum over the entire path cannot establish wall coverage.
+
+An omitted section can have an exact `interval` on a directed source
+piece. Keep `piece_index`, `reversed`, and both (curve, fraction) stations.
+A detail marked `counted_in_band` already contributes to the band count.
+An absent interval leaves its extent unknown. Samples on rejected curves
+and witnesses on blocked approaches can describe different points. See
+the [client examples](../crates/chipwise/tests/plan_preview/outcome.rs)
+for a vise edit, a deeper pocket and a partially linked finish.
+
 Use `strategy::builtin(kind).plan(input.with_generator(...), chain)` to replace
 generation while reusing the selected operation's resolver. The callback gets
 the target, the request context and the original chain. Supply the pattern,

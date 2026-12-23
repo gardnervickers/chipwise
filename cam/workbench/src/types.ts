@@ -28,6 +28,14 @@ export interface MachiningTarget {
   tool: string;
   summary: string;
   groups: TargetGroup[];
+  exterior?: {
+    requestedFloorZ: number;
+    floorZ: number;
+    bottomAllowance: number;
+    tipZ: number;
+    viseLimited: boolean;
+    text: string;
+  };
   surfacePatchCount?: number;
   surfacePatchMesh?: SurfacePatchMesh;
 }

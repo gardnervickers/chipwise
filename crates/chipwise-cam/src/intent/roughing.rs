@@ -50,7 +50,49 @@ pub struct RoughingIntent {
     pub fine_stepdown: Option<f64>,
 }
 
+/// Programmed exterior stop in the operation chart, in millimetres. This
+/// identifies a scheduling limit, even if an interior level goes deeper.
+/// A stop alone says nothing about the presence of stock or delivery.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExteriorStop {
+    /// Whole-stock floor before the vise constraint.
+    pub requested_floor: f64,
+    /// Exterior floor before bottom allowance.
+    pub floor: f64,
+    /// Intentional stock above the floor, independent of vise access.
+    pub bottom_allowance: f64,
+}
+
+impl ExteriorStop {
+    pub fn vise_limited(self) -> bool {
+        self.floor > self.requested_floor
+    }
+
+    /// Target tip elevation, including the programmed allowance once.
+    pub fn tip_z(self) -> f64 {
+        self.floor + self.bottom_allowance
+    }
+}
+
 impl RoughingIntent {
+    /// Whole-stock clearing includes the outside of the part. A selected
+    /// floor, bounded region or rest area need not include that objective.
+    /// Keep the vise's side limit independent of deeper interior stops.
+    pub fn exterior_stop(&self) -> Option<ExteriorStop> {
+        if self.picks.is_some() || self.region.is_some() || self.centre_limit.is_some() || self.rest
+        {
+            return None;
+        }
+        let requested = self.requested_floor;
+        Some(ExteriorStop {
+            requested_floor: requested,
+            floor: self
+                .side_floor()
+                .map_or(requested, |side| requested.max(side)),
+            bottom_allowance: self.params.bottom_allowance,
+        })
+    }
+
     /// Outer bound for level generation. Use the picked levels to narrow
     /// this bound at each elevation, including their individual stops.
     pub fn clearing_region(&self) -> Option<&Region2> {
@@ -65,6 +107,8 @@ impl RoughingIntent {
         self.vise.as_ref().map(|vise| vise.limit)
     }
 
+    /// Does the vise set the overall floor? Interior pockets can make this
+    /// false even while the outside is limited. See [Self::exterior_stop].
     pub fn vise_limited(&self) -> bool {
         self.params.floor > self.requested_floor && Some(self.params.floor) == self.side_floor()
     }

@@ -125,6 +125,25 @@ Repeated sites share a group when their facts agree. Labels and summaries
 are presentation text. Keep authored selections in `targets`. Discard
 readouts when the revision changes or the plan is no longer current.
 
+Whole-stock roughing can supply `readouts.machiningTarget.exterior`.
+Its `requestedFloorZ` and effective `floorZ` are operation-frame levels
+before the intentional `bottomAllowance`, in mm. The exterior tip target
+`tipZ` includes that allowance once. `viseLimited` identifies a raised
+exterior floor. Check grip depth and clearance in Workholding. A picked
+pocket alone has no exterior objective. Compare `tipZ` with the linked
+path in the same frame. `readouts.heights.used.bottom.z` describes the
+whole operation and can include deeper interior cuts.
+
+For a retained path with known omissions, `readouts.cutOmissions` includes
+a `summary`, a section `count`, `causes` and the known `intervals`. Each
+interval identifies a zero-based source `piece`, traversal `reversed`,
+`start` and `end` as [curve index, fraction along the directed curve],
+a refusal `code`, optional witness `xyzPart` in part mm and display `text`.
+The piece end is [number of curves, 0]. Counts include these details.
+There can be omitted sections without exact intervals. `tracesPart` is
+a bounded sample of tool tips in part mm. Show separate dots. Neither
+an empty interval list nor a refused operation proves complete coverage.
+
 Planner warnings in `readiness.notes` carry a stable `warningCode` on each
 target. An operation warning has `op`, a feature warning has `feature`, and
 a job warning has neither. For grouped notes, read each entry in `targets`.
@@ -832,8 +851,11 @@ this job revision. When current verification links it to a finding,
 The printed checks may group equal lines, move a note to an operation or
 limit the number shown. The JSON retains the individual targets. A warning
 without targets can carry a `count`. Use the job readiness state for the
-overall status. The shorter `export.warnings` list is a display summary
-from Issues and does not supply additional setup sheet targets.
+overall status. The shorter `export.warnings` list summarizes Issues and
+reports vise-limited exterior floors, omitted sections and significant
+adaptive stock left by emitted operations in released programs. The CLI
+prints these warnings too. A decoded minimum here covers the entire
+operation in setup coordinates. These observations do not decide release.
 
 When nothing is released, `chipwise-cam post` and the library's
 `Error::Blocked` list every hold of every held setup with its setup and,

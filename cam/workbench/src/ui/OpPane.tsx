@@ -289,6 +289,11 @@ function RejectedCuts({op, setup}: {op:any, setup:string}) {
     {causes.map(({code, color, points, label}) => <p key={code} class="note">
       {points.length > 0 && <span aria-hidden="true" style={{color}}>● </span>}{label}
     </p>)}
+    {op.status === 'generated' && omitted.intervals?.length > 0 && <details>
+      <summary>Omitted intervals ({omitted.intervals.length})</summary>
+      <p class="note">Piece and curve numbers start at zero. Positions are fractions along the directed curve.</p>
+      {omitted.intervals.map((gap: {text:string}, i:number) => <p class="note" key={i}>{gap.text}</p>)}
+    </details>}
     {first && <details>
       <summary>First omitted cut section</summary>
       {first.location && <p class="note">{first.location}</p>}
@@ -466,7 +471,8 @@ export function OpPane({op: raw}: {op: any}) {
       <Status op={op} kind={kind} />
       {/* Edits can retire and replace a target while the pointer is still
           over a picker. Keep all changing readouts below the controls. */}
-      <MachiningTargetView key={JSON.stringify([S.jobId, raw.id])} inspection={machiningTarget} />
+      <MachiningTargetView key={JSON.stringify([S.jobId, raw.id])} inspection={machiningTarget}
+        plannedZ={currentPath ? op.readouts?.heights?.used?.bottom?.z : undefined} />
       {(readouts.length > 0 || notes.length > 0) && <div class="sec"><details><summary>Cutting data</summary><div class="stack" style={{marginTop:'8px'}}>
         {readouts.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
         {notes.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}
