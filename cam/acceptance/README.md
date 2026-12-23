@@ -1,5 +1,7 @@
 # CAM trial acceptance checker
 
+
+For independent generated-part checks against a supplied CAM server build, see the [CAM reliability benchmark](reliability/README.md).
 Use the [CAM acceptance metrics workflow](metrics/README.md) for the camcheck coupons, baseline review, fast checks and try-out server refresh.
 
 Use the [persona trial harness](trials/README.md) to prepare a round and score the downloaded programs.
