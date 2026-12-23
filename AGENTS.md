@@ -26,12 +26,16 @@ Delegate each independent engineering problem to one owner in a fresh context. S
 - Honor Gardner's model and budget choices. Report unavailable models before substituting. Check usage at dispatch and milestones, protect the requested reserve, and wait for handoffs between decisions. Stop experiments that no longer inform a decision.
 - For a [shared interface](docs/kernel.md#blind-caller-review), give the designer two different uses. Reserve another privately. After the contract freezes, have an independent consumer try it through the documented API. Check uncertainty and refusal. Keep the regression.
 
+## Run on NixOS
+
+- Run routine builds, tests, type checks, benchmarks, browser trials and release checks on the [NixOS workstation](docs/integration.md#run-from-the-mac). From the Mac use `python3 scripts/workstation.py -- COMMAND ...`. The coordinator schedules the shared slot. If it is busy, queue the work. If it is unreachable, diagnose access and report the blocker. Never silently switch hosts.
+- Keep the Mac for editing, coordination and viewing results. Build or test there only when the behavior requires macOS or Gardner requests it. Use one private temporary output directory, keep incremental compilation off, and remove the output after preserving any needed evidence. Avoid a separate Cargo cache per worktree.
+- Verify the Git revision and complete source manifest on the test host. Include new inputs explicitly. Trial tests read `HEAD`, and source checks can pick up stray `._` files from Mac archives.
+- [Clean up each run](docs/integration.md#workstation-cleanup). Bound temporary server lifetimes, preserve jobs and evidence, and release owned processes and scratch space at handoff. Identify any live review left for Gardner and how to stop it.
+
 ## Integrate once
 
 - Owners run focused checks. Designate one owner to run the [integrated suite](docs/integration.md#integrated-evidence) once on the combined candidate. Record the exact tree, host, exceptions and results. Rerun when tested inputs change.
-- Prefer the NixOS workstation for new builds, tests and benchmarks. Coordinate capacity before dispatch. Use the Mac for local interactions, platform-specific checks or when the workstation is unavailable or busy.
-- Before a remote run, verify the Git revision and the complete source file list on the test host. Trial tests read `HEAD`, and source checks can pick up stray `._` files from Mac archives.
-- [Clean up each run](docs/integration.md#workstation-cleanup). Bound temporary server lifetimes, preserve jobs and evidence, and release owned processes and scratch space at handoff. Identify any live review left for Gardner and how to stop it.
 
 ## Work one problem to a conclusion
 

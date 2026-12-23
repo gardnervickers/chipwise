@@ -47,4 +47,6 @@ Point `FUSION_CAM_CONFIG_ROOT` at the external configuration checkout for local 
 
 ## Evaluate a change
 
+For Chipwise development from the Mac, [run builds and tests on the NixOS workstation](docs/integration.md#run-from-the-mac). The runner includes pending edits and keeps build output on the workstation.
+
 Use [browser trials](cam/acceptance/trials/README.md#exploratory-trials) for discoverability, [saved jobs](docs/trials/channel-trials.md) for repeatability and [paired measurements](docs/benchmarks.md) for performance. [Research](docs/research/README.md) records experiments and comparison data. Run `nix develop -c scripts/check.sh` for the integrated suite.

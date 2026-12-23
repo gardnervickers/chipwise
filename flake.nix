@@ -28,6 +28,8 @@
           shellHook = ''
             export CARGO_BUILD_JOBS="''${CARGO_BUILD_JOBS:-8}"
             export RUST_TEST_THREADS="''${RUST_TEST_THREADS:-8}"
+          '' + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+            export CARGO_INCREMENTAL="''${CARGO_INCREMENTAL-0}"
           '';
         };
       in {
