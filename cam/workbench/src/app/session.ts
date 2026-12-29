@@ -708,7 +708,11 @@ export async function pickProduct(product: number, name: string) {
   if (S.job?.settings?.machine?.profileId) openPanel({kind:'bodies', role:'part'});
 }
 
-async function compare(model: {file?: File, product?: number, name: string}) {
+export async function compareMeshLimit(meshLimitMm: number | null) {
+  await compare({meshLimitMm, name:S.job?.file?.name ?? 'the model'});
+}
+
+async function compare(model: {file?: File, product?: number, meshLimitMm?: number | null, name: string}) {
   const id = S.jobId;
   if (!id) return;
   if (S.panel?.kind !== 'model') openPanel({kind:'model'});
@@ -745,7 +749,7 @@ export async function useModel() {
   redraw();
   try {
     const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
-    const {jobId} = await api.reimport(S.jobId!, {file:r.file, product:r.product}, true);
+    const {jobId} = await api.reimport(S.jobId!, {file:r.file, product:r.product, meshLimitMm:r.meshLimitMm}, true);
     if (request !== opening || pending !== S.reimport) return false;
     // The toolpaths keep their ids on the new model, so a marked issue is
     // looked for again in its plan.
@@ -758,7 +762,7 @@ export async function useModel() {
     S.swapBack = {from:jobId, to:before.id, name:before.name};
     S.mark = mark;
     syncMark();
-    toast(`The job is on ${r.name} now`);
+    toast(r.meshLimitMm !== undefined ? 'Model mesh resolution updated' : `The job is on ${r.name} now`);
     return true;
   } catch (error: any) {
     if (request !== opening || pending !== S.reimport) return false;

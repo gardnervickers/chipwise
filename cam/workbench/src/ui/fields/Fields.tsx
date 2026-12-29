@@ -169,8 +169,10 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   }
   if (field.type === 'number') {
     // A length linked to a pick (a depth or reach) reads as the pick.
-    const shown = bad?.text ?? (value == null ? '' : linkedText(value) ?? num(value, 3));
-    const placeholder = state.awaitingInitialValue ? 'Updating…' : state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
+    const display = (amount: unknown) => field.numberFormat === 'roundTrip' ? String(amount) : num(amount, 3);
+    const shown = bad?.text ?? (value == null ? '' : linkedText(value) ?? display(value));
+    const fallback = state.calc ?? field.default;
+    const placeholder = state.awaitingInitialValue ? 'Updating…' : fallback == null ? field.unsetLabel ?? '' : display(fallback);
     const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
     // Typed live, a whole number in range is sent when the typing pauses.
     const read = (text: string) => field.shareOf ? readFeed(field, text, ctx.values) : readText(field, text);

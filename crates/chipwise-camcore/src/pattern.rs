@@ -495,6 +495,21 @@ impl Pattern for ParallelLines {
     }
 
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.generate_rows(ctx, |_, _, _| Ok(None))
+    }
+}
+
+impl ParallelLines {
+    /// Clip caller-spaced rows with the same boundaries, direction and pass
+    /// numbering as the fixed raster. The callback receives the chart origin
+    /// at the region's bounding-box center, unit transverse direction and full
+    /// projected width. Return increasing signed chart offsets relative to that
+    /// origin or `None` for the ordinary centered stepover.
+    pub fn generate_rows(
+        &self,
+        ctx: &PatternCtx<'_>,
+        schedule: impl FnOnce(Point2, Vec2, f64) -> Result<Option<Vec<f64>>, PlanError>,
+    ) -> Result<Vec<Pass>, PlanError> {
         let invalid = |message| ctx.error(PlanErrorKind::InvalidInput, message);
         let resolution = |message| ctx.error(PlanErrorKind::ToleranceNotAchievable, message);
         if !(self.angle.is_finite()
@@ -560,10 +575,25 @@ impl Pattern for ParallelLines {
 
         let mut passes = Vec::new();
         let mut crossings = Vec::new();
-        let rows = count as usize;
+        let offsets = schedule(origin, across, width)?;
+        let rows = offsets.as_ref().map_or(count as usize, Vec::len);
+        if let Some(offsets) = &offsets
+            && (rows >= 1_000_000
+                || offsets
+                    .iter()
+                    .any(|x| !x.is_finite() || x.abs() > 0.5 * width)
+                || offsets.windows(2).any(|w| w[1] - w[0] <= epsilon))
+        {
+            return Err(resolution(
+                "Raster rows must be distinct, ordered and within the region bounds.",
+            ));
+        }
         for row in 0..rows {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            let offset = (row as f64 - (rows - 1) as f64 / 2.0) * step;
+            let offset = match &offsets {
+                Some(offsets) => offsets[row],
+                None => (row as f64 - (rows - 1) as f64 / 2.0) * step,
+            };
             let line_origin = origin + offset * across;
             let mut clipped = clip_line(region, line_origin, tangent, epsilon, &mut crossings);
             let reverse = self.direction == LineDirection::Zigzag && row % 2 != 0;

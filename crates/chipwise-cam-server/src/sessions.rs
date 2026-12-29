@@ -39,6 +39,14 @@ use crate::{
 mod in_flight;
 
 const RETAINED_PARTS: usize = 8;
+
+fn part_key(sha: &str, product: Option<usize>, mesh_limit: Option<f64>) -> String {
+    let stem = product.map_or_else(|| sha.to_owned(), |product| format!("{sha}.{product}"));
+    match mesh_limit {
+        Some(limit) => format!("{stem}.mesh-{:016x}", limit.to_bits()),
+        None => stem,
+    }
+}
 /// Idle jobs kept in memory when they can be reopened from the workspace.
 const RETAINED_JOBS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
@@ -447,6 +455,7 @@ impl App {
         id: &str,
         step: Option<(String, Vec<u8>)>,
         product: Option<usize>,
+        mesh_limit: Option<Option<f64>>,
         apply: bool,
     ) -> Result<Value, ApiError> {
         let job = self.find(id)?;
@@ -465,22 +474,28 @@ impl App {
         };
         let (filename, bytes) = match step {
             Some(step) => step,
-            None if product.is_some() => (draft.engine.step.filename.clone(), read.to_vec()),
-            None => return Err(ApiError::invalid("Send a STEP file or pick a part")),
+            None if product.is_some() || mesh_limit.is_some() => {
+                (draft.engine.step.filename.clone(), read.to_vec())
+            }
+            None => {
+                return Err(ApiError::invalid(
+                    "Send a STEP file, pick a part or set a mesh limit",
+                ));
+            }
         };
         let sha = format!("{:x}", Sha256::digest(&bytes));
         let product = product.or(draft.engine.step.product);
+        let limit = mesh_limit.unwrap_or(draft.engine.step.mesh_limit_mm);
         let new = self
-            .part(0, &sha, product, &bytes)
+            .part(0, &sha, product, limit, &bytes)
             .map_err(ApiError::invalid)?
             .part;
         let (candidate, mut report) = draft.reimport(&old, &new);
         // The new model stays in the part cache, so its mesh can be shown
         // over the old part before the change is applied.
-        let key = match product {
-            Some(product) => format!("{sha}.{product}"),
-            None => sha.clone(),
-        };
+        let key = part_key(&sha, product, limit);
+        report["meshLimitMm"] = json!(limit);
+        report["meshDeflectionMm"] = new.mesh["deflection_mm"].clone();
         report["canApply"] = json!(candidate.is_some());
         let mut result = json!({"report": report, "preview": {"model": key}});
         if apply {
@@ -490,6 +505,7 @@ impl App {
                 )
             })?;
             draft.engine.step.product = product;
+            draft.engine.step.mesh_limit_mm = limit;
             draft.engine.step.filename = check_filename(&filename).map_err(ApiError::invalid)?;
             draft.engine.step.sha256 = sha.clone();
             self.store_step(&sha, &bytes)?;
@@ -848,13 +864,12 @@ impl App {
         Ok(())
     }
 
-    /// A model read earlier, such as a re-import's preview, while it is
-    /// still in memory.
-    pub fn cached_part(&self, sha: &str) -> Option<Arc<Part>> {
+    /// An exact variant of a model read earlier, while it is still in memory.
+    pub fn cached_part(&self, key: &str) -> Option<Arc<Part>> {
         let parts = self.parts.lock().ok()?;
         parts
             .iter()
-            .find(|entry| entry.0 == sha || entry.0.starts_with(&format!("{sha}.")))
+            .find(|entry| entry.0 == key)
             .map(|entry| entry.1.part.clone())
     }
 
@@ -863,13 +878,12 @@ impl App {
         rev: u64,
         sha: &str,
         product: Option<usize>,
+        mesh_limit: Option<f64>,
         bytes: &[u8],
     ) -> Result<Analyzed, String> {
+        chipwise_cam::StepReference::validate_mesh_limit(mesh_limit)?;
         let started = Instant::now();
-        let key = match product {
-            Some(product) => format!("{sha}.{product}"),
-            None => sha.to_owned(),
-        };
+        let key = part_key(sha, product, mesh_limit);
         let mut parts = self.parts.lock().map_err(|err| err.to_string())?;
         if let Some(index) = parts.iter().position(|entry| entry.0 == key) {
             let entry = parts.remove(index).expect("cache index under lock");
@@ -881,12 +895,17 @@ impl App {
         // All misses run under the analysis permit, so two imports never analyze the same STEP.
         let workspace = self.workspace.as_deref();
         let part = if let Some(part) =
-            workspace.and_then(|dir| part_cache::load(dir, &key, sha, product, bytes))
+            workspace.and_then(|dir| part_cache::load(dir, &key, sha, product, mesh_limit, bytes))
         {
             log_timing(rev, "STEP disk hit", started);
             part
         } else {
-            let part = chipwise_cam::analyse_step_product(bytes, product)?;
+            let part = match mesh_limit {
+                Some(limit) => {
+                    chipwise_cam::analyse_step_product_with_mesh_limit(bytes, product, limit)?
+                }
+                None => chipwise_cam::analyse_step_product(bytes, product)?,
+            };
             log_timing(rev, "STEP analysis and mesh", started);
             if let Some(dir) = workspace {
                 let started = Instant::now();
@@ -905,6 +924,7 @@ impl App {
             });
         let analyzed = Analyzed {
             product,
+            mesh_limit,
             bytes: Arc::new(bytes.to_vec()),
             part: Arc::new(part),
             engine: Arc::new(Mutex::new(engine)),
@@ -1142,7 +1162,13 @@ impl App {
         job.phase(&mut state, "features", 0);
         drop(state);
 
-        let analyzed = match self.part(rev, sha, draft.engine.step.product, bytes) {
+        let analyzed = match self.part(
+            rev,
+            sha,
+            draft.engine.step.product,
+            draft.engine.step.mesh_limit_mm,
+            bytes,
+        ) {
             Ok(analyzed) => analyzed,
             Err(detail) => {
                 let message = unreadable_step(&detail);
@@ -1200,11 +1226,19 @@ impl App {
         let draft = state.draft.clone();
         let mut analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
         // Another product of the STEP picked as the part is read now.
-        if analyzed.product != draft.engine.step.product {
+        if analyzed.product != draft.engine.step.product
+            || analyzed.mesh_limit != draft.engine.step.mesh_limit_mm
+        {
             let sha = draft.engine.step.sha256.clone();
             let bytes = analyzed.bytes.clone();
             drop(state);
-            analyzed = self.part(rev, &sha, draft.engine.step.product, &bytes)?;
+            analyzed = self.part(
+                rev,
+                &sha,
+                draft.engine.step.product,
+                draft.engine.step.mesh_limit_mm,
+                &bytes,
+            )?;
             state = job.lock().map_err(|error| error.message)?;
             if !state.accepts_revision(rev) {
                 return Ok(None);
@@ -1645,6 +1679,7 @@ fn playback_order(plan: &Planned, focus: Option<&str>) -> Vec<String> {
 struct Analyzed {
     /// The STEP product analysed, as the job named it.
     product: Option<usize>,
+    mesh_limit: Option<f64>,
     bytes: Arc<Vec<u8>>,
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,

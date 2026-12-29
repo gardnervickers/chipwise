@@ -732,6 +732,14 @@ impl OperationCache {
             .filter(|_| inputs.production && operation.kind != OpKind::EdgeChamfer)
             .and_then(|store| {
                 let key = keyed(key, &Shape::Everything)?;
+                // Older hosts could persist a display-only pin with this
+                // spelling. A crest plan needs the new spacing objective.
+                let key = if super::next_surface::CrestPlanning::authored(plan_operation).is_some()
+                {
+                    combine(key, digest("surface-scallop-height")?)
+                } else {
+                    key
+                };
                 Some((
                     store,
                     digest((

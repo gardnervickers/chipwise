@@ -214,6 +214,49 @@ fn saved_and_edited_pins_obey_the_same_withdrawals_in_both_spellings() {
 }
 
 #[test]
+fn scallop_height_round_trips_and_leaves_with_an_incompatible_method() {
+    let setting = &settings::SCALLOP_HEIGHT;
+    for (kind, method) in [
+        (spec::OpKind::ParallelFinish, "parallel"),
+        (spec::OpKind::WaterlineFinish, "waterline"),
+    ] {
+        for key in [setting.native, setting.client] {
+            let read = |value| {
+                let job = read_job_value(json!({
+                    "setups": [{"id": "s", "work_offset": "G54"}],
+                    "operations": [{
+                        "id":"finish", "setup":"s", "kind":kind, "overrides":{(key):value}
+                    }]
+                }))
+                .unwrap();
+                read_job_value(json!(job)).unwrap().operations.remove(0)
+            };
+
+            let mut op = read(json!(0.005));
+            assert_eq!(op.overrides[key], 0.005);
+            assert_eq!(option_problem(&op), None);
+            assert!(validate_options(CommandId::FinishFaces, method, &op.overrides).is_ok());
+            for invalid in [json!(0), json!(-0.005), json!("bad height")] {
+                assert!(
+                    option_problem(&read(invalid))
+                        .unwrap()
+                        .contains("Scallop height")
+                );
+            }
+            assert!(option_problem(&read(Value::Null)).is_none());
+
+            assert_eq!(
+                change_method(&mut op, CommandId::FinishFaces, "swarf"),
+                [key]
+            );
+            assert!(!op.overrides.contains_key(key));
+            op.overrides.insert(key.into(), json!(0.005));
+            assert!(option_problem(&op).unwrap().contains("Parallel finish"));
+        }
+    }
+}
+
+#[test]
 fn a_native_spelling_is_only_valid_on_the_setting_that_implements_it() {
     use spec::OpKind::*;
     let problem = |kind, key: &str, value| {

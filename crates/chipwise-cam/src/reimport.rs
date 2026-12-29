@@ -432,6 +432,7 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
         candidate.step.sha256.clone_from(&matches.new.sha256);
         candidate.step.product = Some(crate::bodies::product(matches.new));
         candidate.step.frame = matches.new.step_frame();
+        candidate.step.mesh_limit_mm = matches.new.mesh_limit_mm();
         *job = candidate;
     }
     detached

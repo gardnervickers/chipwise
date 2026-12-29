@@ -3020,6 +3020,94 @@ fn surface_edits_repair_one_detached_row_without_losing_the_other() {
 }
 
 #[test]
+fn scallop_height_and_pass_angle_edits_replace_saved_aliases_in_both_layers() {
+    let part = example_part();
+    let mut draft = Draft::new("example.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let added = draft
+        .edit(
+            "add",
+            None,
+            &json!({
+                "kind":"parallel", "setup":"top", "targets":{"whole":true},
+                "params":{"stepover":1.2},
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    let id = added["opId"].as_str().unwrap();
+    let height = &fields::SCALLOP_HEIGHT;
+    let angle = &fields::PASS_ANGLE;
+    let mut saved = json!(draft);
+    for (field, value) in [(height, json!(0.010)), (angle, json!(20.0))] {
+        saved["engine"]["operations"][0]["overrides"][field.client] = value.clone();
+        saved["ops"][id]["params"][field.native] = value;
+    }
+    let mut draft = read_draft(saved).unwrap();
+    draft
+        .edit(
+            "edit",
+            Some(id),
+            &json!({"params":{(height.native):0.0054,(angle.client):35.0}}),
+            None,
+            &part,
+        )
+        .unwrap();
+
+    let check = |draft: &Draft, expected: [(f64, &spec::Setting); 2]| {
+        let prepared = draft.prepare(&part).unwrap();
+        let overrides = &prepared.operations[0].overrides;
+        for (value, field) in expected {
+            assert_eq!(overrides[field.native], value);
+            assert!(!overrides.contains_key(field.client));
+            assert_eq!(draft.ops[id].params[field.client], value);
+            assert!(!draft.ops[id].params.contains_key(field.native));
+        }
+        assert_eq!(overrides[fields::STEPOVER.native], 1.2);
+    };
+    draft
+        .edit(
+            "edit",
+            Some(id),
+            &json!({"name":"Inspect finish"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let before_reset = json!(draft);
+    check(
+        &read_draft(before_reset.clone()).unwrap(),
+        [(0.0054, height), (35.0, angle)],
+    );
+    draft
+        .edit(
+            "edit",
+            Some(id),
+            &json!({"reset":[height.client,angle.native]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let reopened = read_draft(json!(draft)).unwrap();
+    let prepared = reopened.prepare(&part).unwrap();
+    for field in [height, angle] {
+        for key in [field.native, field.client] {
+            assert!(!reopened.ops[id].params.contains_key(key));
+            assert!(!prepared.operations[0].overrides.contains_key(key));
+        }
+    }
+    assert_eq!(
+        prepared.operations[0].overrides[fields::STEPOVER.native],
+        1.2
+    );
+    check(
+        &read_draft(before_reset).unwrap(),
+        [(0.0054, height), (35.0, angle)],
+    );
+}
+
+#[test]
 fn surface_opening_edits_round_trip_and_reset_operation_and_group_pins() {
     let mut part = example_part();
     part.mesh = json!({"faces":[[0,2],[2,3]]});

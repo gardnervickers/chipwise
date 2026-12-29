@@ -1442,6 +1442,16 @@ impl Draft {
                     if companion_key(key).is_some() {
                         reset_op_param(op, edit, key);
                     }
+                    if let Some(native) =
+                        native_param(op.kind.as_str(), key).filter(|native| *native != key)
+                    {
+                        // The draft stores client keys and the engine stores native keys.
+                        // Replace either older spelling when the operator edits the field.
+                        edit.params.remove(native);
+                        if !is_finish_setting(key) {
+                            op.overrides.remove(key);
+                        }
+                    }
                     edit.params.insert(key.into(), setting.clone());
                 }
             }
@@ -2581,6 +2591,10 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
                 }
                 _ => value.clone(),
             };
+            let client = client_param(property);
+            if client != property {
+                op.overrides.remove(client);
+            }
             op.overrides.insert(property.into(), value);
         }
     }

@@ -10,7 +10,7 @@ use crate::{
         NextRegistry,
         spec::{
             OpKind,
-            params::{FEED, PLUNGE, RAMP, SPINDLE_RPM, STEPOVER},
+            params::{FEED, PLUNGE, RAMP, SCALLOP_HEIGHT, SPINDLE_RPM, STEPOVER},
         },
     },
 };
@@ -227,6 +227,81 @@ fn parallel(feed: Option<f64>, faced: bool) -> (Dome, Planned) {
         overrides[FEED.key()] = json!(feed);
     }
     Dome::new(overrides, faced)
+}
+
+#[test]
+fn scallop_height_edit_reset_and_restore_match_fresh_finishes() {
+    let (mut dome, cold) = Dome::new(json!({(STEPOVER.key()): 3.0, "tool":"bm6"}), false);
+    let key = SCALLOP_HEIGHT.key();
+    let target = 0.010;
+    let edited = dome.edited(&[(key, json!(target))]);
+    let (warm, replanned) = dome.replans(&edited);
+    assert!(replanned);
+    assert_ne!(dome.motion(&warm), dome.motion(&cold));
+    let crate::intent::Target::Surface(goal) = &dome.intent(&warm).target else {
+        panic!("expected a surface objective");
+    };
+    assert_eq!(goal.scallop_height_mm, Some(target));
+    assert_eq!(goal.finish_tolerance_mm, target * 0.5);
+    assert_eq!(warm.job.finish_tolerance_mm, 0.5);
+
+    let id = dome.finish.clone();
+    let reading = |plan: &Planned| {
+        plan.job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap()
+            .readouts["scallopHeight"]
+            .clone()
+    };
+    assert_eq!(reading(&warm)["targetMm"], target);
+    assert!(
+        bytes(&warm) == dome.fresh(&edited),
+        "edited plan differs from fresh"
+    );
+
+    let (reset, _) = dome.replans(&cold.job);
+    assert!(
+        reading(&reset).is_null(),
+        "reset kept earlier sampled evidence"
+    );
+    assert!(
+        bytes(&reset) == bytes(&cold),
+        "reset differs from original fixed spacing"
+    );
+
+    let restored = crate::authoring::read_job(&serde_json::to_vec(&edited).unwrap()).unwrap();
+    let (restored_plan, _) = dome.replans(&restored);
+    assert_eq!(dome.motion(&restored_plan), dome.motion(&warm));
+    assert_eq!(reading(&restored_plan), reading(&warm));
+
+    for (invalid, words) in [
+        (
+            dome.edited(&[(key, json!(target)), ("tool", json!("em6"))]),
+            "ball-nose",
+        ),
+        (
+            dome.edited(&[(key, json!(0.000_1))]),
+            "supported resolution",
+        ),
+    ] {
+        let (refused, _) = dome.replans(&invalid);
+        assert!(
+            reading(&refused).is_null(),
+            "refusal published earlier sampled evidence"
+        );
+        let finish = &refused
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == dome.finish)
+            .unwrap();
+        assert_eq!(finish["status"], "refused");
+        assert!(
+            finish["reason"].as_str().unwrap().contains(words),
+            "{finish:?}"
+        );
+    }
 }
 
 /// Surface access and allowance are planning inputs, even when the

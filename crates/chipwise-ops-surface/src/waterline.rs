@@ -3,9 +3,11 @@
 mod flats;
 mod levels;
 
+use crate::crest::{Crest, Family};
+
 use chipwise_camcore::{
-    pattern::{GuideFootprint, Pass, PassInfo, Pattern, PatternCtx},
-    pipeline::{PlanError, PlanErrorKind, Projection, Stage},
+    pattern::{GuideFootprint, Pass, PassInfo, Pattern, PatternCtx, SchedulingConstraints},
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage},
     select::{Selection, Target},
 };
 use chipwise_contact::{
@@ -60,6 +62,7 @@ impl<'a> Waterline<'a> {
             axis,
             cut_feed,
             pass_limit: None,
+            crest_mm: None,
         }
     }
 }
@@ -70,9 +73,20 @@ pub struct FixedWaterline<'p, 'a> {
     axis: Unit3,
     cut_feed: f64,
     pass_limit: Option<usize>,
+    crest_mm: Option<f64>,
 }
 
 impl FixedWaterline<'_, '_> {
+    /// Adapt level spacing and flat cleanup to a geometric crest target in mm.
+    /// Use a ball mill with the fixed axis normal to the plane chart. Leave
+    /// [`Waterline::max_scallop`] unset. Stepdown and flat stepover remain caps.
+    /// For sampled evidence run [`crate::ridge::RidgeProbe::survey_crest`]
+    /// on the linked cuts.
+    pub fn with_crest(mut self, target_mm: f64) -> Self {
+        self.crest_mm = Some(target_mm);
+        self
+    }
+
     /// Limit generation to an initial prefix for a planning probe.
     pub fn prefix(mut self, passes: usize) -> Self {
         self.pass_limit = Some(passes);
@@ -108,6 +122,30 @@ impl Pattern for Waterline<'_> {
 }
 
 impl Pattern for FixedWaterline<'_, '_> {
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        contours: &[chipwise_geom::plane2d::Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        if self.crest_mm.is_none() {
+            return self.waterline.generate_on(ctx, contours);
+        }
+        Err(crate::crest::boundary_only(ctx))
+    }
+
+    fn generate_scene_poses(
+        &self,
+        ctx: &PatternCtx<'_>,
+        job: &OpInput<'_>,
+        _env: &PlanEnv<'_>,
+        _scheduling: Option<SchedulingConstraints>,
+    ) -> Option<Result<Vec<Pass>, PlanError>> {
+        self.crest_mm?;
+        crate::crest::check_job(ctx, job, self.waterline.allowance)
+            .err()
+            .map(Err)
+    }
+
     fn contact_domain(&self) -> Option<&chipwise_camcore::select::ContactDomain> {
         Some(chipwise_camcore::select::ContactDomain::mesh())
     }
@@ -194,7 +232,36 @@ impl Waterline<'_> {
             (Some(fixed), _, _) => PassMode::Exact(fixed),
             (None, _, _) => PassMode::Locate,
         };
-        let schedule = levels::schedule(self, ctx, &frame, &flats, [bottom, top])?;
+        let crest = fixed.and_then(|f| f.crest_mm).map(|target_mm| Crest {
+            mesh,
+            allowance_mm: self.allowance,
+            target_mm,
+        });
+        let adaptive = if let Some(goal) = &crest {
+            if self.max_scallop.is_some() {
+                return Err(invalid(
+                    ctx,
+                    "Choose either fixed-axis crest control or the legacy waterline estimate.",
+                ));
+            }
+            let family = Family::Levels {
+                flat_triangles: flats
+                    .iter()
+                    .flat_map(|flat| flat.triangles.iter().copied())
+                    .collect(),
+            };
+            Some(goal.schedule(ctx, selection, family, [bottom, top], self.stepdown)?)
+        } else {
+            None
+        };
+        let flat_pattern = Waterline {
+            stepover: match crest {
+                Some(goal) => self.stepover.min(goal.flat_pitch(ctx)?),
+                None => self.stepover,
+            },
+            ..*self
+        };
+        let schedule = levels::schedule(self, ctx, &frame, &flats, [bottom, top], adaptive)?;
         // Small level loops can meet a positional budget with corners too
         // broad for a continuously varying lead/lean tangent. Reserve most
         // of that budget for the subsequent pose-by-pose contact solve.
@@ -272,9 +339,14 @@ impl Waterline<'_> {
                         region: legacy_region,
                         ..*ctx
                     };
-                    for row in
-                        flats::rows(self, &row_ctx, &frame, level.height, &flats[index], free)?
-                    {
+                    for row in flats::rows(
+                        &flat_pattern,
+                        &row_ctx,
+                        &frame,
+                        level.height,
+                        &flats[index],
+                        free,
+                    )? {
                         let ends = [row.from(), row.to()].map(|q| frame.point(q, level.height));
                         let (guides, witnesses) =
                             if let Some(locator) = locator.as_ref().filter(|_| fixed.is_some()) {

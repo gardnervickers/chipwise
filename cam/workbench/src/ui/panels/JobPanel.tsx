@@ -5,13 +5,13 @@
 import '../../styles/jobpanel.css';
 import { CornerBlend } from '../CornerBlend.tsx';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { axisMap, barSize, boxRows, lineAxis, minimumExtra, needsPartBody, orientPlacement, reimportLines, rotaryWords, stockKind, stockRotation } from '../../../contracts/setuppanel.js';
 import { PLACES, PRESETS, fixtureSeat, forSetup, inWork } from '../../../contracts/items.js';
 import { originWords } from '../../../contracts/snaps.js';
 import { stateOf, widgetOf } from '../../../contracts/fields.js';
 import { S, toast, version } from '../../app/state.ts';
-import { compareModel, useModel } from '../../app/session.ts';
+import { compareMeshLimit, compareModel, useModel } from '../../app/session.ts';
 import { closePanel } from '../../app/select.ts';
 import { materialChosen, materialRecords } from '../../app/shop.ts';
 import { pickName, zeroPicking } from '../../app/picking.ts';
@@ -181,6 +181,28 @@ function Drop() {
   </label>;
 }
 
+function MeshPrecision() {
+  const file = S.job?.file;
+  const current = file?.meshLimitMm ?? null;
+  const [text, setText] = useState(current == null ? '' : String(current));
+  const limit = text.trim() === '' ? null : Number(text);
+  const invalid = limit != null && !Number.isFinite(limit);
+  return <Sec label="Mesh precision">
+    {file?.meshDeflectionMm != null && <div class="kv"><span>Current nominal deflection</span><span>{file.meshDeflectionMm} mm</span></div>}
+    <div class="kv">
+      <label for="model-mesh-limit">Mesh deflection limit (mm)</label>
+      <input id="model-mesh-limit" class="input" inputMode="decimal" value={text} placeholder="Default"
+        aria-describedby="model-mesh-limit-help" aria-invalid={invalid}
+        onInput={e => setText(e.currentTarget.value)} />
+    </div>
+    <p class="note" id="model-mesh-limit-help">{invalid
+      ? 'Enter a number in millimetres.'
+      : 'Change the tessellation of this STEP. Applying the result replans the toolpaths. Clear the limit to restore the default.'}</p>
+    <div class="acts"><button type="button" class="btn small" disabled={invalid || limit === current}
+      onClick={() => void compareMeshLimit(limit)}>Compare resolution</button></div>
+  </Sec>;
+}
+
 function ModelPanel() {
   version.value;
   const file = S.job?.file?.name ?? 'the model';
@@ -190,13 +212,19 @@ function ModelPanel() {
   const Lines = ({items}: {items: string[]}) => <ul class="jp-lines">{items.map((t) => <li key={t}>{t}</li>)}</ul>;
   let body: ComponentChildren, foot: ComponentChildren = null;
   if (!r) {
-    body = <Sec label="New version">
-      <div class="kv"><span>File</span><b>{file}</b></div>
-      <div class="kv"><span>Moves over</span><span>{keep}</span></div>
-      <Drop />
-    </Sec>;
+    body = <>
+      <Sec label="New version">
+        <div class="kv"><span>File</span><b>{file}</b></div>
+        <div class="kv"><span>Moves over</span><span>{keep}</span></div>
+        <Drop />
+      </Sec>
+      {S.job?.file?.modelBounds && <MeshPrecision key={S.jobId} />}
+    </>;
   } else if (r.error) {
-    body = <Sec><div class="callout bad">{r.error}</div><Drop /></Sec>;
+    body = <>
+      <Sec><div class="callout bad">{r.error}</div><Drop /></Sec>
+      {S.job?.file?.modelBounds && <MeshPrecision key={S.jobId} />}
+    </>;
   } else if (!r.report) {
     body = <Sec label="Comparing">
       <div class="jp-busy"><span class="spinner" /><span>{r.name}</span></div>
@@ -205,6 +233,10 @@ function ModelPanel() {
     const {changed, detached} = reimportLines(r.report, entityName, movedFeatures());
     body = <>
       <Sec label="What changed" aside={<span class="jp-now" title={r.name}>{r.name}</span>}>
+        {r.meshLimitMm !== undefined && <p class="note">
+          Apply the {r.meshLimitMm == null ? 'default' : r.meshLimitMm + ' mm'} limit and replan this job.
+          {r.report.meshDeflectionMm != null && ` This import has ${r.report.meshDeflectionMm} mm nominal deflection.`}
+        </p>}
         {changed.length ? <Lines items={changed} /> : <p class="note">Every face and edge is where it was.</p>}
       </Sec>
       <Sec label="Stays attached">
@@ -215,7 +247,7 @@ function ModelPanel() {
     </>;
     foot = <div class="jp-foot">
       <button type="button" class="btn quiet" disabled={r.applying} onClick={act('notnow')}>Not now</button>
-      <button type="button" class="btn primary" disabled={r.applying || r.report.canApply === false} onClick={() => void useModel()}>{r.applying ? 'Opening…' : r.product != null ? 'Use this part' : 'Use this version'}</button>
+      <button type="button" class="btn primary" disabled={r.applying || r.report.canApply === false} onClick={() => void useModel()}>{r.applying ? 'Opening…' : r.meshLimitMm !== undefined ? 'Use this resolution' : r.product != null ? 'Use this part' : 'Use this version'}</button>
     </div>;
   }
   return <>

@@ -242,6 +242,8 @@ fn derive_kinds(value: &mut Value) -> Result<(), JobFileError> {
 /// mismatch. Invalid pinned options are kept as saved; the planner refuses
 /// only their operation (see [`option_problem`]).
 pub fn upgrade(job: &mut Job) -> Result<(), JobFileError> {
+    crate::model::StepReference::validate_mesh_limit(job.step.mesh_limit_mm)
+        .map_err(JobFileError::Malformed)?;
     for op in &mut job.operations {
         resolve_kind(op)?;
     }
@@ -464,6 +466,20 @@ fn check_options(
             errors.push(OptionError {
                 field: key.clone(),
                 reason: "Unknown option. Clear the override.".into(),
+            });
+            continue;
+        }
+        if names(&settings::SCALLOP_HEIGHT, key)
+            && !matches!(
+                kind,
+                Some(spec::OpKind::ParallelFinish | spec::OpKind::WaterlineFinish)
+            )
+        {
+            errors.push(OptionError {
+                field: key.clone(),
+                reason:
+                    "supported only by Parallel finish and Waterline finish. Clear the override."
+                        .into(),
             });
             continue;
         }

@@ -711,6 +711,65 @@ mod tests {
     const NESTED: &str = include_str!("../../../cam/fixtures/coupons/one-part-assembly.step");
 
     #[test]
+    fn mesh_precision_preserves_placed_product_faces_and_body_identity() {
+        let bytes = NESTED.replace(
+            "#34 = CARTESIAN_POINT('',(0.,0.,0.))",
+            "#34 = CARTESIAN_POINT('',(4.,5.,6.))",
+        );
+        let original = analyse_step(bytes.as_bytes()).unwrap();
+        let product = product(&original);
+        let fine =
+            crate::analyse_step_product_with_mesh_limit(bytes.as_bytes(), Some(product), 0.002)
+                .unwrap();
+        assert_eq!(original.step_frame(), Some(crate::StepFrame::Document));
+        assert_eq!(original.step_frame(), fine.step_frame());
+        assert_eq!(original.bbox, fine.bbox);
+        assert_eq!(original.sha256, fine.sha256);
+        assert_ne!(original.geometry_key(), fine.geometry_key());
+        assert_eq!(original.mesh_limit_mm(), None);
+        assert_eq!(fine.mesh_limit_mm(), Some(0.002));
+        let body_ids = |part: &Part| {
+            bodies(part)
+                .into_iter()
+                .map(|body| body.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(body_ids(&original), body_ids(&fine));
+        for slot in 0..original.mesh["faces"].as_array().unwrap().len() {
+            if let Some(pick) = original.face_reference(slot) {
+                assert_eq!(fine.face_slot(&pick), Some(slot));
+            }
+        }
+        for slot in 0..original.mesh["edges"].as_array().unwrap().len() {
+            if let Some(pick) = original.edge_reference(slot) {
+                assert_eq!(fine.edge_slot(&pick), Some(slot));
+            }
+        }
+        let mut job = Job::default();
+        job.step.product = Some(product);
+        job.step.mesh_limit_mm = Some(0.002);
+        job.step.frame = fine.step_frame();
+        job.check_step_frame(&fine).unwrap();
+        assert!(
+            job.check_step_frame(&original)
+                .unwrap_err()
+                .contains("mesh deflection limit")
+        );
+
+        let cached = Part::from_cached_import_with_mesh_limit(
+            std::sync::Arc::new(bytes.into_bytes()),
+            fine.sha256.clone(),
+            fine.bbox,
+            fine.analysis.clone(),
+            fine.mesh.clone(),
+            fine.mesh_limit_mm(),
+        )
+        .unwrap();
+        assert_eq!(fine.geometry_key(), cached.geometry_key());
+        job.check_step_frame(&cached).unwrap();
+    }
+
+    #[test]
     fn nested_document_placement_survives_picking_meshing_cache_and_reopening() {
         // The two levels place a 40 x 30 x 10 plate in centimetres.
         // Parent rotates +90 degrees around X, child translates (4,5,6).

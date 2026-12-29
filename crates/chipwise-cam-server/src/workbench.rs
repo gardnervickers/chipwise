@@ -1100,6 +1100,54 @@ mod tests {
     }
 
     #[test]
+    fn scallop_height_and_maximum_spacing_follow_the_finish_method() {
+        use chipwise_cam::spec::settings::SCALLOP_HEIGHT;
+        let manifest = manifest();
+        let kinds = manifest["toolpathKinds"].as_array().unwrap();
+        for kind in kinds {
+            let fields = kind["schema"]["fields"].as_array().unwrap();
+            let field = |key| fields.iter().find(|f| f["key"] == key);
+            let id = kind["id"].as_str().unwrap();
+            let height = field(SCALLOP_HEIGHT.client);
+            let spacing: &[(&str, &str)] = match id {
+                "parallel" => &[("stepover", "Maximum stepover")],
+                "waterline" => &[
+                    ("stepover", "Max flat stepover"),
+                    ("stepdown", "Maximum stepdown"),
+                ],
+                _ => {
+                    assert!(height.is_none(), "{id}");
+                    continue;
+                }
+            };
+            let height = height.unwrap();
+            assert_eq!(height["step"], "passes");
+            assert_eq!(height["core"], true);
+            assert_eq!(height["editable"], true);
+            assert_eq!(height["unit"], "mm");
+            assert_eq!(height["numberFormat"], "roundTrip");
+            assert_eq!(height["unsetLabel"], "Fixed spacing");
+            assert_eq!(height["native"], SCALLOP_HEIGHT.native);
+            assert!(height["default"].is_null());
+            assert!(height["visibleWhen"].is_null());
+            assert!(
+                height["help"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ball nose")
+            );
+            for &(key, label) in spacing {
+                let when = &field(key).unwrap()["presentationWhen"];
+                assert_eq!(
+                    when["when"],
+                    json!({"key":SCALLOP_HEIGHT.client, "truthy":true})
+                );
+                assert_eq!(when["label"], label);
+            }
+        }
+    }
+
+    #[test]
     fn explanations_follow_the_physical_meaning_of_shared_settings() {
         use chipwise_cam::spec::settings::*;
         let field = |id: &str, key: &str| {

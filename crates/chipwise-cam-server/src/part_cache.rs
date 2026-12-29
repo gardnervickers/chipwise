@@ -19,6 +19,7 @@ struct CachedPart {
     bbox: Bounds,
     analysis: Value,
     mesh: Value,
+    mesh_limit_mm: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -28,15 +29,17 @@ struct CachedPartRef<'a> {
     bbox: Bounds,
     analysis: &'a Value,
     mesh: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh_limit_mm: Option<f64>,
 }
 
-/// The part cached under `key`: the STEP's SHA-256, with `.N` when a
-/// product of an assembly was picked.
+/// The part cached under a key that includes the source, product and mesh limit.
 pub(crate) fn load(
     workspace: &Path,
     key: &str,
     sha: &str,
     product: Option<usize>,
+    mesh_limit: Option<f64>,
     source: &[u8],
 ) -> Option<Part> {
     let bytes = fs::read(workspace.join(DIRECTORY).join(format!("{key}.json"))).ok()?;
@@ -46,19 +49,22 @@ pub(crate) fn load(
         bbox,
         analysis,
         mesh,
+        mesh_limit_mm,
     } = serde_json::from_slice(&bytes).ok()?;
     if build != BUILD
         || sha256 != sha
         || product.is_some_and(|product| analysis["product"].as_u64() != Some(product as u64))
+        || mesh_limit_mm != mesh_limit
     {
         return None;
     }
-    Part::from_cached_import(
+    Part::from_cached_import_with_mesh_limit(
         std::sync::Arc::new(source.to_vec()),
         sha256,
         bbox,
         analysis,
         mesh,
+        mesh_limit_mm,
     )
     .ok()
 }
@@ -72,6 +78,7 @@ pub(crate) fn save(workspace: &Path, key: &str, part: &Part) -> io::Result<()> {
         bbox: part.bbox,
         analysis: &part.analysis,
         mesh: &part.mesh,
+        mesh_limit_mm: part.mesh_limit_mm(),
     })?;
     write_atomic(&directory.join(format!("{key}.json")), &bytes)
 }
@@ -99,14 +106,44 @@ mod tests {
             .find(|&slot| part.edge_reference(slot).is_some())
             .unwrap();
         save(workspace.path(), sha, &part).unwrap();
-        let cached = load(workspace.path(), sha, sha, Some(0), PLATE).unwrap();
+        let cached = load(workspace.path(), sha, sha, Some(0), None, PLATE).unwrap();
         assert_eq!(cached.face_reference(slot), part.face_reference(slot));
         assert_eq!(cached.edge_reference(edge), part.edge_reference(edge));
         let original = chipwise_cam::engine::environment::part_mesh(&part).unwrap();
         let restored = chipwise_cam::engine::environment::part_mesh(&cached).unwrap();
         assert_eq!(original.triangles(), restored.triangles());
         assert_eq!(original.face_of(), restored.face_of());
-        assert!(load(workspace.path(), sha, sha, Some(1), PLATE).is_none());
+        assert!(load(workspace.path(), sha, sha, Some(1), None, PLATE).is_none());
+    }
+
+    #[test]
+    fn mesh_precision_cache_rejects_a_renamed_variant_and_coarse_geometry() {
+        let workspace = tempfile::tempdir().unwrap();
+        let fine = chipwise_cam::analyse_step_with_mesh_limit(PLATE, 0.002).unwrap();
+        let sha = &fine.sha256;
+        let key = format!("{sha}.fine");
+        save(workspace.path(), &key, &fine).unwrap();
+        let cached = load(workspace.path(), &key, sha, None, Some(0.002), PLATE).unwrap();
+        assert_eq!(cached.geometry_key(), fine.geometry_key());
+        assert_eq!(cached.mesh_limit_mm(), Some(0.002));
+        for wrong in [None, Some(0.003), Some(0.001)] {
+            assert!(load(workspace.path(), &key, sha, None, wrong, PLATE).is_none());
+        }
+        let path = workspace.path().join(DIRECTORY).join(format!("{key}.json"));
+        let part = chipwise_cam::analyse_step(PLATE).unwrap();
+        assert!(part.mesh["deflection_mm"].as_f64().unwrap() > 0.002);
+        save(workspace.path(), &key, &part).unwrap();
+        let mut mislabeled: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mislabeled["mesh_limit_mm"] = json!(0.002);
+        fs::write(&path, serde_json::to_vec(&mislabeled).unwrap()).unwrap();
+        assert!(load(workspace.path(), &key, sha, None, Some(0.002), PLATE).is_none());
+
+        // Former ordinary entries omitted limit metadata. A superseded
+        // explicit entry stored it in the mesh and must be reimported.
+        mislabeled.as_object_mut().unwrap().remove("mesh_limit_mm");
+        mislabeled["mesh"]["mesh_limit_mm"] = json!(0.002);
+        fs::write(path, serde_json::to_vec(&mislabeled).unwrap()).unwrap();
+        assert!(load(workspace.path(), &key, sha, None, None, PLATE).is_none());
     }
 
     #[test]
@@ -139,7 +176,7 @@ mod tests {
             cache[section][record][slot] = bad;
             fs::write(&path, serde_json::to_vec(&cache).unwrap()).unwrap();
             assert!(
-                load(workspace.path(), sha, sha, None, PLATE).is_none(),
+                load(workspace.path(), sha, sha, None, None, PLATE).is_none(),
                 "{section}.{record}"
             );
         }
@@ -149,7 +186,7 @@ mod tests {
             .unwrap()
             .remove("geometry_identity");
         fs::write(&path, serde_json::to_vec(&no_identity).unwrap()).unwrap();
-        assert!(load(workspace.path(), sha, sha, None, PLATE).is_none());
+        assert!(load(workspace.path(), sha, sha, None, None, PLATE).is_none());
 
         let mut duplicated = original;
         let identities = duplicated["analysis"]["geometry_identity"]["faces"]
@@ -159,6 +196,6 @@ mod tests {
         assert!(!entity.is_null());
         identities[1] = entity;
         fs::write(&path, serde_json::to_vec(&duplicated).unwrap()).unwrap();
-        assert!(load(workspace.path(), sha, sha, None, PLATE).is_none());
+        assert!(load(workspace.path(), sha, sha, None, None, PLATE).is_none());
     }
 }

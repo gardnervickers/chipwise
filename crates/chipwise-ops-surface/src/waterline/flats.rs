@@ -16,7 +16,7 @@ use super::{LevelFrame, Waterline, invalid};
 
 pub(super) struct Flat {
     pub(super) height: f64,
-    triangles: Vec<u32>,
+    pub(super) triangles: Vec<u32>,
 }
 
 pub(super) fn detect(

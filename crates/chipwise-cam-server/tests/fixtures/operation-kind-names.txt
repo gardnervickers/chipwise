@@ -259,6 +259,8 @@ setting roughing_stepover_mm
 setting rpm
 setting runPast
 setting run_past_mm
+setting scallopHeight
+setting scallop_height_mm
 setting side
 setting slopeMax
 setting slopeMin

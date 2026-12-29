@@ -124,14 +124,33 @@ impl Part {
         ))
     }
 
+    /// Explicit nominal deflection ceiling used to import the STEP. This
+    /// request is distinct from the deflection and buffers of the mesh.
+    pub fn mesh_limit_mm(&self) -> Option<f64> {
+        self.model.as_ref()?.mesh_limit_mm
+    }
+
     /// Restore a cached STEP analysis through the same checks as a cold import.
     #[doc(hidden)]
     pub fn from_cached_import(
         source: Arc<Vec<u8>>,
         sha256: String,
         bbox: Bounds,
+        analysis: Value,
+        mesh: Value,
+    ) -> Result<Self, String> {
+        Self::from_cached_import_with_mesh_limit(source, sha256, bbox, analysis, mesh, None)
+    }
+
+    /// Restore a cached STEP import with the limit recorded by its host.
+    #[doc(hidden)]
+    pub fn from_cached_import_with_mesh_limit(
+        source: Arc<Vec<u8>>,
+        sha256: String,
+        bbox: Bounds,
         mut analysis: Value,
         mesh: Value,
+        mesh_limit_mm: Option<f64>,
     ) -> Result<Self, String> {
         if format!("{:x}", Sha256::digest(source.as_slice())) != sha256 {
             return Err("Cached STEP analysis is for different source bytes".into());
@@ -140,7 +159,15 @@ impl Part {
         let identity =
             geometry_identity::GeometryIdentity::deserialize(&analysis["geometry_identity"])
                 .map_err(|error| format!("Cached STEP geometry identity: {error}"))?;
-        let model = PartModel::new(source, &sha256, bbox, &mut analysis, &mesh, identity)?;
+        let model = PartModel::new(
+            source,
+            &sha256,
+            bbox,
+            &mut analysis,
+            &mesh,
+            identity,
+            mesh_limit_mm,
+        )?;
         Ok(Self {
             model: Some(model),
             sha256,
@@ -196,7 +223,10 @@ fn drop_wide_bevels(analysis: &mut Value) {
     }
 }
 
-const DEFAULT_MESH_LIMIT_MM: f64 = 0.04;
+/// Normal STEP tessellation ceiling, in millimetres.
+pub const DEFAULT_MESH_LIMIT_MM: f64 = 0.04;
+/// Finest supported STEP tessellation ceiling, in millimetres.
+pub const MIN_MESH_LIMIT_MM: f64 = 0.0001;
 
 // Every solid offered for machining, workholding or stock needs the same
 // tessellation and seam stitching, including other products of a STEP.
@@ -215,7 +245,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
 /// faces. Machine its first occurrence in STEP document coordinates.
 /// Other occurrences and products use the same frame for stock and fixtures.
 pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part, String> {
-    analyse_product(bytes, product, DEFAULT_MESH_LIMIT_MM)
+    analyse_product(bytes, product, None)
 }
 
 /// As [analyse_step], with a tighter ceiling on nominal triangle deflection.
@@ -223,16 +253,29 @@ pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part
 /// are refused. Mesh positions keep kernel precision. A limit above the
 /// default does not coarsen the default mesh.
 pub fn analyse_step_with_mesh_limit(bytes: &[u8], limit_mm: f64) -> Result<Part, String> {
-    let precision = 10_f64.powi(-mesh::DECIMALS);
-    if !limit_mm.is_finite() || limit_mm < precision {
-        return Err(format!(
-            "Mesh deflection must be finite and at least {precision} mm"
-        ));
-    }
-    analyse_product(bytes, None, limit_mm.min(DEFAULT_MESH_LIMIT_MM))
+    analyse_step_product_with_mesh_limit(bytes, None, limit_mm)
 }
 
-fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Result<Part, String> {
+/// As [analyse_step_with_mesh_limit], for a selected product of an assembly.
+pub fn analyse_step_product_with_mesh_limit(
+    bytes: &[u8],
+    product: Option<usize>,
+    limit_mm: f64,
+) -> Result<Part, String> {
+    if !limit_mm.is_finite() || limit_mm < MIN_MESH_LIMIT_MM {
+        return Err(format!(
+            "Mesh deflection must be finite and at least {MIN_MESH_LIMIT_MM} mm"
+        ));
+    }
+    analyse_product(bytes, product, Some(limit_mm.min(DEFAULT_MESH_LIMIT_MM)))
+}
+
+fn analyse_product(
+    bytes: &[u8],
+    product: Option<usize>,
+    mesh_limit_mm: Option<f64>,
+) -> Result<Part, String> {
+    let limit_mm = mesh_limit_mm.unwrap_or(DEFAULT_MESH_LIMIT_MM);
     let sha256 = format!("{:x}", Sha256::digest(bytes));
     let (file, loaded) = {
         let _timing = timing::stage("STEP parse");
@@ -274,7 +317,15 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
     analysis["product"] = json!(product);
     analysis["default_product"] = json!(bodies::default_product(&file));
     analysis["geometry_identity"] = json!(&identity);
-    let model = PartModel::new(loaded.bytes, &sha256, bbox, &mut analysis, &mesh, identity)?;
+    let model = PartModel::new(
+        loaded.bytes,
+        &sha256,
+        bbox,
+        &mut analysis,
+        &mesh,
+        identity,
+        mesh_limit_mm,
+    )?;
     let mut part = Part {
         model: Some(model),
         sha256,
@@ -568,7 +619,7 @@ impl OperationPlanning {
 #[derive(Deserialize, Serialize)]
 pub struct Planned {
     /// Only in memory, never carried by a preview or a changed path.
-    #[serde(skip, default="chain::motion::RotaryBindings::missing")]
+    #[serde(skip, default = "chain::motion::RotaryBindings::missing")]
     motion: chain::motion::RotaryBindings,
     /// Linker-originated availability. This is never authority to release.
     #[serde(skip)]

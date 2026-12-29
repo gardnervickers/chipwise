@@ -1,5 +1,19 @@
 # Prepared ball finishing
 
+## Scallop height for Parallel and Waterline
+
+Open **Passes → Scallop height** and enter a target in millimetres, such as 0.005 or 0.010. Use a ball-nose cutter at a fixed tool axis, including a locked rotary index. With a target set, **Maximum stepover** caps the row pitch for Parallel. **Maximum stepdown** caps the vertical spacing for Waterline, and **Max flat stepover** caps its rows on detected flats. Clear the field to return to fixed spacing. The native saved override is `scallop_height_mm`. Surface finish Ra continues to set its existing cutting-data limits.
+
+The plan uses a tighter contact and linking tolerance for this operation and estimates the height between neighboring passes on its drive mesh. The Passes readout reports the largest **sampled interior** crest and how many attempted transects enclosed an interior ridge. It flags an interior sample above the target and reports edge differences and unmeasured samples separately. Inspect omitted cuts, edges and surface form as well. STEP tessellation, posted motion, machine settings, tool deflection and incoming stock can affect the finished part. Stock verification and posting still follow the job's usual requirements.
+
+## STEP mesh precision
+
+The **Model** panel shows the nominal deflection of the imported mesh. Enter a **Mesh deflection limit** from 0.0001 to 0.04 mm and choose **Compare resolution** to review a new tessellation of the same STEP. **Use this resolution** opens a replanned job at the selected precision. Undo can return to the previous model. Clear the limit and compare again to restore the default. Finer imports can take longer and affect earlier operations, including those using stock or fixtures selected from the STEP.
+
+The saved job records the selected limit. The workbench and CLI use it when reopening. Rust callers can load the matching geometry with `Part::from_step_for_job`. Nominal deflection is the tessellator's input ceiling. Inspect the machined form against the design when the tolerance matters.
+
+## Custom prepared paths
+
 The [public API test](../crates/chipwise/tests/ball_finish.rs) plans an original raster and alternative walks, checks sampled coverage on a known inclined plane, and releases a freshly confirmed result through the ordinary engine. The APIs are opt-in. They do not change built-in parallel finishing.
 
 ## Define one operation

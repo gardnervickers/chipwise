@@ -30,6 +30,7 @@ macro_rules! settings {
                 maps: true,
                 server_validates: true,
                 unit_display: UnitDisplay::Client,
+                exact_number: false,
                 choice_error: None,
                 family: SettingFamily::$family,
                 widget: None,
@@ -141,6 +142,7 @@ settings! {
     MULTIPLE_DEPTHS = ("multipleDepths", "multiple_depths", "Multiple depths", None, ValueKind::Bool("Choose whether to divide the cut into depth levels."), Some(Bool(false)), Essential);
     STEPDOWN = ("stepdown", "stepdown_mm", "Stepdown", Mm, Positive, None, Essential);
     STEPOVER = ("stepover", "stepover_mm", "Stepover", Mm, Positive, None, Essential);
+    SCALLOP_HEIGHT = ("scallopHeight", "scallop_height_mm", "Scallop height", Mm, Positive, None, Essential, unit_display = ClientAndNative, exact_number = true);
     FLOOR_Z = ("floorZ", "floor_z_mm", "Depth limit Z", Mm, Signed, None, Standard, unit_display = ClientAndNative, family = SettingFamily::Heights);
     TOTAL_DEPTH = ("totalDepth", "total_depth_mm", "Total depth", Mm, Positive, None, Essential, family = SettingFamily::Heights);
     STARTING_STOCK = ("startingStock", "starting_stock_mm", "Starting radial stock", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
@@ -308,7 +310,6 @@ settings! {
     PASSES = ("passes", "passes", "Passes", Passes, Whole { allows_zero: false }, None, Standard, maps = false);
     STEPOVER_PCT = ("stepoverPct", "stepoverPct", "Stepover %", Pct, Percent, None, Standard, maps = false);
     TIP_OFFSET = ("tipOffset", "tipOffset", "Tool tip offset", Mm, Signed, None, Standard, maps = false, family = SettingFamily::Tool);
-    SCALLOP_HEIGHT = ("scallopHeight", "scallopHeight", "Scallop height", Mm, Positive, None, Standard, maps = false, server_validates = false);
     LEAVE = ("leave", "leave", "Leave", Mm, NonNegative, None, Standard, maps = false, server_validates = false, family = SettingFamily::Allowances);
 }
 

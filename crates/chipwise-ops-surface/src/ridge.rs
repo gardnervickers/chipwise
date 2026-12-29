@@ -11,11 +11,15 @@
 //! The probe is analytic. It resolves micrometre crests that the voxel
 //! simulation cannot, at a cost of a few thousand transects per plan.
 
+mod stations;
+mod survey;
+
+pub use survey::CrestSurvey;
+
 use std::collections::HashMap;
 
 use chipwise_geom::{Bvh, Point3, Unit3, Vec3};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
-use rayon::prelude::*;
 
 /// Fraction of the limit the tuner aims for. It leaves room for the spread
 /// between plans with nearby targets.
@@ -27,6 +31,7 @@ const BAND_LOW: f64 = 0.90;
 const WORST_QUANTILE: f64 = 0.99;
 const MIN_CRESTS: usize = 16;
 const BISECTIONS: usize = 16;
+const MIN_SEGMENT_MM: f64 = 1e-9;
 
 /// Probe sampling limits.
 #[derive(Debug, Clone, Copy)]
@@ -53,26 +58,34 @@ impl RidgeOptions {
     }
 }
 
-/// Crest heights measured on one planned path.
+/// Crest heights measured on one planned path. The reference is the
+/// allowance for [`RidgeProbe::measure`] and the line between neighboring
+/// contact heights for [`RidgeProbe::survey_crest`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RidgeReport {
     /// Number of bracketed crests measured.
     pub crests: usize,
-    /// Tuning statistic: the 99th percentile crest above the allowance, in mm.
+    /// Tuning statistic: the 99th percentile crest, in mm.
     /// With fewer than 100 crests this is the maximum.
     pub worst_mm: f64,
-    /// Largest crest above the allowance, in mm.
+    /// Sample 95th percentile, in mm.
+    pub p95_mm: f64,
+    /// Largest sampled crest, in mm.
     pub max_mm: f64,
-    /// Mean crest above the allowance, in mm.
+    /// Mean crest, in mm.
     pub mean_mm: f64,
     /// Part-frame point of the largest crest.
     pub max_at: Point3,
     /// Transects started from cutting moves.
     pub stations: usize,
+    /// Continuous cutting runs that received no transect within the sample
+    /// budget. An attempted but unbracketed transect is counted in `stations`.
+    pub unsampled_runs: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Segment {
+    pass: Option<u32>,
     start: Point3,
     end: Point3,
     direction: Vec3,
@@ -115,11 +128,12 @@ impl<'a> RidgeProbe<'a> {
         let mut segments = Vec::new();
         let mut s = 0.0;
         let mut previous: Option<Point3> = None;
-        let mut push = |center: Point3, previous: &mut Option<Point3>, s: &mut f64| {
+        let mut push = |center: Point3, pass, previous: &mut Option<Point3>, s: &mut f64| {
             if let Some(start) = *previous {
                 let length = start.distance(center);
-                if length > 1e-9 {
+                if length > MIN_SEGMENT_MM {
                     segments.push(Segment {
+                        pass,
                         start,
                         end: center,
                         direction: (center - start) / length,
@@ -154,12 +168,16 @@ impl<'a> RidgeProbe<'a> {
                             gap(&mut previous, &mut s);
                         }
                         for point in points {
-                            push(point + lift, &mut previous, &mut s);
+                            push(point + lift, motion.tag.pass, &mut previous, &mut s);
                         }
                     }
                 }
                 Span::Spline {
-                    axis, curve, kind, ..
+                    axis,
+                    curve,
+                    kind,
+                    tag,
+                    ..
                 } => {
                     if *kind != MoveKind::Cut {
                         gap(&mut previous, &mut s);
@@ -174,7 +192,7 @@ impl<'a> RidgeProbe<'a> {
                         gap(&mut previous, &mut s);
                     }
                     for point in line.points {
-                        push(point + lift, &mut previous, &mut s);
+                        push(point + lift, tag.pass, &mut previous, &mut s);
                     }
                 }
                 Span::Simultaneous { samples, .. } => {
@@ -185,6 +203,7 @@ impl<'a> RidgeProbe<'a> {
                         }
                         push(
                             sample.tip + radius * sample.axis.get(),
+                            sample.tag.pass,
                             &mut previous,
                             &mut s,
                         );
@@ -197,8 +216,8 @@ impl<'a> RidgeProbe<'a> {
         if segments.is_empty() {
             return None;
         }
-        let window = (20.0 * limit).clamp(0.1, radius);
-        let cell = radius.max(0.25);
+        let window = (20.0 * limit).max(0.1).min(radius);
+        let cell = (radius + options.allowance_mm.abs()).max(0.25);
         let mut probe = Self {
             bvh: surface,
             options,
@@ -209,7 +228,7 @@ impl<'a> RidgeProbe<'a> {
             separation,
             cut_length: s,
         };
-        let pad = Vec3::splat(radius + window);
+        let pad = Vec3::splat(radius + window + options.allowance_mm.abs());
         for (index, segment) in probe.segments.iter().enumerate() {
             let low = probe.key(segment.start.min(segment.end) - pad);
             let high = probe.key(segment.start.max(segment.end) + pad);
@@ -235,22 +254,43 @@ impl<'a> RidgeProbe<'a> {
         &self,
         point: Point3,
         normal: Vec3,
+        relative: bool,
         keep: impl Fn(usize) -> bool,
     ) -> Option<(f64, usize)> {
+        let reference = if relative {
+            self.options.allowance_mm
+        } else {
+            0.0
+        };
+        let mid = point + reference * normal;
+        let reach = self.options.radius_mm + self.window;
         self.cells
             .get(&self.key(point))?
             .iter()
             .map(|&index| index as usize)
             .filter(|&index| keep(index))
             .filter_map(|index| {
-                let h = self.segments[index].entry(point, normal, self.options.radius_mm)?;
-                (h.abs() <= self.window).then_some((h, index))
+                let segment = &self.segments[index];
+                // An entry in the search window requires the capsule to
+                // intersect the ball of radius window around the midpoint.
+                if relative {
+                    let d = mid - segment.start;
+                    let t = d.dot(segment.direction).clamp(0.0, segment.length);
+                    if (d - t * segment.direction).length_squared() > reach * reach {
+                        return None;
+                    }
+                }
+                let h = segment.entry(point, normal, self.options.radius_mm)?;
+                ((h - reference).abs() <= self.window).then_some((h, index))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
-    fn same_pass(&self, a: usize, b: usize) -> bool {
+    fn same_pass(&self, a: usize, b: usize, relative: bool) -> bool {
         let (a, b) = (&self.segments[a], &self.segments[b]);
+        if relative && let (Some(x), Some(y)) = (a.pass, b.pass) {
+            return x == y;
+        }
         (a.s - b.s).abs() <= self.separation + 0.5 * (a.length + b.length)
     }
 
@@ -258,63 +298,6 @@ impl<'a> RidgeProbe<'a> {
     fn surface(&self, point: Point3, reach: f64) -> Option<(Point3, Vec3)> {
         let hit = self.bvh.closest_point(point, reach)?;
         Some((hit.point, hit.normal.get()))
-    }
-
-    /// Measure crests along transects started from cutting moves.
-    pub fn measure(&self) -> Option<RidgeReport> {
-        let RidgeOptions {
-            radius_mm: radius,
-            allowance_mm: allowance,
-            limit_mm: limit,
-            max_stations,
-        } = self.options;
-        // Expected stepover on a plane at the limit sets the transect step.
-        let h = limit.min(radius);
-        let stepover = 2.0 * (2.0 * radius * h - h * h).sqrt();
-        let step = (stepover / 6.0).max(1e-3);
-        let max_steps = ((2.0 * radius / step).ceil() as usize).clamp(8, 160);
-        let spacing = (self.cut_length / max_stations.max(1) as f64).max(step);
-
-        let mut stations = Vec::new();
-        // Distance travelled since the last station, starting half a spacing in.
-        let mut carry = 0.5 * spacing;
-        for (index, segment) in self.segments.iter().enumerate() {
-            let mut at = spacing - carry;
-            while at <= segment.length {
-                stations.push((index, at / segment.length, stations.len() % 2 == 0));
-                at += spacing;
-            }
-            carry = segment.length - (at - spacing);
-        }
-
-        let crests: Vec<(f64, Point3)> = stations
-            .par_iter()
-            .filter_map(|&(index, t, left)| self.transect(index, t, left, step, max_steps))
-            .map(|(height, at)| (height - allowance, at))
-            .collect();
-        if crests.len() < MIN_CRESTS {
-            return None;
-        }
-        let mut heights: Vec<f64> = crests.iter().map(|c| c.0).collect();
-        heights.sort_by(f64::total_cmp);
-        let (max_mm, max_at) = crests
-            .iter()
-            .copied()
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap();
-        let worst_mm = if heights.len() >= 100 {
-            heights[((heights.len() - 1) as f64 * WORST_QUANTILE).round() as usize]
-        } else {
-            max_mm
-        };
-        Some(RidgeReport {
-            crests: heights.len(),
-            worst_mm,
-            max_mm,
-            mean_mm: heights.iter().sum::<f64>() / heights.len() as f64,
-            max_at,
-            stations: stations.len(),
-        })
     }
 
     /// Walk across the passes from a contact on `index` until another pass
@@ -326,7 +309,8 @@ impl<'a> RidgeProbe<'a> {
         left: bool,
         step: f64,
         max_steps: usize,
-    ) -> Option<(f64, Point3)> {
+        relative: bool,
+    ) -> Option<(f64, Point3, bool)> {
         let radius = self.options.radius_mm;
         let segment = &self.segments[index];
         let center = segment.start + t * (segment.end - segment.start);
@@ -336,8 +320,8 @@ impl<'a> RidgeProbe<'a> {
             normal = -normal;
         }
         // The station must be in contact with its own pass.
-        let (start_height, owner) = self.height(point, normal, |_| true)?;
-        if !self.same_pass(owner, index)
+        let (start_height, owner) = self.height(point, normal, relative, |_| true)?;
+        if !self.same_pass(owner, index, relative)
             || (start_height - self.options.allowance_mm).abs() > 0.25 * self.window
         {
             return None;
@@ -353,8 +337,11 @@ impl<'a> RidgeProbe<'a> {
             if next_normal.dot(normal) < 0.0 {
                 next_normal = -next_normal;
             }
-            let (_, next_owner) = self.height(next, next_normal, |_| true)?;
-            if !self.same_pass(next_owner, index) {
+            if relative && (next - point).dot(across) <= 0.0 {
+                return None;
+            }
+            let (_, next_owner) = self.height(next, next_normal, relative, |_| true)?;
+            if !self.same_pass(next_owner, index, relative) {
                 return self.crest(
                     (point, normal),
                     (next, next_normal),
@@ -362,6 +349,7 @@ impl<'a> RidgeProbe<'a> {
                     next_owner,
                     step,
                     reach,
+                    relative,
                 );
             }
             point = next;
@@ -378,10 +366,12 @@ impl<'a> RidgeProbe<'a> {
         b: usize,
         step: f64,
         reach: f64,
-    ) -> Option<(f64, Point3)> {
+        relative: bool,
+    ) -> Option<(f64, Point3, bool)> {
         let height = |(point, normal): (Point3, Vec3), owner: usize| {
-            self.height(point, normal, |index| self.same_pass(index, owner))
-                .map_or(f64::INFINITY, |(h, _)| h)
+            self.height(point, normal, relative, |index| {
+                self.same_pass(index, owner, relative)
+            })
         };
         let mut best = None;
         for _ in 0..BISECTIONS {
@@ -390,15 +380,64 @@ impl<'a> RidgeProbe<'a> {
             if normal.dot(low.1) < 0.0 {
                 normal = -normal;
             }
-            let (ha, hb) = (height((point, normal), a), height((point, normal), b));
-            best = Some((ha.min(hb), point));
-            if ha <= hb {
+            let ha = height((point, normal), a);
+            // The walk can step past a very closely spaced row. Bisect
+            // against *all* competing cuts so the intervening row can win.
+            let hb = if relative {
+                self.height(point, normal, true, |i| !self.same_pass(i, a, true))
+            } else {
+                height((point, normal), b)
+            };
+            let (da, db) = (
+                ha.map_or(f64::INFINITY, |v| v.0),
+                hb.map_or(f64::INFINITY, |v| v.0),
+            );
+            best = Some((da.min(db), point, normal, ha, hb));
+            if da <= db {
                 low = (point, normal);
             } else {
                 high = (point, normal);
             }
         }
-        best.filter(|(h, _)| h.is_finite())
+        let (height, point, normal, ha, hb) = best?;
+        if !relative {
+            return height.is_finite().then_some((height, point, false));
+        }
+        // Projection onto opposite edges of an opening can alternate
+        // without converging to an intersection on the drive mesh.
+        if low.0.distance(high.0) > 2.0 * step / (1 << BISECTIONS) as f64 {
+            return None;
+        }
+        // Locate the two valleys independently from the segments supporting
+        // the bisected intersection. Subtracting just the requested allowance
+        // would turn a common lift, or a slow change in lift, into scallop.
+        let (ha, ia) = ha?;
+        let (hb, ib) = hb?;
+        let valley = |h, i: usize| {
+            let segment = &self.segments[i];
+            let offset: Vec3 = point + normal * h - segment.start;
+            let center = segment.start
+                + offset.dot(segment.direction).clamp(0.0, segment.length) * segment.direction;
+            let (contact, mut n) = self.surface(center, reach)?;
+            if n.dot(normal) < 0.0 {
+                n = -n;
+            }
+            let (depth, owner) = self.height(contact, n, true, |_| true)?;
+            self.same_pass(owner, i, true).then_some((contact, depth))
+        };
+        let (a, da) = valley(ha, ia)?;
+        let (b, db) = valley(hb, ib)?;
+        let t = (point - a).dot(b - a) / (b - a).length_squared();
+        if !(t > 0.0 && t < 1.0) {
+            return None;
+        }
+        let (top, _) = self.height(point, normal, true, |_| true)?;
+        let rise = top - (da + t * (db - da));
+        if rise < 0.0 {
+            return None;
+        }
+        let edge = [point, a, b].into_iter().any(|p| self.on_boundary(p, step));
+        Some((rise, point, edge))
     }
 }
 

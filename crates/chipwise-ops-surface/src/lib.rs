@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod crest;
 pub mod parallel;
 pub mod pencil;
 pub mod rest;

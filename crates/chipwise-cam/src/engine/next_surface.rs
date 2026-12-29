@@ -32,8 +32,9 @@ use crate::intent::{ParallelRows, SurfaceFinish, SurfaceIntent, WaterlineLevels}
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CROSSOVER_SLOPE, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND,
     FLOOR_Z, HEIGHT, LINK_ORDER, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param,
-    RAMP, RAMP_ANGLE, SCALLOP_SEEDS, SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SLOPE_OVERLAP,
-    SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, ramp_angle_deg,
+    RAMP, RAMP_ANGLE, SCALLOP_HEIGHT, SCALLOP_SEEDS, SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN,
+    SLOPE_OVERLAP, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+    ramp_angle_deg,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -80,6 +81,77 @@ enum FinishKind {
     /// Waterline levels on the steep band, then parallel rows on the
     /// shallow band, as one toolpath.
     SteepShallow,
+}
+
+/// Precision for this operation's contact and linking. The job's ordinary
+/// geometry, stock and posted-motion checks keep their original budgets.
+#[derive(Clone, Copy)]
+pub(super) struct CrestPlanning {
+    target_mm: f64,
+    radius_mm: f64,
+    pub(super) tolerance: ToleranceBudget,
+}
+
+impl CrestPlanning {
+    pub(super) fn authored(operation: super::PlanOperation<'_>) -> Option<&Value> {
+        use crate::spec::OpKind::{ParallelFinish, WaterlineFinish};
+        if !matches!(operation.kind(), ParallelFinish | WaterlineFinish) {
+            return None;
+        }
+        let overrides = operation.overrides();
+        overrides
+            .get(SCALLOP_HEIGHT.key())
+            .or_else(|| overrides.get(crate::spec::settings::SCALLOP_HEIGHT.client))
+            .filter(|value| !value.is_null())
+    }
+
+    pub(super) fn read(
+        operation: super::PlanOperation<'_>,
+        tool: Option<&Value>,
+        finish_tolerance_mm: f64,
+    ) -> Result<Option<Self>, String> {
+        let Some(value) = Self::authored(operation) else {
+            return Ok(None);
+        };
+        let target_mm = value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or("Enter a positive Scallop height in millimetres, or clear the field.")?;
+        let radius_mm = tool
+            .filter(|tool| tool["type"] == "ball_mill")
+            .and_then(|tool| tool["diameter"].as_f64())
+            .map(|diameter| diameter * 0.5)
+            .filter(|radius| radius.is_finite() && *radius > 0.0)
+            .ok_or("Scallop height requires a ball-nose cutter. Select one or clear Scallop height to use fixed spacing.")?;
+        if target_mm >= radius_mm {
+            return Err(format!(
+                "Enter a Scallop height below the ball radius of {radius_mm} mm, or clear the field."
+            ));
+        }
+
+        // Use the import pipeline's coordinate precision as the smallest
+        // contact allowance. A finer request requires unavailable geometry.
+        const MIN_CONTACT_MM: f64 = 0.0001;
+        let budget = ToleranceBudget::finishing();
+        let crest_tolerance = budget
+            .scaled_to(target_mm * 0.5)
+            .ok()
+            .filter(|tolerance| tolerance.share(ToleranceStage::Contact) >= MIN_CONTACT_MM)
+            .ok_or("Scallop height is below the supported resolution. Try 0.001 mm or clear the field to use fixed spacing.")?;
+        let tolerance = if finish_tolerance_mm < crest_tolerance.total() {
+            budget
+                .scaled_to(finish_tolerance_mm)
+                .map_err(|err| err.to_string())?
+        } else {
+            crest_tolerance
+        };
+        Ok(Some(Self {
+            target_mm,
+            radius_mm,
+            tolerance,
+        }))
+    }
 }
 
 const RASTER_ENTRY_PROBE_ROWS: usize = 32;
@@ -215,12 +287,16 @@ impl NextPlanner for FinishingPlanner {
             .and_then(|tool| tool["diameter"].as_f64())
             .map(|diameter| diameter / 2.0)
             .filter(|radius| radius.is_finite() && *radius > 0.0);
+        let crest = input.chain.crest;
         let intent = SurfaceIntent {
             frame: resolved,
             domain,
             floor_z: depth,
             normal_offset_mm: allowance,
-            finish_tolerance_mm: input.job().finish_tolerance_mm(),
+            finish_tolerance_mm: crest.map_or(input.job().finish_tolerance_mm(), |crest| {
+                crest.tolerance.total()
+            }),
+            scallop_height_mm: crest.map(|crest| crest.target_mm),
             patches,
             finish,
         };
@@ -644,13 +720,25 @@ impl Controls {
                 stepover,
                 direction,
             };
-            submit(
-                &pattern,
-                &pattern,
-                RASTER_ENTRY_PROBE_ROWS,
-                options,
-                selection,
-            )
+            if let Some(target_mm) = goal.scallop_height_mm {
+                let mesh = drive.as_ref().unwrap_or(input.part_mesh().map_err(error)?);
+                let adaptive = pattern.with_crest(mesh, allowance, target_mm);
+                submit(
+                    &adaptive,
+                    &adaptive,
+                    RASTER_ENTRY_PROBE_ROWS,
+                    options,
+                    selection,
+                )
+            } else {
+                submit(
+                    &pattern,
+                    &pattern,
+                    RASTER_ENTRY_PROBE_ROWS,
+                    options,
+                    selection,
+                )
+            }
         };
         let waterline = |selection: &Selection,
                          levels: WaterlineLevels|
@@ -702,11 +790,14 @@ impl Controls {
                 },
                 ..Default::default()
             };
+            let fixed = || pattern.fixed(axis.0, feed);
+            let fixed = || match goal.scallop_height_mm {
+                Some(target_mm) => fixed().with_crest(target_mm),
+                None => fixed(),
+            };
             submit(
-                &pattern.fixed(axis.0, feed),
-                &pattern
-                    .fixed(axis.0, feed)
-                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                &fixed(),
+                &fixed().prefix(WATERLINE_ENTRY_PROBE_PASSES),
                 WATERLINE_ENTRY_PROBE_PASSES,
                 options,
                 selection,
@@ -837,6 +928,51 @@ impl Controls {
                 }
             }
         };
+        if let Some(crest) = input.chain.crest
+            && let Some(path) = planned.path.as_ref()
+        {
+            let mesh = drive.as_ref().unwrap_or(input.part_mesh().map_err(error)?);
+            let physical;
+            let surface = if let Some(drive) = &drive_bvh {
+                drive
+            } else {
+                physical = Bvh::new(mesh);
+                &physical
+            };
+            if input.cancellation().is_cancelled() {
+                return Err(error(crate::PLAN_CANCELED.into()));
+            }
+            let mut options = RidgeOptions::new(crest.radius_mm, allowance, crest.target_mm);
+            options.max_stations = 512;
+            let survey = RidgeProbe::new(surface, path, options).map(|probe| probe.survey_crest());
+            if input.cancellation().is_cancelled() {
+                return Err(error(crate::PLAN_CANCELED.into()));
+            }
+            let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+                readouts: json!({}),
+                notes: Vec::new(),
+            });
+            let deflection_mm = input.part.mesh["deflection_mm"].as_f64();
+            execution.readouts["scallopHeight"] = json!({
+                "targetMm": crest.target_mm,
+                "planningToleranceMm": crest.tolerance.total(),
+                "nominalMeshDeflectionMm": deflection_mm,
+                "sampled": survey.map(|s| {
+                    let interior = s.interior.as_ref();
+                    json!({
+                        "maxMm": interior.map(|r| r.max_mm),
+                        "p95Mm": interior.map(|r| r.p95_mm),
+                        "crests": s.crests,
+                        "edgeMaxMm": s.edge_max_mm,
+                        "edgeSamples": s.edge_samples,
+                        "unbracketed": s.stations - s.crests - s.edge_samples,
+                        "stations": s.stations,
+                        "unsampledRuns": s.unsampled_runs,
+                        "exceededTarget": interior.map(|r| r.max_mm > crest.target_mm),
+                    })
+                }),
+            });
+        }
         if planned.path.is_some()
             && let Some(note) = crate::coverage_warning(&planned.omitted)
         {

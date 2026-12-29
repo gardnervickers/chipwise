@@ -96,6 +96,60 @@ fn job_for(name: &str, bytes: &[u8]) -> Document {
 }
 
 #[test]
+fn mesh_precision_is_required_on_reopening_a_job_that_names_it() {
+    let ordinary = job_for("small-pocket.step", POCKET);
+    assert_eq!(ordinary.job().step.mesh_limit_mm, None);
+    let mut job = ordinary.job().clone();
+    job.step.mesh_limit_mm = Some(0.0005);
+    chipwise_cam::authoring::upgrade(&mut job).unwrap();
+    let part = Part::from_step_for_job(POCKET, &job).unwrap();
+    let finer = Document::new(part, job.clone());
+    let saved = finer.save();
+    assert!(Document::load(Part::from_step(POCKET).unwrap(), &saved).is_err());
+    assert!(
+        Document::load(
+            Part::from_step_with_mesh_limit(POCKET, 0.001).unwrap(),
+            &saved
+        )
+        .is_err()
+    );
+    let reopened = Document::load(Part::from_step_for_job(POCKET, &job).unwrap(), &saved).unwrap();
+    assert_eq!(reopened.save(), saved);
+    job.step.mesh_limit_mm = Some(0.00001);
+    assert!(Part::from_step_for_job(POCKET, &job).is_err());
+}
+
+#[test]
+fn mesh_precision_keeps_a_nonbinding_request_separate_from_geometry() {
+    let ordinary = Part::from_step(POCKET).unwrap();
+    let prepared = job_for("small-pocket.step", POCKET);
+    let mut job = prepared.job().clone();
+    chipwise_cam::authoring::upgrade(&mut job).unwrap();
+    job.step.mesh_limit_mm = Some(chipwise_cam::DEFAULT_MESH_LIMIT_MM);
+    let explicit = Part::from_step_for_job(POCKET, &job).unwrap();
+    assert_eq!(ordinary.inner().mesh, explicit.inner().mesh);
+    assert_eq!(
+        ordinary.inner().geometry_key(),
+        explicit.inner().geometry_key()
+    );
+    assert_eq!(ordinary.inner().mesh_limit_mm(), None);
+    assert_eq!(explicit.inner().mesh_limit_mm(), job.step.mesh_limit_mm);
+
+    let saved = Document::new(explicit, job.clone()).save();
+    let restored = Document::load(Part::from_step_for_job(POCKET, &job).unwrap(), &saved).unwrap();
+    assert_eq!(job.step.mesh_limit_mm, restored.job().step.mesh_limit_mm);
+    assert_eq!(restored.save(), saved);
+
+    job.step.mesh_limit_mm = None;
+    let automatic = Part::from_step_for_job(POCKET, &job).unwrap();
+    assert_eq!(automatic.inner().mesh_limit_mm(), None);
+    assert_eq!(
+        automatic.inner().geometry_key(),
+        ordinary.inner().geometry_key()
+    );
+}
+
+#[test]
 fn edits_match_fresh_motion_stock_and_release() {
     let base = job_for("small-pocket.step", POCKET);
     // A host can reimport the same source with a tighter mesh ceiling.

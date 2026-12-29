@@ -1339,8 +1339,12 @@ fn run_in_scene(
     } else {
         Blocked::Auto
     };
+    let crest =
+        next_surface::CrestPlanning::read(operation, tool.as_ref(), job.finish_tolerance_mm)
+            .map_err(|message| input_error(operation, message))?;
     let operation_chain = OperationChain {
         support_floor,
+        crest,
         inputs,
         operation,
         job_stock: stock,
@@ -1701,6 +1705,7 @@ fn run_in_scene(
 }
 
 struct OperationChain<'a> {
+    crest: Option<next_surface::CrestPlanning>,
     support_floor: f64,
     inputs: JobInputs<'a>,
     operation: PlanOperation<'a>,
@@ -1807,7 +1812,7 @@ impl OperationChain<'_> {
             assembly: &assembly,
             machine,
             setup: &setup,
-            tolerance: env.tolerance,
+            tolerance: self.crest.map_or(env.tolerance, |crest| crest.tolerance),
             stock,
             link_options,
             cancellation: self.inputs.cancellation.clone(),

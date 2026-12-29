@@ -32,13 +32,36 @@ impl Part {
     /// The limit is in mm; the minimum supported limit is 0.0001 mm.
     /// Mesh positions keep kernel precision. This never coarsens the
     /// default mesh or changes the source digest.
-    /// Save this setting separately from the job when reproducing an import.
+    /// Store the requested ceiling in `Job::step` to reproduce the import.
     pub fn from_step_with_mesh_limit(bytes: &[u8], limit_mm: f64) -> Result<Self, Error> {
         chipwise_cam::analyse_step_with_mesh_limit(bytes, limit_mm)
             .map(|part| Self {
                 inner: Arc::new(part),
             })
             .map_err(Error::InvalidPart)
+    }
+
+    /// Open the STEP product at the resolution named by a saved job.
+    pub fn from_step_for_job(bytes: &[u8], job: &Job) -> Result<Self, Error> {
+        let reference = &job.step;
+        chipwise_cam::StepReference::validate_mesh_limit(reference.mesh_limit_mm)
+            .map_err(Error::InvalidJob)?;
+        let part = match reference.mesh_limit_mm {
+            Some(limit) => {
+                chipwise_cam::analyse_step_product_with_mesh_limit(bytes, reference.product, limit)
+            }
+            None => chipwise_cam::analyse_step_product(bytes, reference.product),
+        }
+        .map_err(Error::InvalidPart)?;
+        if !reference.sha256.is_empty() && reference.sha256 != part.sha256 {
+            return Err(Error::InvalidJob(
+                "The job was saved for a different part.".into(),
+            ));
+        }
+        job.check_step_frame(&part).map_err(Error::InvalidJob)?;
+        Ok(Self {
+            inner: Arc::new(part),
+        })
     }
 
     pub(crate) fn from_host_step(bytes: &[u8], ids: Vec<String>) -> Result<Self, Error> {

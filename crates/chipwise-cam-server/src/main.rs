@@ -5,7 +5,9 @@ use std::{
     process::Command,
 };
 
-use chipwise_cam::{Job, Part, analyse_step_product};
+use chipwise_cam::{
+    Job, Part, StepReference, analyse_step_product, analyse_step_product_with_mesh_limit,
+};
 use chipwise_cam_server::{
     plan_for_part, post_for_part, post_job_file_for_part, read_job_file, router_with_event_log,
     write_aligned_job_parts, write_atomic,
@@ -108,19 +110,29 @@ fn read_part(step: &Path, job: Option<&[u8]>) -> Result<(Part, String), Box<dyn 
     let file = job
         .map(serde_json::from_slice::<serde_json::Value>)
         .transpose()?;
-    let product = file
-        .as_ref()
-        .and_then(|file| {
-            let job = if file["engine"].is_object() {
-                &file["engine"]
-            } else {
-                file
-            };
-            job["step"]["product"].as_u64()
-        })
+    let reference = file.as_ref().and_then(|file| {
+        let job = if file["engine"].is_object() {
+            &file["engine"]
+        } else {
+            file
+        };
+        job.get("step").filter(|step| !step.is_null())
+    });
+    let product = reference
+        .and_then(|step| step["product"].as_u64())
         .map(usize::try_from)
         .transpose()?;
-    let part = analyse_step_product(&fs::read(step)?, product)?;
+    let mesh_limit = reference
+        .and_then(|step| step.get("mesh_limit_mm"))
+        .filter(|limit| !limit.is_null())
+        .map(|limit| serde_json::from_value::<f64>(limit.clone()))
+        .transpose()?;
+    StepReference::validate_mesh_limit(mesh_limit)?;
+    let bytes = fs::read(step)?;
+    let part = match mesh_limit {
+        Some(limit) => analyse_step_product_with_mesh_limit(&bytes, product, limit)?,
+        None => analyse_step_product(&bytes, product)?,
+    };
     Ok((part, filename.into()))
 }
 

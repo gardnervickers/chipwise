@@ -174,6 +174,7 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
 pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
     &WHEN_BLOCKED,
     &STAY_DOWN,
+    &SCALLOP_HEIGHT,
     &STEPOVER,
     &STEPDOWN,
     &LINK_ORDER,
@@ -190,6 +191,7 @@ pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
 pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &WHEN_BLOCKED,
     &STAY_DOWN,
+    &SCALLOP_HEIGHT,
     &STEPOVER,
     &PASS_ANGLE,
     &LINKING,

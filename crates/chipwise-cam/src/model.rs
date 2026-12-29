@@ -19,6 +19,24 @@ pub struct StepReference {
     /// Required where product definition and document coordinates differ.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<StepFrame>,
+    /// Explicit ceiling for tessellating this placed STEP, in millimetres.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_limit_mm: Option<f64>,
+}
+
+impl StepReference {
+    pub fn validate_mesh_limit(mesh_limit_mm: Option<f64>) -> Result<(), String> {
+        if mesh_limit_mm.is_some_and(|limit| {
+            !(crate::MIN_MESH_LIMIT_MM..=crate::DEFAULT_MESH_LIMIT_MM).contains(&limit)
+        }) {
+            return Err(format!(
+                "Enter a mesh deflection limit from {} to {} mm, or use the default.",
+                crate::MIN_MESH_LIMIT_MM,
+                crate::DEFAULT_MESH_LIMIT_MM
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -39,9 +57,23 @@ impl crate::Part {
     }
 }
 
+pub(crate) fn mesh_within_limit(mesh: &Value, limit: f64) -> bool {
+    mesh["deflection_mm"]
+        .as_f64()
+        .is_some_and(|deflection| deflection > 0.0 && deflection <= limit)
+}
+
 impl Job {
     /// Check before resolving any saved coordinates, picks or setup axes.
     pub fn check_step_frame(&self, part: &crate::Part) -> Result<(), String> {
+        StepReference::validate_mesh_limit(self.step.mesh_limit_mm)?;
+        if let Some(limit) = self.step.mesh_limit_mm
+            && (part.mesh_limit_mm() != Some(limit) || !mesh_within_limit(&part.mesh, limit))
+        {
+            return Err(format!(
+                "Reopen this STEP at the saved mesh deflection limit of {limit} mm."
+            ));
+        }
         if self
             .step
             .product

@@ -32,10 +32,15 @@ pub struct SurfaceIntent {
     pub floor_z: f64,
     /// Stock requested along the surface normal.
     pub normal_offset_mm: f64,
+    /// Contact and link planning tolerance. The job retains its own verification budget.
     pub finish_tolerance_mm: f64,
     /// Shared by the guide generator, contact solver and host preview.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<SurfacePatch>,
+    /// Requested interpass height on the drive surface, in mm. When present,
+    /// the usual row pitch and level stepdown cap the adaptive spacing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scallop_height_mm: Option<f64>,
     pub finish: SurfaceFinish,
 }
 

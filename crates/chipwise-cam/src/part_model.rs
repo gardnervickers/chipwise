@@ -114,6 +114,7 @@ struct Recognition {
 pub struct PartModel {
     pub(crate) source: StepSource,
     source_sha256: String,
+    pub(crate) mesh_limit_mm: Option<f64>,
     mesh: PartMesh,
     recognition: Arc<Recognition>,
     edge_faces: Arc<[Vec<usize>]>,
@@ -170,7 +171,15 @@ impl PartModel {
         analysis: &mut Value,
         mesh: &Value,
         identity: GeometryIdentity,
+        mesh_limit_mm: Option<f64>,
     ) -> Result<Self, String> {
+        if mesh.get("mesh_limit_mm").is_some() {
+            return Err("STEP mesh has obsolete import metadata".into());
+        }
+        crate::StepReference::validate_mesh_limit(mesh_limit_mm)?;
+        if mesh_limit_mm.is_some_and(|limit| !crate::model::mesh_within_limit(mesh, limit)) {
+            return Err("STEP mesh deflection exceeds its recorded import limit".into());
+        }
         let binding: specify_core::part::Binding = read(analysis, "binding")?;
         let [min, max] = read(mesh, "bbox")?;
         if binding.source_sha256 != sha256
@@ -235,6 +244,7 @@ impl PartModel {
         Ok(Self {
             source: StepSource::new(source, identity.product, mesh["deflection_mm"].as_f64()),
             source_sha256: sha256.to_owned(),
+            mesh_limit_mm,
             mesh: buffers,
             recognition: Arc::new(Recognition {
                 faces,
@@ -263,6 +273,7 @@ impl PartModel {
         Self {
             source: self.source.reopened(),
             source_sha256: self.source_sha256.clone(),
+            mesh_limit_mm: self.mesh_limit_mm,
             mesh: self.mesh.restricted(&active_faces),
             recognition: self.recognition.clone(),
             edge_faces: self.edge_faces.clone(),

@@ -940,6 +940,36 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         return;
     }
     use chipwise_cam::spec::{HoleCycle, operation_report};
+    if key == SCALLOP_HEIGHT.client {
+        field["unsetLabel"] = json!("Fixed spacing");
+        field["help"] = Card(
+            "Scallop height",
+            "",
+            "Target ridge height above the valleys of neighboring passes, in millimetres. A ball nose at a fixed tool axis can space passes closer to follow this target. A small maximum spacing can already keep the passes closer. Clear the field to use fixed spacing. The plan samples interpass ridges on the drive mesh. Surface finish Ra is a separate cutting-data input.",
+        ).value();
+    }
+    let adaptive_spacing = match (kind, key) {
+        ("parallel", "stepover") => Some((
+            "Maximum stepover",
+            "Upper limit on the spacing between rows in the cutting plane.",
+        )),
+        ("waterline", "stepover") => Some((
+            "Max flat stepover",
+            "Upper limit on row spacing across detected flats.",
+        )),
+        ("waterline", "stepdown") => Some((
+            "Maximum stepdown",
+            "Upper limit on the vertical spacing between waterlines.",
+        )),
+        _ => None,
+    };
+    if let Some((label, text)) = adaptive_spacing {
+        field["presentationWhen"] = json!({
+            "when":{"key":SCALLOP_HEIGHT.client, "truthy":true},
+            "label":label,
+            "help":Card(label, "", text).value(),
+        });
+    }
     if key == TAB_HEIGHT.client {
         field["presentationWhen"] = json!({
             "when":{"key":TAB_PLANE.client, "equals":"center"},

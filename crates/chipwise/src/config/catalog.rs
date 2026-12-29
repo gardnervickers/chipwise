@@ -380,6 +380,9 @@ pub fn operation_schema(choice: &Value) -> Value {
                 "tier":tier, "editable":rows(editable).any(|key| key == field.client),
                 "family":field.family.as_str(),
             });
+            if field.exact_number {
+                schema_field["numberFormat"] = json!("roundTrip");
+            }
             if let Some(widget) = field.widget {
                 schema_field["widget"] = json!(widget.as_str());
             }

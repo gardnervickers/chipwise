@@ -192,6 +192,9 @@ pub(crate) fn snapshot(
                         if let Some(readout) = result.intent.and_then(machining_target) {
                             view["readouts"]["machiningTarget"] = readout;
                         }
+                        if view["status"] == "generated" {
+                            show_scallop_height(&mut view, &op.readouts["scallopHeight"]);
+                        }
                         if let Some(cuts) = result.omitted.filter(|cuts| !cuts.is_empty())
                             && let gaps = &mut view["readouts"]["cutOmissions"]
                             && let Some(summary) = cut_outcome::omitted_text(gaps)
@@ -657,6 +660,8 @@ pub(crate) fn snapshot(
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
             "modelBounds":part.map(|part| part.bbox),
+            "meshLimitMm":job.step.mesh_limit_mm,
+            "meshDeflectionMm":part.and_then(|part| part.mesh["deflection_mm"].as_f64()),
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups, "surfaceFaces":surface_faces,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
@@ -1430,6 +1435,9 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         Vec::new()
     };
     for (key, param) in &mut params {
+        if fields::by_client(key).is_some_and(|field| field.exact_number) {
+            continue;
+        }
         let scale = match unit(key) {
             "mm/min"
                 if client_display.feed_from_pitch && matches!(key.as_str(), "feed" | "plunge") =>
@@ -1555,6 +1563,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         fields.remove("machiningTarget");
         fields.remove("cutOmissions");
         fields.remove("chamferNotes");
+        fields.remove("scallopHeight");
     }
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
@@ -1595,6 +1604,18 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             || outcome["diagnostic"]["code"] == "breakthrough_fixture")
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+        let scallop_height = &fields::SCALLOP_HEIGHT;
+        if outcome["diagnostic"]["code"] == "invalid_option"
+            && native_param(op.kind.as_str(), scallop_height.client).is_none()
+            && (op.overrides.contains_key(scallop_height.native)
+                || op.overrides.contains_key(scallop_height.client))
+            && let Some(actions) = view["refusal"]["actions"].as_array_mut()
+        {
+            actions.push(json!({
+                "label":"Clear saved Scallop height",
+                "patch":{"reset":[scallop_height.client]},
+            }));
+        }
         if let Some(action) = &input.fixture_action {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action.clone());
@@ -1878,6 +1899,67 @@ fn surface_geometry_groups(
                 "labels":labels, "order":index, "shadowedFaces":shadowed})
         })
         .collect()
+}
+
+/// Show sampled plan evidence beside the matching authored target.
+fn show_scallop_height(view: &mut Value, evidence: &Value) {
+    let Some(target) = evidence["targetMm"].as_f64() else {
+        return;
+    };
+    let field = &mut view["params"][fields::SCALLOP_HEIGHT.client];
+    let requested = &field["value"];
+    let value = requested
+        .as_f64()
+        .or_else(|| requested.as_str()?.trim().parse().ok());
+    if value != Some(target) || field["valid"] == false {
+        return;
+    }
+    let sample = &evidence["sampled"];
+    let mut line = if let Some(max) = sample["maxMm"].as_f64() {
+        format!(
+            "Sampled interior maximum {max:.6} mm on the planned drive mesh.{}",
+            if max > target {
+                " The interior sample exceeds the target."
+            } else {
+                ""
+            }
+        )
+    } else {
+        "No interior crest maximum could be estimated on the planned drive mesh.".into()
+    };
+    if let (Some(count), Some(stations)) = (sample["crests"].as_u64(), sample["stations"].as_u64())
+    {
+        line.push_str(&format!(
+            " {count} of {stations} attempted transects bracketed interior crests."
+        ));
+    }
+    if let (Some(max), Some(count)) = (sample["edgeMaxMm"].as_f64(), sample["edgeSamples"].as_u64())
+    {
+        line.push_str(&format!(
+            " Ambiguous edge readings: {count} transects, largest raw probe difference {max:.6} mm."
+        ));
+    }
+    if let Some(count) = sample["unbracketed"].as_u64().filter(|count| *count > 0) {
+        line.push_str(&format!(" Unbracketed transects: {count}."));
+    }
+    if let Some(runs) = sample["unsampledRuns"].as_u64().filter(|runs| *runs > 0) {
+        let count = if runs == 1 {
+            "1 cutting run had".to_owned()
+        } else {
+            format!("{runs} cutting runs had")
+        };
+        line.push_str(&format!(" {count} no probe stations."));
+    }
+    if let Some(deflection) = evidence["nominalMeshDeflectionMm"]
+        .as_f64()
+        .filter(|d| *d > target)
+    {
+        line.push_str(&format!(
+            " Nominal STEP mesh deflection ({deflection:.6} mm) exceeds the target. Compare a finer import in Model → Mesh precision."
+        ));
+    }
+    field["resultLine"] = json!(line);
+    view["readouts"]["scallopHeight"] = evidence.clone();
 }
 
 /// Present a numeric contour floor in the same control that edits its replacement.
@@ -2900,6 +2982,104 @@ mod tests {
         assert_eq!(contour["leaveFloors"]["value"], 0.0);
         let trace = show(&Operation::new(OpKind::Trace));
         assert!(trace.get("leaveWalls").is_none());
+    }
+
+    #[test]
+    fn scallop_height_display_preserves_exact_authored_values() {
+        let draft = Draft::new("part.step", "");
+        for value in [0.0054, 0.0004] {
+            let mut op = Operation::new(OpKind::ParallelFinish);
+            op.overrides
+                .insert(fields::SCALLOP_HEIGHT.native.into(), json!(value));
+            op.params = json!({
+                (fields::SCALLOP_HEIGHT.native):{"value":value, "source":"override", "unit":"mm"},
+                (fields::STEPOVER.native):{"value":1.2345, "source":"override", "unit":"mm"},
+            });
+            let row = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &json!({"status":"planned"}),
+                0,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            );
+            assert_eq!(row["params"]["scallopHeight"]["value"], value);
+            assert_eq!(row["params"]["stepover"]["value"], 1.23);
+        }
+    }
+
+    #[test]
+    fn scallop_height_reports_interior_and_adverse_edge_samples_separately() {
+        let mut view = json!({"params":{"scallopHeight":{"value":0.010,"source":"override"}}});
+        let mut evidence = json!({
+            "targetMm":0.010, "nominalMeshDeflectionMm":0.025,
+            "sampled":{
+                "maxMm":0.008, "edgeMaxMm":0.132, "edgeSamples":7,
+                "crests":28, "stations":52, "unbracketed":17, "unsampledRuns":2
+            }
+        });
+        show_scallop_height(&mut view, &evidence);
+        let line = view["params"]["scallopHeight"]["resultLine"]
+            .as_str()
+            .unwrap();
+        assert!(line.contains("interior maximum 0.008000 mm"));
+        assert!(line.contains("Ambiguous edge readings: 7 transects"));
+        assert!(line.contains("Model → Mesh precision"));
+        assert!(line.contains("0.132000 mm"));
+        assert!(line.contains("Unbracketed transects: 17"));
+        assert!(line.contains("2 cutting runs had no probe stations"));
+        assert!(!line.contains("interior sample exceeds"));
+
+        evidence["sampled"]["maxMm"] = Value::Null;
+        show_scallop_height(&mut view, &evidence);
+        let line = view["params"]["scallopHeight"]["resultLine"]
+            .as_str()
+            .unwrap();
+        assert!(line.contains("No interior crest maximum"));
+        assert!(line.contains("0.132000 mm"));
+    }
+
+    #[test]
+    fn scallop_height_can_be_cleared_on_an_incompatible_restored_operation() {
+        let mut op = Operation::new(OpKind::SwarfFinish);
+        op.overrides
+            .insert(fields::SCALLOP_HEIGHT.native.into(), json!(0.005));
+        let problem = chipwise_cam::authoring::option_problem(&op).unwrap();
+        let outcome = json!({
+            "status":"refused",
+            "reason":problem,
+            "diagnostic":{"code":"invalid_option", "detail":problem}
+        });
+        let draft = Draft::new("part.step", "");
+        let row = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &Value::Null,
+            &outcome,
+            0,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut Vec::new(),
+        );
+        assert!(row["readouts"]["scallopHeight"].is_null());
+        assert!(
+            row["refusal"]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| {
+                    action["label"] == "Clear saved Scallop height"
+                        && action["patch"]["reset"] == json!(["scallopHeight"])
+                })
+        );
     }
 
     #[test]

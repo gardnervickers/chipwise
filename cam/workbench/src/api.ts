@@ -217,10 +217,11 @@ export const api = {
   // A newer version of the model, or another product of the job's STEP as
   // the part: what it keeps and loses, and with `apply` the job moved onto
   // it as a new job.
-  reimport(id: Id, model: {file?: File, product?: number}, apply: boolean) {
+  reimport(id: Id, model: {file?: File, product?: number, meshLimitMm?: number | null}, apply: boolean) {
     const form = new FormData();
     if (model.file) form.append('file', model.file);
     if (model.product != null) form.append('product', String(model.product));
+    if (model.meshLimitMm !== undefined) form.append('meshLimitMm', model.meshLimitMm === null ? 'default' : String(model.meshLimitMm));
     if (apply) form.append('apply', 'true');
     return request(job(id, '/model'), {method: 'POST', body: form});
   },

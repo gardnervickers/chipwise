@@ -313,6 +313,8 @@ pub struct Setting {
     /// Whether the server checks the setting's declared value kind.
     pub server_validates: bool,
     pub unit_display: UnitDisplay,
+    /// Keep the exact numeric value in the inspector snapshot and input.
+    pub exact_number: bool,
     pub choice_error: Option<&'static str>,
     pub family: SettingFamily,
     pub widget: Option<Widget>,
@@ -866,7 +868,13 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &PASS_ANGLE, &LINKING, &LINK_ORDER],
+                &[
+                    &SCALLOP_HEIGHT,
+                    &STEPOVER,
+                    &PASS_ANGLE,
+                    &LINKING,
+                    &LINK_ORDER
+                ],
                 &[&CUT_DIRECTION],
                 FINISH_LINKS,
                 FINISH_SELECTION,
@@ -897,7 +905,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN, &STEPOVER, &LINK_ORDER],
+                &[&SCALLOP_HEIGHT, &STEPDOWN, &STEPOVER, &LINK_ORDER],
                 FINISH_LINKS,
                 FINISH_SELECTION,
                 CLEARANCE_LAST

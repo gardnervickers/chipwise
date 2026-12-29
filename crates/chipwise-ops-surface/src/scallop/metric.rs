@@ -295,7 +295,7 @@ fn aligned(candidate: Vec3, reference: Unit3) -> Unit3 {
     Unit3::new(candidate).unwrap_or(reference)
 }
 
-fn analytic_normal(hint: SurfaceHint, point: Point3, reference: Unit3) -> Unit3 {
+pub(crate) fn analytic_normal(hint: SurfaceHint, point: Point3, reference: Unit3) -> Unit3 {
     let n = match hint {
         SurfaceHint::Plane { normal, .. } => normal.get(),
         SurfaceHint::Sphere { center, .. } => point - center,

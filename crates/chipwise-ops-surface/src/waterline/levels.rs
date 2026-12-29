@@ -22,32 +22,42 @@ pub(super) fn schedule(
     frame: &LevelFrame,
     flats: &[Flat],
     [bottom, top]: [f64; 2],
+    adaptive: Option<Vec<f64>>,
 ) -> Result<Vec<Level>, PlanError> {
     if !(bottom.is_finite() && top.is_finite()) {
         return Err(invalid(ctx, "Waterline height bounds must be finite."));
     }
     let mut heights = Vec::new();
-    let mut stepdown = waterline.stepdown;
-    if let Some(scallop) = waterline.max_scallop {
-        stepdown = stepdown.min(refine(
-            waterline,
-            ctx,
-            frame,
-            scallop,
-            [bottom, top],
-            &mut heights,
-        )?);
+    let controlled = adaptive.is_some();
+    if let Some(offsets) = adaptive {
+        heights.extend(offsets.into_iter().map(|h| (h, None)));
+        // Include the requested floor as for the fixed schedule.
+        if top > bottom {
+            heights.push((bottom, None));
+        }
+    } else {
+        let mut stepdown = waterline.stepdown;
+        if let Some(scallop) = waterline.max_scallop {
+            stepdown = stepdown.min(refine(
+                waterline,
+                ctx,
+                frame,
+                scallop,
+                [bottom, top],
+                &mut heights,
+            )?);
+        }
+        let count = ((top - bottom) / stepdown).ceil().max(0.0);
+        if count > MAX_LEVELS as f64 || !(stepdown.is_finite() && stepdown > 0.0) {
+            return Err(invalid(
+                ctx,
+                "Waterline spacing requires too many levels or exceeds machine-coordinate resolution.",
+            ));
+        }
+        heights.extend(
+            (1..=count as usize).map(|i| ((-stepdown).mul_add(i as f64, top).max(bottom), None)),
+        );
     }
-    let count = ((top - bottom) / stepdown).ceil().max(0.0);
-    if count > MAX_LEVELS as f64 || !(stepdown.is_finite() && stepdown > 0.0) {
-        return Err(invalid(
-            ctx,
-            "Waterline spacing requires too many levels or exceeds machine-coordinate resolution.",
-        ));
-    }
-    heights.extend(
-        (1..=count as usize).map(|i| ((-stepdown).mul_add(i as f64, top).max(bottom), None)),
-    );
     heights.extend(
         flats
             .iter()
@@ -72,6 +82,12 @@ pub(super) fn schedule(
                 flats: flat.into_iter().collect(),
             });
         }
+    }
+    if controlled && levels.len() > MAX_LEVELS {
+        return Err(invalid(
+            ctx,
+            "Scallop spacing and flat cleanup require too many levels. Narrow the selection or increase the scallop height.",
+        ));
     }
     Ok(levels)
 }

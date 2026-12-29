@@ -722,7 +722,14 @@ fn selection(scope: &Selection) -> Vec<Fact> {
 fn surface(goal: &SurfaceIntent) -> Readout {
     let mut facts = vec![
         mm("Normal stock", goal.normal_offset_mm),
-        mm("Finish tolerance", goal.finish_tolerance_mm),
+        mm(
+            if goal.scallop_height_mm.is_some() {
+                "Contact and link planning tolerance"
+            } else {
+                "Finish tolerance"
+            },
+            goal.finish_tolerance_mm,
+        ),
     ];
     let summary = match &goal.finish {
         SurfaceFinish::Parallel {
@@ -731,14 +738,25 @@ fn surface(goal: &SurfaceIntent) -> Readout {
         } => {
             facts.push(degrees("Row angle", rows.angle_rad));
             facts.extend(selection(scope));
-            format!("{} mm stepover", number(rows.stepover_mm))
+            if let Some(target) = goal.scallop_height_mm {
+                facts.push(mm("Scallop height", target));
+                format!("{} mm maximum stepover", number(rows.stepover_mm))
+            } else {
+                format!("{} mm stepover", number(rows.stepover_mm))
+            }
         }
         SurfaceFinish::Waterline {
             selection: scope,
             levels,
         } => {
             facts.extend(selection(scope));
-            format!("{} mm stepdown", number(levels.stepdown_mm))
+            if let Some(target) = goal.scallop_height_mm {
+                facts.push(mm("Scallop height", target));
+                facts.push(mm("Maximum flat-area stepover", levels.flat_stepover_mm));
+                format!("{} mm maximum stepdown", number(levels.stepdown_mm))
+            } else {
+                format!("{} mm stepdown", number(levels.stepdown_mm))
+            }
         }
         SurfaceFinish::Scallop {
             selection: scope,

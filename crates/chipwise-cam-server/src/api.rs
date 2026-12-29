@@ -522,8 +522,7 @@ struct MeshQuery {
     what: String,
     setup: Option<String>,
     rev: Option<u64>,
-    /// A re-import's preview model, by its STEP's SHA-256, in place of the
-    /// job's part.
+    /// An exact model variant from a re-import preview, in place of the job's part.
     model: Option<String>,
 }
 
@@ -551,7 +550,7 @@ async fn mesh(
         (part, planned, state.draft.engine.bodies.clone())
     };
     let part = match &query.model {
-        Some(sha) => app.cached_part(sha).ok_or_else(|| {
+        Some(key) => app.cached_part(key).ok_or_else(|| {
             ApiError::invalid("The model preview has expired: send the file again")
         })?,
         None => part,
@@ -1342,7 +1341,7 @@ async fn reimport(
     let mut multipart = Multipart::from_request(request, &app)
         .await
         .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
-    let (mut step, mut product, mut apply) = (None, None, false);
+    let (mut step, mut product, mut mesh_limit, mut apply) = (None, None, None, false);
     while let Some(field) = multipart
         .next_field()
         .await
@@ -1371,6 +1370,22 @@ async fn reimport(
                         .map_err(|_| ApiError::invalid("product must be a product index"))?,
                 );
             }
+            Some("meshLimitMm") => {
+                let text = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+                let limit = if text == "default" {
+                    None
+                } else {
+                    Some(text.parse::<f64>().map_err(|_| {
+                        ApiError::invalid("Enter a mesh deflection limit in millimetres.")
+                    })?)
+                };
+                chipwise_cam::StepReference::validate_mesh_limit(limit)
+                    .map_err(ApiError::invalid)?;
+                mesh_limit = Some(limit);
+            }
             Some("file") => {
                 let filename = field.file_name().unwrap_or("part.step").to_owned();
                 let bytes = field
@@ -1382,9 +1397,10 @@ async fn reimport(
             _ => {}
         }
     }
-    let result = tokio::task::spawn_blocking(move || app.reimport(&id, step, product, apply))
-        .await
-        .map_err(ApiError::internal)??;
+    let result =
+        tokio::task::spawn_blocking(move || app.reimport(&id, step, product, mesh_limit, apply))
+            .await
+            .map_err(ApiError::internal)??;
     Ok(Json(result))
 }
 

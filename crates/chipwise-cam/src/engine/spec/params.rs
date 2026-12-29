@@ -301,6 +301,7 @@ pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);
 
 pub const FINISH_OPERATION_KIND: Param<str> = Param::new(&settings::FINISH_OPERATION_KIND);
 pub const SPLINE_STAY_DOWN: Param<bool> = Param::new(&settings::SPLINE_STAY_DOWN);
+pub const SCALLOP_HEIGHT: Param<f64> = Param::new(&settings::SCALLOP_HEIGHT);
 pub const MAX_CUSP_HEIGHT: Param<f64> = Param::new(&settings::MAX_CUSP_HEIGHT);
 pub const SCALLOP_SEEDS: Param<Value> = Param::new(&settings::SCALLOP_SEEDS);
 pub const SCALLOP_SPIRAL: Param<bool> = Param::new(&settings::SCALLOP_SPIRAL);

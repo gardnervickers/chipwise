@@ -4,6 +4,7 @@ mod field;
 mod levels;
 mod mesh;
 mod metric;
+pub(crate) use metric::analytic_normal;
 mod selection;
 #[cfg(test)]
 mod tests;

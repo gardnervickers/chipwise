@@ -1,12 +1,16 @@
 //! Chart-space raster finishing with adaptive contact in the camcore pipeline.
 
+use chipwise_camcore::select::Selection;
 use chipwise_camcore::{
     pattern::{
         DirectionHint, GuideFootprint, LineDirection, ParallelLines, Pass, Pattern, PatternCtx,
+        SchedulingConstraints,
     },
-    pipeline::{PlanError, PlanErrorKind, Stage},
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
 };
-use chipwise_geom::Unit2;
+use chipwise_geom::{TriMesh, Unit2, plane2d::Region2};
+
+use crate::crest::{Crest, Family};
 
 /// Travel direction relative to the next row, viewed from the spindle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -51,6 +55,90 @@ impl Pattern for ParallelFinish {
     }
 
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.rows(ctx, None, None)
+    }
+}
+
+struct CrestRows<'a> {
+    raster: &'a ParallelFinish,
+    crest: Crest<'a>,
+}
+
+impl Pattern for CrestRows<'_> {
+    fn generate_on(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _: &[chipwise_geom::plane2d::Contour2],
+    ) -> Result<Vec<Pass>, PlanError> {
+        Err(crate::crest::boundary_only(ctx))
+    }
+
+    fn generate_scene_poses(
+        &self,
+        ctx: &PatternCtx<'_>,
+        job: &OpInput<'_>,
+        _env: &PlanEnv<'_>,
+        _scheduling: Option<SchedulingConstraints>,
+    ) -> Option<Result<Vec<Pass>, PlanError>> {
+        crate::crest::check_job(ctx, job, self.crest.allowance_mm)
+            .err()
+            .map(Err)
+    }
+
+    fn contact_domain(&self) -> Option<&chipwise_camcore::select::ContactDomain> {
+        self.raster.contact_domain()
+    }
+
+    fn guide_footprint(&self) -> GuideFootprint {
+        self.raster.guide_footprint()
+    }
+
+    fn requires_containment_overlap(&self) -> bool {
+        self.raster.requires_containment_overlap()
+    }
+
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        self.raster.rows(ctx, Some(&self.crest), None)
+    }
+
+    fn generate_selected(
+        &self,
+        ctx: &PatternCtx<'_>,
+        selection: &Selection,
+        _region: Option<&Region2>,
+    ) -> Result<Vec<Pass>, PlanError> {
+        self.raster.rows(ctx, Some(&self.crest), Some(selection))
+    }
+}
+
+impl ParallelFinish {
+    /// Adapt the pitch of fixed-axis ball passes to a geometric crest target
+    /// in mm. Supply the contact mesh and normal allowance used by the locator,
+    /// and a fixed tool axis normal to the plane chart. Stepover remains a cap.
+    /// This predicts spacing. Use [`crate::ridge::RidgeProbe::survey_crest`]
+    /// on the linked cuts for sampled evidence of the remaining crest.
+    pub fn with_crest<'a>(
+        &'a self,
+        mesh: &'a TriMesh,
+        allowance_mm: f64,
+        target_mm: f64,
+    ) -> impl Pattern + 'a {
+        CrestRows {
+            raster: self,
+            crest: Crest {
+                mesh,
+                allowance_mm,
+                target_mm,
+            },
+        }
+    }
+
+    fn rows(
+        &self,
+        ctx: &PatternCtx<'_>,
+        crest: Option<&Crest<'_>>,
+        selection: Option<&Selection>,
+    ) -> Result<Vec<Pass>, PlanError> {
         let invalid = |message| {
             PlanError::new(
                 ctx.op,
@@ -70,7 +158,19 @@ impl Pattern for ParallelFinish {
             },
             extend: 0.0,
         }
-        .generate(ctx)?;
+        .generate_rows(ctx, |origin, across, width| {
+            crest
+                .map(|goal| {
+                    goal.schedule(
+                        ctx,
+                        selection,
+                        Family::Rows { origin, across },
+                        [-0.5 * width, 0.5 * width],
+                        self.stepover,
+                    )
+                })
+                .transpose()
+        })?;
 
         if self.direction == CuttingDirection::Zigzag {
             return Ok(passes);
