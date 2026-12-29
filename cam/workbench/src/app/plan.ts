@@ -241,7 +241,7 @@ async function simulateBuilt() {
         if (!current()) break;
         S.volumes.delete(id);
         S.sims.set(id, {timeline:result.timeline, rev, partial:true, cut:{order, prints:asked}});
-        viewport.setTimeline(id, result.timeline);
+        viewport.setTimeline(id, result.timeline, S.job!.toolLibrary);
         rebuildTimeline();
         seek(S.t, S.t > S.timeline.limit, false);
       } catch (error: any) {
@@ -419,7 +419,7 @@ export async function loadPlan(job: Job) {
       }
       S.volumes = volumes;
       S.sims.set(id, {timeline, rev:job.rev, cut});
-      viewport.setTimeline(id, timeline);
+      viewport.setTimeline(id, timeline, job.toolLibrary);
       rebuildTimeline();
     });
   if (signal.aborted) return;

@@ -7,6 +7,7 @@ import { heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
 import { Trail, headAt } from './trail.js';
+import { displayTool, flutedGeometry } from './cutter.js';
 import { LOOKS, LineOverlay, SURFACE_PATCH_COLOR, faceLooks } from './overlays.js';
 
 const V3 = THREE.Vector3;
@@ -90,7 +91,7 @@ export function workFromModel(frame) {
   return m.multiply(shift);
 }
 
-// The regular tool's lathed surfaces reflect two tall studio lights. Share
+// The regular tool's steel surfaces reflect two tall studio lights. Share
 // the maps for the life of the page but leave material disposal with the mesh.
 const toolMatcaps = new Map();
 function toolMatcap(holder) {
@@ -139,11 +140,26 @@ function toolModel(tool, materialFor) {
   const metal = (color, opacity = 1) => new THREE.MeshStandardMaterial({color,metalness:.3,roughness:.35,
     transparent:opacity < 1,opacity,depthWrite:opacity >= 1});
   if (!tool?.revolved) return model;
-  for (const {kind, points} of revolvedSections(tool)) {
-    const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
-      materialFor ? materialFor(kind) : kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
+  let fluted = null;
+  const sections = revolvedSections(tool);
+  const stem = kind => kind === 'shank' || kind === 'neck';
+  for (const [index,{kind, points}] of sections.entries()) {
+    const joinsShank = stem(sections[index+1]?.kind);
+    const grind = kind === 'cutter' && tool.grind && flutedGeometry(points,tool.grind,joinsShank);
+    if (grind) fluted = grind;
+    const shank = fluted && stem(kind);
+    // Drop the internal caps added by revolvedSections and split the
+    // normals at exposed shoulders so the shank reflects as a cylinder.
+    const profile = shank ? points.slice(1,joinsShank ? -1 : undefined)
+      .flatMap((p,i,rows) => i && i+1 < rows.length ? [p,p] : [p]) : points;
+    const geometry = grind?.geometry ?? new THREE.LatheGeometry(profile.map(p => new THREE.Vector2(...p)),
+      shank ? fluted.segments : 32, shank ? fluted.phiStart : 0);
+    const holder = kind !== 'cutter' && !shank;
+    const material = materialFor ? materialFor(shank ? 'cutter' : kind) : holder ? metal(0x9db8e0,.32) : metal(0xf2f6fb);
+    if (grind) material.vertexColors = true;
+    const mesh = new THREE.Mesh(geometry,material);
     mesh.rotation.x = Math.PI/2;
-    mesh.userData.holder = kind !== 'cutter';
+    mesh.userData.holder = holder;
     model.add(mesh);
   }
   return model;
@@ -867,9 +883,10 @@ export class Viewport extends EventTarget {
 
   // ---------- playhead ----------
 
-  setTimeline(id, timeline) {
+  setTimeline(id, timeline, library) {
     const s = this.setup(id);
     s.timeline = timeline;
+    s.displayTools = timeline?.tools?.map(tool => displayTool(tool,library));
     if (s.volume && !timeline) {
       s.volume.dispose();
       s.volume = null;
@@ -937,10 +954,10 @@ export class Viewport extends EventTarget {
   // The tool and its pose at the start of the toolpath's first cutting move.
   placePreview(index) {
     if (index < 0) { this.showTool(null); return; }
-    const timeline = this.setups.get(this.preview.setup).timeline;
+    const {timeline,displayTools} = this.setups.get(this.preview.setup);
     this.motion = null;
     this.pose = poseAt(timeline,jointsAt(timeline,{index,fraction:0}),'part',index);
-    this.showTool(timeline.tools[timeline.tool[index]]);
+    this.showTool(displayTools[timeline.tool[index]]);
   }
 
   // Draws one toolpath whole in place of the playhead's, as for the open
@@ -1004,7 +1021,7 @@ export class Viewport extends EventTarget {
       const joints = jointsAt(timeline,head);
       this.pose = poseAt(timeline,joints,'part',head.index);
       const toolIndex = timeline.tool[head.index];
-      this.showTool(timeline.tools[toolIndex]);
+      this.showTool(s.displayTools[toolIndex]);
     }
     if (this.held && this.preview?.setup === id) {
       const cut = this.previewCut(t);
@@ -1015,13 +1032,21 @@ export class Viewport extends EventTarget {
   }
 
   showTool(tool) {
+    if (this.shownTool === tool) return;
+    this.shownTool = tool;
     const key = tool ? tool.id : '';
-    if (this.toolKey === key) return;
     this.toolKey = key;
     this.tool.clear();
     if (!tool) return;
-    if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool,toolFinish));
-    this.tool.add(this.toolModels.get(key));
+    // A T number can be remounted or assigned a different grind on a new
+    // timeline. Keep only the latest mesh for it, outside the per-frame path.
+    const signature = JSON.stringify([tool.revolved,tool.grind]);
+    const cached = this.toolModels.get(key);
+    if (cached?.signature !== signature) {
+      if (cached) dispose(cached.model);
+      this.toolModels.set(key,{signature,model:toolModel(tool,toolFinish)});
+    }
+    this.tool.add(this.toolModels.get(key).model);
     this.syncHolder();
   }
 

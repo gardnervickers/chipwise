@@ -216,6 +216,13 @@ test('cutter recipes are copied once and Calculate only changes an explicit prev
     const calculate = page.getByRole('button', {name:'Calculate…', exact:true});
     const results = page.getByRole('group', {name:'Calculated cutting values'});
     await calculate.waitFor();
+    // The published replay has only the envelope. Its T number must join
+    // the job's cutter library to show a fluted head and solid shank.
+    await page.waitForFunction(() => window.__workbench.viewport.tool.children.length);
+    assert.deepEqual(await page.evaluate(() => window.__workbench.viewport.tool.children[0].children
+      .map(mesh => [mesh.geometry.type,mesh.material.transparent])), [
+      ['BufferGeometry',false], ['LatheGeometry',false], ['LatheGeometry',true],
+    ]);
     assert.equal(calls(), 0);
     await calculate.click();
     await results.waitFor();
