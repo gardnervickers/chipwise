@@ -6,10 +6,11 @@ import { AngleDial } from './AngleDial.tsx';
 import { InspectionControl, SectionMarker } from './StockInspection.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
-import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
+import { moveCss } from '../../view/moves.js';
+import { S, editingOp, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
 import { overlayGridPitch } from '../app/stockInspection.ts';
 import { setFocus } from '../app/select.ts';
-import { dragBottom, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
+import { dragBottom, pickChip, pickDone, placeTags, syncSnaps } from '../app/picking.ts';
 import { consequenceWords, dismissConsequences, liveStatus } from '../app/feedback.ts';
 import { store } from '../lib/format.ts';
 import { gridMm, stockReadout } from '../lib/stockSection.ts';
@@ -74,7 +75,7 @@ function Layers() {
     store('chipwise.workbench.heat', viewport.heat ? '1' : '0');
     set((n) => n + 1);
   };
-  const stock = viewport.layers.stock !== false;
+  const stock = !viewport.modelOnly && viewport.layers.stock !== false;
   const pitch = stock && viewport.heat && !viewport.transition ? overlayGridPitch() : null;
   const layer = (id: string, label: string, title?: string, style?: string) =>
     <button key={id} class={cx('row', style)} title={title} aria-pressed={viewport.layers[id] !== false} onClick={() => toggle(id)}><i />{label}</button>;
@@ -95,6 +96,11 @@ function Layers() {
       </>)}
       {layer('guides', 'Keep setup guides', 'Keep the work origin and original stock outline in view after setup.')}
     </div>}
+    {!open && !S.inspection && !editingOp() && !viewport.modelOnly && viewport.layers.paths && S.timeline.total > 0 &&
+      <div class="motion-key" aria-label="Toolpath legend">
+        <span><i style={{color:moveCss('cut')}} />Cutting</span>
+        {viewport.layers.travel && <span><i class="travel" style={{color:moveCss('rapid')}} />Rapid</span>}
+      </div>}
   </div>;
 }
 
@@ -121,9 +127,9 @@ function PickChip() {
   version.value;
   const chip = pickChip();
   if (!chip) return null;
-  return <div class="pickchip" role="status">
+  return <div class={cx('pickchip', chip.role && `geometry-${chip.role}`)} role="status">
     <b>{chip.what}</b><small>{chip.state}</small>
-    <button class="btn small primary" onClick={pickDone}>Done</button>
+    {chip.done !== false && <button type="button" class="btn small primary" onClick={pickDone}>Done</button>}
   </div>;
 }
 
@@ -178,9 +184,14 @@ function PlaneTags() {
   const tags = tagsSig.value;
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    // The widest label, so the column stays clear of the view's right edge.
-    const width = Math.max(150, ...[...box.current?.querySelectorAll<HTMLElement>('.ptag') ?? []].map((t) => t.offsetWidth));
-    if (Math.abs((S.tagWidth ?? 150) - width) > 1) S.tagWidth = width;
+    const labels = [...box.current?.querySelectorAll<HTMLElement>('.ptag') ?? []];
+    if (!labels.length) return;
+    const width = Math.max(...labels.map(label => label.offsetWidth));
+    const height = Math.max(...labels.map(label => label.offsetHeight));
+    if (S.tagWidth === width && S.tagHeight === height) return;
+    S.tagWidth = width;
+    S.tagHeight = height;
+    placeTags();
   });
   if (!tags) return null;
   return <div class="planetags" ref={box} aria-hidden="true">
@@ -188,7 +199,7 @@ function PlaneTags() {
       <line key={i} x1={t.ax.toFixed(1)} y1={t.ay.toFixed(1)} x2={tags.x.toFixed(1)} y2={t.y.toFixed(1)} stroke={t.color} stroke-width="1.5" />)}</svg>
     {tags.rows.map((t: any, i: number) => <div key={t.key ?? i} onPointerDown={t.draggable ? dragBottom : undefined}
       class={cx('ptag', t.draggable && 'movable', t.strong && 'on', t.ghost && 'ghost')}
-      style={{left:`${tags.x.toFixed(1)}px`, top:`${(t.y - 11).toFixed(1)}px`, '--hc':t.color} as any}><b>{t.label}</b><span>{t.text}</span></div>)}
+      style={{left:`${tags.x.toFixed(1)}px`, top:`${t.y.toFixed(1)}px`, '--hc':t.color} as any}><b>{t.label}</b><span>{t.text}</span></div>)}
   </div>;
 }
 
@@ -201,10 +212,17 @@ export function Toast() {
 export function ViewOverlays() {
   version.value;
   const setup = S.job?.setups.find((s) => s.id === S.focus);
+  const op = !setup && S.leftOpen !== false && !S.showLoads && !S.panel && !S.sel && !editingOp() &&
+    !viewport?.modelOnly && S.doc?.ops.get(S.selected ?? S.current);
   return <>
     <Nav />
     <Layers />
     <SectionMarker />
+    {op && <div class="operation-readout">
+      <span class="label">Operation {op.n}</span>
+      <strong>{op.name}</strong>
+      {op.toolDescription && <span class="num">{op.toolNumber == null ? '' : `T${op.toolNumber} · `}{op.toolDescription}</span>}
+    </div>}
     {setup && <div class="scope">Setup {S.job!.setups.indexOf(setup) + 1} only
       <button onClick={() => setFocus(null)} aria-label="Play the whole job" title="Play the whole job (Esc)"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" /></svg></button></div>}
     {S.leftOpen === false && <button class="vchip" style={{position:'absolute', left:'12px', top:setup ? '50px' : '12px', zIndex:2}} onClick={() => { S.leftOpen = true; redraw(); }}><Icon name="panel" />Job</button>}

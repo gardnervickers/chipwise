@@ -4,10 +4,10 @@
 // wide, drawn where in sight and faintly where the part hides them.
 import * as THREE from 'three';
 
-export const LOOKS = {saved:0x8fd6ff, returns:0x19dec3, draft:0xff8a2a, proposed:0xb98cff};
+export const LOOKS = {saved:0x8fd6ff, returns:0x19dec3, stock:0xffbd71, limit:0xdaceff, draft:0xff8a2a, proposed:0xb98cff};
 export const SURFACE_PATCH_COLOR = '#6edb86';
 // The kinds of line in draw order: a later kind lies over an earlier one.
-const KINDS = ['saved', 'returns', 'draft', 'proposed'];
+const KINDS = ['saved', 'returns', 'stock', 'limit', 'draft', 'proposed'];
 // A proposed line's dash and gap, in CSS pixels along the screen.
 const DASH = 7, GAP = 5;
 

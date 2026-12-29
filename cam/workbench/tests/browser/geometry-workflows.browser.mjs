@@ -45,7 +45,7 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     await page.goto(`${url}#job=${jobId}`);
     const spec = (kind) => page.evaluate((k) => window.__workbench.S.manifest.kind(k).schema.targets.geometry, kind);
     const open = async (name) => {
-      await page.getByRole('button', {name}).click();
+      await page.getByRole('button', {name}).dblclick();
       await page.getByRole('tab', {name:/Geometry/}).click();
     };
     const pane = page.locator('.pbody');
@@ -54,6 +54,7 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
 
     // Navigation can finish before the job and its manifest arrive.
     await open(/Guide/);
+    await pane.getByRole('button', {name:'Selection', exact:true}).click();
     const guide = await spec('contour');
     assert.ok(guide?.label, 'the contour kind declares its selection');
     const guideRow = pane.getByRole('group', {name:guide.label, exact:true});

@@ -22,12 +22,12 @@ test('a face in several lists takes the last of working, hover, saved, draft', (
 test('each kind of line has its colour, a faint hidden twin and its place in the draw order', () => {
   const overlay = new LineOverlay();
   const seg = (y) => [[0, y, 0], [10, y, 0], [10, y + 5, 0]];
-  overlay.set({saved:[seg(0), seg(20)], draft:[seg(40)], proposed:[seg(60)]});
+  overlay.set({saved:[seg(0), seg(20)], stock:[seg(25)], limit:[seg(30)], draft:[seg(40)], proposed:[seg(60)]});
   const shown = bands(overlay), hidden = behind(overlay);
-  assert.equal(shown.length, 4);
-  assert.equal(hidden.length, 4);
-  assert.deepEqual(shown.map((m) => hex(m.material)), [LOOKS.saved, LOOKS.saved, LOOKS.draft, LOOKS.proposed]);
-  assert.equal(new Set(Object.values(LOOKS)).size, 4);
+  assert.equal(shown.length, 6);
+  assert.equal(hidden.length, 6);
+  assert.deepEqual(shown.map((m) => hex(m.material)), [LOOKS.saved, LOOKS.saved, LOOKS.stock, LOOKS.limit, LOOKS.draft, LOOKS.proposed]);
+  assert.equal(new Set(Object.values(LOOKS)).size, Object.keys(LOOKS).length);
   // Each hidden twin shares its band's geometry and colour, drawn fainter and first.
   for (const [i, m] of hidden.entries()) {
     assert.equal(m.geometry, shown[i].geometry);
@@ -35,10 +35,10 @@ test('each kind of line has its colour, a faint hidden twin and its place in the
     assert.ok(m.material.uniforms.alpha.value < shown[i].material.uniforms.alpha.value);
     assert.ok(m.renderOrder < Math.min(...shown.map((s) => s.renderOrder)));
   }
-  assert.deepEqual(shown.map((m) => m.renderOrder), [1, 1, 3, 4]);
+  assert.deepEqual(shown.map((m) => m.renderOrder), [1, 1, 3, 4, 5, 6]);
   // Only the offered line is dashed, in sight and hidden alike.
   assert.equal(overlay.group.children.filter((m) => m.material.defines.DASHED != null).length, 2);
-  assert.ok(shown[3].onBeforeRender !== THREE.Object3D.prototype.onBeforeRender);
+  assert.ok(shown.at(-1).onBeforeRender !== THREE.Object3D.prototype.onBeforeRender);
 });
 
 test('a point is no line, and a call without a kind draws none of it', () => {

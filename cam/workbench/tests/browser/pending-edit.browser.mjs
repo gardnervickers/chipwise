@@ -43,7 +43,7 @@ test('a pending preview keeps the typed value, flags old playback and preserves 
     const second = page.locator('.orow').filter({hasText:'Second face'});
     const pitch = page.locator('.stock-accuracy span.num');
     await pitch.waitFor();
-    await first.click();
+    await first.dblclick();
     await page.getByRole('tab', {name:'Passes', exact:true}).click();
     const step = page.getByLabel('Stepover', {exact:true});
     assert.equal(await step.inputValue(), '1.5');
@@ -67,7 +67,7 @@ test('a pending preview keeps the typed value, flags old playback and preserves 
       const typed = await step.inputValue();
       assert.match(await page.locator('.es-state').textContent(), /Previous path/);
       await page.getByRole('tab', {name:'Tool', exact:true}).click();
-      await second.click();
+      await second.dblclick();
       patch.resolve();
       await page.waitForFunction(() => {
         const {S} = window.__workbench;

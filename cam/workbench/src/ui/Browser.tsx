@@ -25,6 +25,7 @@ import { indexA } from '../app/angle.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
 import { clock, get, num, plural, rotaryDirection } from '../lib/format.ts';
 import { Icon, IconButton, LabTag, Seg, Select, cx } from './kit.tsx';
+import { Glyph } from './Glyph.tsx';
 
 // A setup row's second line: its work offset and which way is up.
 function setupSub(setup: any) {
@@ -181,8 +182,13 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
   const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,
     !state && refused && 'warn', !state && errors && 'err', drag.over?.id === op.id && `drop-${drag.over!.after ? 'after' : 'before'}`, drag.id === op.id && 'dragging');
-  return <button class={cls} aria-current={current === op.id} draggable title="Drag to change the order"
-    onClick={() => select(op.id)}
+  return <button class={cls} aria-current={current === op.id} aria-pressed={selected} draggable
+    title="Double-click to edit. Drag to change the order."
+    onClick={(e) => {
+      if (e.detail === 0) select(op.id);
+      else if (!selected) select(op.id, {editor:false});
+    }}
+    onDblClick={() => select(op.id)}
     onPointerEnter={() => lightOp(op.id)} onPointerLeave={() => lightOp(null)}
     onContextMenu={(e) => { e.preventDefault(); S.ctxMenu = {x:e.clientX, y:e.clientY, op:op.id}; redraw(); }}
     onDragStart={(e) => { drag.start(op.id, setup); e.dataTransfer!.effectAllowed = 'move'; e.dataTransfer!.setData('text/plain', op.id); }}
@@ -194,7 +200,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     }}
     onDrop={(e) => { e.preventDefault(); drag.drop(); }}
     onDragEnd={() => drag.end()}>
-    <span class="n">{state === 'built' && !off ? <Check /> : <span>{shown.n}</span>}</span>
+    <span class="n" aria-hidden="true">{state === 'built' && !off ? <Check /> : <Glyph name={S.manifest?.kind(op.kind)?.picker?.glyph} />}</span>
     <span class="t"><b><span>{shown.name}</span>{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
     <span class="op-row-meta num">{a != null && <span class="op-index">A{rotaryDirection(a)}°</span>}
       {/* A built path does not update the snapshot's time. */}
@@ -278,22 +284,23 @@ export function Browser() {
     list.current?.querySelector('.orow.on, .orow.playing')?.scrollIntoView({block:'nearest'});
   }, [on]);
   const total = S.timeline.total, reading = clockState();
+  const selected = S.doc?.ops.get(S.selected);
   const setupCreate: {label: string, choices: {value: string, label: string}[]} | undefined =
     S.manifest?.entity('setup').create;
   return <>
     <div class="phead">
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
-      <h2>Job</h2>
-      {total > 0 && reading.total != null && <span class="num" title={timingTitle(reading.timing)}>{clock(reading.total)}{(reading.tag && reading.tag !== 'checking') && <small class="clock-tag on">{reading.tag}</small>}{timingLabel(reading.timing) && <small class="clock-tag quiet">{timingLabel(reading.timing)}</small>}</span>}
+      <h2>Operations</h2>
+      {total > 0 && reading.total != null && <span class="num browser-time" title={timingTitle(reading.timing)}>{clock(reading.total)}{(reading.tag && reading.tag !== 'checking') && <small class="clock-tag on">{reading.tag}</small>}{timingLabel(reading.timing) && <small class="clock-tag quiet">{timingLabel(reading.timing)}</small>}</span>}
       {job && (job.setups.length
         ? <button class="btn small" onClick={openActiveAdder} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
         : <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => void addSetup()} title="Add a setup in the model orientation"><Icon name="plus" />Setup</button>)}
     </div>
-    {job && S.manifest && <>
-      <JobHead />
-      <JobLine />
-    </>}
     <div class="pbody" ref={list}>
+      {job && S.manifest && <>
+        <JobHead />
+        <JobLine />
+      </>}
       <div class="tree">
         {!job && <p class="empty">Open a part to start a job.</p>}
         {job && S.doc && S.doc.setups.map((setup: any) => <SetupBlock key={setup.id} setup={setup.record} index={setup.index} drag={drag} />)}
@@ -303,6 +310,8 @@ export function Browser() {
         </div>}
       </div>
     </div>
+    {Boolean(S.doc?.ops.size) && <div class="job-edit"><button class="btn" disabled={!selected}
+      onClick={() => selected && select(selected.id)}>Edit operation</button></div>}
   </>;
 }
 

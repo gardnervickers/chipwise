@@ -38,6 +38,7 @@ export interface State {
   scope: string | null;
   scopeView: [number, number] | null;
   selected: string | null;
+  browseOp: string | null;
   current: string | null;
   hover: any;
   sceneKey: string | null;
@@ -98,7 +99,7 @@ export function jobState(jobId: string | null) {
     timeline:new Timeline(), t:0, playing:false, showLoads:false, inspection:null, pausedAt:null,
     // The toolpath the timeline plays alone, and the window of it in view.
     scope:null, scopeView:null,
-    selected:null, current:null, hover:null,
+    selected:null, browseOp:null, current:null, hover:null,
     sceneKey:null, planKey:null, controller:null,
     phase:null, offline:null, post:{}, firstPlan:true,
     // The plan known (`cut`), the one the clock last started again from
@@ -168,6 +169,11 @@ export const S: State = {manifest:null, ...jobState(null)};
 // task make one render.
 export const version = signal(0);
 export function redraw() { version.value++; }
+
+// A row can be selected for viewing or playback without opening its settings.
+export function editingOp() {
+  return S.selected !== S.browseOp && !S.panel && !S.adding && !S.sel ? S.doc?.ops.get(S.selected) : null;
+}
 
 // The clock, drawn by the timeline 60 times a second while playing.
 export interface ClockState {t: number, playing: boolean, label: string, motion: any}

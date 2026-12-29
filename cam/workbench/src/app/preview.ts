@@ -6,7 +6,7 @@
 // Discard shows the job again as it was. Until then the job takes no write
 // and the copy takes only edits of toolpaths (api.ts).
 import { api } from '../api.ts';
-import { S, redraw, toast } from './state.ts';
+import { S, editingOp, redraw, toast } from './state.ts';
 import { chain, closePreview, dropPreview, enqueue, holdPreview, refreshSoon, showJob } from './session.ts';
 import { applyHold } from './construct.ts';
 import { geometryEditor, geometryForApply, saveDraft } from './geometry.ts';
@@ -82,7 +82,7 @@ async function fork(p: Preview) {
 // what holds it, so nothing is committed unfinished or lost.
 export function applyPreview() {
   if (S.preview?.applying) return Promise.resolve();
-  const editor = S.doc?.ops.get(S.selected)?.id;
+  const editor = editingOp()?.id;
   const geometry = geometryForApply();
   if (geometry) saveDraft(geometry.op, geometry.edit, geometry.draft);
   const p = S.preview;
@@ -121,7 +121,7 @@ export function applyPreview() {
     const job = result?.job ?? await api.job(p.baseId).catch(() => null);
     if (p.state !== 'open') return;
     // A new selection or work entered while the request was out still owns the pane.
-    const closeEditor = editor && S.selected === editor && !S.edits.size && !editedDuringApply.has(p) && !applyHold();
+    const closeEditor = editor && editingOp()?.id === editor && !S.edits.size && !editedDuringApply.has(p) && !applyHold();
     closePreview(p, 'applied');
     if (closeEditor) select(null);
     showJob(job ?? p.baseJob, Boolean(job) && same);
@@ -137,7 +137,7 @@ function held() {
 
 // What holds Apply, opened and said.
 export function showHold(hold: {why: string, op?: string}) {
-  if (hold.op && S.selected !== hold.op && S.doc?.ops.has(hold.op)) select(hold.op);
+  if (hold.op && editingOp()?.id !== hold.op && S.doc?.ops.has(hold.op)) select(hold.op);
   const op = hold.op && S.doc?.ops.get(hold.op);
   if (op && geometryEditor(op).draft) {
     const tab = opPickStep();

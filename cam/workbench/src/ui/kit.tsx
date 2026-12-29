@@ -101,6 +101,8 @@ const PATHS: Record<string, string> = {
   copy:'M5.5 5.5h7v7h-7zM3.5 10.5v-7h7',
   play:'M4.5 2.5v11l9-5.5z',
   pause:'M4 2.5h3v11H4zM9 2.5h3v11H9z',
+  previous:'M4 3v10M12 3 5 8l7 5z',
+  next:'M12 3v10M4 3l7 5-7 5z',
   layers:'M8 2.5 14 6 8 9.5 2 6zM2 9l6 3.5L14 9',
   target:'M8 2v3M8 11v3M2 8h3M11 8h3M8 5.2a2.8 2.8 0 1 0 .01 0',
   shop:'M2.5 6.5h11l-1 7h-9zM5.5 6.5V5a2.5 2.5 0 0 1 5 0v1.5',

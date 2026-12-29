@@ -15,8 +15,18 @@
   background: rgba(13,24,41,.97); box-shadow: 0 12px 34px #05122566;
   display: flex; flex-direction: column; gap: 9px; color: var(--text);
 }
-.layers:has(.stock-section) { max-height: calc(100% - 24px); max-width: calc(100% - 24px); }
-.layers:has(.stock-section.dock-right) { left: auto; right: 12px; align-items: flex-end; }
+/* Keep the inspector in the exposed space on the right when it fits.
+   A moved editor or a short view can still overlap it. The active stock
+   inspector takes pointer events there without closing the editor. */
+.layers:has(.stock-section) {
+  bottom: 12px; max-height: calc(100% - 24px); max-width: calc(100% - 24px);
+  z-index: 9; pointer-events: none;
+}
+.layers:has(.stock-section) > * { pointer-events: auto; }
+.layers:has(.stock-section.dock-right) {
+  left: auto; right: clamp(12px, calc(12px + var(--editor-right, 0px)), max(12px, calc(100% - 290px)));
+  align-items: flex-end;
+}
 .stock-section:not(.dock-right) .section-dock svg { transform: scaleX(-1); }
 .stock-section > * { flex: none; }
 .stock-section header, .stock-section .section-bar, .section-legend, .section-center, .section-center label, .stock-section .at-tool {

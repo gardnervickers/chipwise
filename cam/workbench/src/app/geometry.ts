@@ -202,7 +202,8 @@ export function geometrySources(op: any) {
 // Clicks on the part go to the draft while the Geometry tab is open and no
 // other selection box or pick has them.
 export function geometryLive(op: any) {
-  return Boolean(op && geometryEditor(op).draft && S.geometryTab === op.id
+  const editor = op && geometryEditor(op);
+  return Boolean(editor?.draft && !editor.paused && S.geometryTab === op.id
     && !S.cutLive && !S.live && !S.valuePick && !S.orientPick && !activeChain(op));
 }
 
@@ -214,7 +215,10 @@ function takeClicks() {
 
 export function setGeometryEditor(op: any, next: Editor) {
   const previous = S.geometryEditors.get(op.id);
-  if (next.draft && !previous?.editor.draft) takeClicks();
+  if (next.draft && !previous?.editor.draft) {
+    takeClicks();
+    next = {...next, paused:false};
+  }
   if (!next.draft || next.draft !== previous?.editor.draft) S.geoHover = null;
   if (next.draft || next.hideSaved) {
     const context = next.draft && previous?.editor.draft ? previous.context : geometryContext(op);
@@ -235,9 +239,15 @@ export function setContourLoops(op: any, loops: LoopFilter) {
 }
 
 export function resumeGeometry(op: any) {
-  if (!geometryEditor(op).draft) return;
+  const editor = geometryEditor(op);
+  if (!editor.draft) return;
   takeClicks();
-  update();
+  setGeometryEditor(op, {...editor, paused:false});
+}
+
+export function pauseGeometry(op: any) {
+  if (!geometryLive(op)) return;
+  setGeometryEditor(op, {...geometryEditor(op), paused:true});
 }
 
 // Esc: the draft goes, saved geometry as it was. Not while it is saving.
@@ -764,7 +774,7 @@ export function geometryAim(op: any, detail: any, advance = 0) {
   const step = aim?.stack && `${aim.stack.index+1}/${aim.stack.ids.length} · Tab`;
   if (aim) lensSig.value = {...canvasPoint(detail), kind:'tag', title:aim.title, word:aim.word, step, no:aim.no ?? undefined, on:aim.on};
   else hideLens();
-  viewport.canvas.style.cursor = !aim ? 'grab' : aim.no ? 'not-allowed' : 'pointer';
+  viewport.canvas.style.cursor = aim?.no ? 'not-allowed' : 'crosshair';
   const changed = aim?.key !== S.geoAim?.key;
   S.geoAim = aim && {...aim, pointer:{x:detail.x, y:detail.y}};
   if (!changed) return;
@@ -853,7 +863,7 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
     const {lines, labels} = chainPreview(edges, chain, !op.orientation && area && !joined, !area, showCutterSide, cutterAxis);
     return {lines:[...lines, ...ends(chain)], labels:joined && !chain.closed ? [] : labels};
   };
-  const hover = S.geoHover?.op === op.id ? S.geoHover : null;
+  const hover = S.geoHover?.op === op.id && !S.geoHover.limit ? S.geoHover : null;
   const aim = geometryLive(op) ? S.geoAim : null;
   const draft = scene.draft;
   const assignment = !draft && !S.cutLive && !S.live && !S.orientPick && !S.valuePick && !activeChain(op)
@@ -888,7 +898,7 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
     draft:recipe ? [] : asModel(assignment?.faces ?? (wallFloor && !row ? [wallFloor] : draft?.faces) ?? [], model),
     boundary:boundary?.components,
     returns:boundary?.returns?.map(r => r.points.slice(r.end)),
-    savedLines:row ? rowLines : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
+    savedLines:row ? rowLines : scene.saved.chains.flatMap(drawn),
     labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
     draftLines:recipe && !pointed ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
     proposed:route([...closing, ...aim?.plan?.path ?? aim?.wallRun?.edges ?? [], ...contourAim, ...coplanarContours]),

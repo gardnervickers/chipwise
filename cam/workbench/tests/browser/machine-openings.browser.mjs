@@ -53,7 +53,7 @@ test('finish Geometry controls machine over openings per toolpath and Machine gr
       const operationField = pane.locator('.fld').filter({has:checkbox});
       const operationCheck = operationField.getByRole('checkbox', {name:label, exact:true});
       const open = async (name) => {
-        await page.getByRole('button', {name:new RegExp(name)}).click();
+        await page.getByRole('button', {name:new RegExp(name)}).dblclick();
         await page.getByRole('tab', {name:'Geometry', exact:true}).click();
         await operationCheck.waitFor();
         assert.ok(await operationCheck.isChecked());

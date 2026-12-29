@@ -59,6 +59,7 @@ export function inspectAtTool() {
   S.inspection = {job, rev, setup, center, plane:old?.plane ?? 'XZ', span,
     mode:'section', surface:old?.surface ?? null, reach:old?.reach ?? 1};
   lensSig.value = null;
+  viewport.setModelOnly?.(false);
   viewport.reveal();
   redraw();
 }

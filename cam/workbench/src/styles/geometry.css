@@ -1,3 +1,62 @@
+.geometry-roles { display: grid; gap: 8px; min-width: 0; margin: 10px; }
+.geometry-role, .geometry-switch { --role-accent: var(--accent); --role-fill: var(--accent-bg); }
+.geometry-stock { --role-accent: #ffbd71; --role-fill: rgba(255, 189, 113, .06); }
+.geometry-limit { --role-accent: #daceff; --role-fill: rgba(218, 206, 255, .06); }
+.geometry-role {
+  min-width: 0; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--bg-0);
+}
+.geometry-role.open, .geometry-role.picking {
+  border-color: color-mix(in srgb, var(--role-accent) 40%, var(--line));
+  background: var(--role-fill);
+}
+.geometry-role-head {
+  display: grid; grid-template-columns: 17px minmax(0, 1fr) minmax(0, max-content) 10px;
+  align-items: center; gap: 7px; width: 100%; padding: 10px 9px;
+  min-height: 40px; text-align: left; border-radius: 8px; font-size: 12px;
+}
+.geometry-role-head:hover { background: var(--hover); }
+.geometry-role-head strong { font-weight: 600; overflow-wrap: anywhere; }
+.geometry-role-head svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.geometry-role.open .geometry-role-head svg, .geometry-role.open .geometry-role-value,
+.geometry-role.picking .geometry-role-head svg, .geometry-role.picking .geometry-role-value { color: var(--role-accent); }
+.geometry-role-value {
+  max-width: 112px; color: var(--text-2); font: 10.5px var(--f-num);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.geometry-role-glyph { text-align: center; color: var(--text-2); }
+.geometry-role-body:not([hidden]) { display: grid; gap: 8px; padding: 0 9px 9px; min-width: 0; }
+.geometry-role .geo-choice { gap: 3px; flex-wrap: wrap; padding: 3px; background: var(--bg-0); border: 0; }
+.geometry-role .geo-choice > button {
+  font-size: 11.5px; min-height: 27px; padding: 3px 6px; flex: 1 1 auto;
+  border: 0; border-radius: 4px; white-space: normal;
+}
+.geometry-role .geo-choice button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--role-accent) 14%, var(--bg-2)); color: var(--role-accent);
+}
+.geometry-role .chip { background: var(--role-fill); color: var(--role-accent); }
+.geometry-role .chip > span { padding-inline: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geometry-role .chip > .x { flex: none; }
+.geometry-role .geo-sel > .label { margin-block-start: 2px; }
+.geometry-switch {
+  display: flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); border-radius: 9px;
+  padding-inline-end: 9px;
+  background: var(--bg-0); font-size: 12px;
+}
+.geometry-switch label {
+  display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 34px; padding: 5px 0 5px 9px;
+  background: var(--bg-0); cursor: pointer; font-size: 12px;
+}
+.geometry-switch input {
+  appearance: none; flex: none; width: 28px; height: 16px; margin: 0;
+  display: flex; align-items: center; padding: 3px; border-radius: 10px; background: var(--bg-3); cursor: pointer;
+}
+.geometry-switch input::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--text); }
+.geometry-switch input:checked { background: var(--role-accent); }
+.geometry-switch input:checked::before { margin-inline-start: auto; background: var(--accent-ink); }
+
 /* A Geometry tab selection's list of face sets and chains. Saved items are drawn blue
    on the part and the item being picked orange; the swatches match, and
    their shape is the item's: a face set a square, an open chain a line, a

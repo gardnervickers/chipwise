@@ -1,7 +1,7 @@
 // After a change to what is open, the viewport follows: editing hides the
 // stock, the open toolpath's heights cross the part, snaps and picking
 // switch on or off. `update()` does that and redraws the panes.
-import { S, redraw, viewport } from './state.ts';
+import { S, editingOp, redraw, viewport } from './state.ts';
 import { syncPicking, syncPlanes, syncSnaps } from './picking.ts';
 import { syncToolStep } from './inspect.ts';
 import { syncAxis } from './setup.ts';
@@ -24,7 +24,7 @@ function pickedDirection(op: any) {
 export function syncView() {
   if (!viewport) return;
   // Choosing or editing a toolpath works on the bare part.
-  const op = S.doc?.ops.get(S.selected);
+  const op = editingOp();
   // A refusal belongs to the current operation in its setup frame. Never
   // project a stale point onto an edit in progress or another setup.
   const refusal = op && withPending(op).refusal;

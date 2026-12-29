@@ -10,6 +10,7 @@ import { click, grabAt, hover, onGrab, placeTags } from './app/picking.ts';
 import { onKey } from './app/keys.ts';
 import { stored } from './lib/format.ts';
 import './styles/app.css';
+import './styles/operationSettings.css';
 
 const root = document.getElementById('root')!;
 render(<App />, root);

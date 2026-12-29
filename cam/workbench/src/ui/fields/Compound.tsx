@@ -5,6 +5,7 @@
 // ui/compound.js; these draw it. A change gathers the control's parts and
 // asks `read` for the new value: a value, a reset, nothing new, or a draft
 // with a note while the entry is incomplete.
+import { useState } from 'preact/hooks';
 import { geometryRole } from '../../../contracts/geometry.js';
 import { geometrySpec } from '../../lib/geometryFlow.ts';
 import { compound } from '../../../contracts/compound.js';
@@ -196,6 +197,7 @@ function resolved(r: any) {
 // or the one the plan used for a height left automatic. A row opens to
 // change it, or to pick its level on the part.
 function Heights({c}: {c: CompoundCtx}) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const control = compound.heights;
   const ctx = ctxOf(c);
   const block = c.kind?.schema?.heights;
@@ -229,11 +231,20 @@ function Heights({c}: {c: CompoundCtx}) {
       const changeReference = (value: string) => change(c, control, control.referencePatch(p, ctx, slot.key, value));
       const point = c.state.value?.[slot.key]?.point;
       const picking = live && S.live.slot === slot.key;
+      const isExpanded = expanded[slot.key] ?? Boolean(slot.defaultFrom);
+      const remember = (open: boolean) => setExpanded(previous => ({...previous, [slot.key]:open}));
       const level = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
       const name = point ? (() => { const n = S.pointNames.get(`${c.op.id}:${slot.key}`); return n && n.point.every((v: number, i: number) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; })() : null;
-      return <details key={row.key} class={cx('hrow', row.set && 'set', picking && 'live')} style={{'--hc':row.color} as any} open={picking || Boolean(slot.defaultFrom) || undefined}
+      // A live pick can force a row open temporarily. Leaving the pick returns
+      // to the operator's disclosure state.
+      return <details key={row.key} class={cx('hrow', row.set && 'set', picking && 'live')} style={{'--hc':row.color} as any} open={picking || isExpanded}
+        onToggle={event => {
+          const open = event.currentTarget.open;
+          if (!picking && open !== isExpanded) remember(open);
+        }}
         onPointerEnter={() => hover(row.key)}>
-        <summary><i class="sw" /><b>{slot.label}</b><span class="num">{level}</span><small>{row.source}</small>
+        <summary onClick={event => { if (picking) event.preventDefault(); }}>
+          <i class="sw" /><b>{slot.label}</b><span class="num">{level}</span><small>{row.source}</small>
           {slot.key === 'bottom' && cutDepth && <small>{cutDepth}</small>}
         </summary>
         <div class="fields">
@@ -246,7 +257,10 @@ function Heights({c}: {c: CompoundCtx}) {
               <button type="button" class="btn small" aria-label={`Reset ${slot.label.toLowerCase()}`}
                 onClick={() => changeReference(slot.defaultFrom)}>Reset</button>}
             <button class={cx('btn small', picking && 'primary')} aria-pressed={picking}
-            onClick={() => opAction(c.op, 'live-field', {key:c.field.key, slot:slot.key, stop:picking})}>
+            onClick={() => {
+              if (!picking) remember(true);
+              opAction(c.op, 'live-field', {key:c.field.key, slot:slot.key, stop:picking});
+            }}>
             <Crosshair />{picking ? 'Picking on the part…' : 'Pick on the part'}</button></div>}
         </div>
       </details>;

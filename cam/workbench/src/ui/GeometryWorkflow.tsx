@@ -1,27 +1,28 @@
 // Geometry roles share selection actions and rows. Axial sites and swarf
 // synchronization retain the controls their input requires.
-import { useLayoutEffect } from 'preact/hooks';
-import { limitLoops, type LoopRole } from '../lib/loopTargets.ts';
+import { useId, useLayoutEffect, useState } from 'preact/hooks';
+import { limitLoops, withLimitLoops, type LoopRole } from '../lib/loopTargets.ts';
 import type { ComponentChildren } from 'preact';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
-import { explicitTargets, scopeOf, selectedScope } from '../../contracts/construct.js';
+import { explicitTargets, geometryWords, scopeOf, selectedScope } from '../../contracts/construct.js';
 import { compoundChips, cutChips } from '../lib/cuts.ts';
 import { addChoices, choiceState, featureModes, itemChosen, itemLabel, modeLabel, modeWidens, selectionMeaning, type GeometryRole } from '../lib/geometryFlow.ts';
 import { S, litSig, viewport } from '../app/state.ts';
 import { targetSpec } from '../app/inspect.ts';
 import { edit, opAction } from '../app/edits.ts';
 import { draftOf } from '../app/construct.ts';
-import { featureById, geoOf, operationPartBounds, pickMode, showPicks, targetsOf, untarget } from '../app/picking.ts';
+import { featureById, geoOf, operationPartBounds, pickBox, pickDone, pickMode, showPicks, targetsOf, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
 import { boundaryOf, boundaryRequest, observeBoundary, acceptAlignment, canPickWallRun, chooseScope, choosePicking, chooseWallRun, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryFaceDetail, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
-  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns, wrappedEndPicks } from '../app/geometry.ts';
+  geometrySources, geometryTargets, geometryWorkflow, pauseGeometry, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns, wrappedEndPicks } from '../app/geometry.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
 import { AxialGeometry } from './AxialGeometry.tsx';
 import { GroupAllowances } from './GeometryGroups.tsx';
 import { SwarfGuides } from './SwarfGeometry.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
+import { ResetButton, type FieldCtx } from './fields/Fields.tsx';
 import { Check, cx } from './kit.tsx';
 import { CompoundControl, chipAction, type CompoundCtx } from './fields/Compound.tsx';
 
@@ -32,10 +33,14 @@ export function light(ids: string[]) {
   showPicks(ids.flatMap((id) => featureById(id)?.faces ?? []));
 }
 
-function Chip({label, ids, onShow, onRemove, removeLabel}: {label: string, ids?: string[], onShow?: () => void, onRemove?: () => void, removeLabel?: string}) {
+function Chip({label, ids, onShow, onLeave, onRemove, removeLabel}: {
+  label: string, ids?: string[], onShow?: () => void, onLeave?: () => void, onRemove?: () => void, removeLabel?: string,
+}) {
   const lit = ids?.some((id) => litSig.value.includes(id));
-  return <span class={cx('chip', lit && 'lit')} onPointerEnter={ids ? () => light(ids) : undefined} onPointerLeave={ids ? () => light([]) : undefined}>
-    <button type="button" tabIndex={onShow ? 0 : -1} onClick={onShow}>{label}</button>
+  const enter = ids ? () => light(ids) : onShow;
+  const leave = ids ? () => light([]) : onLeave;
+  return <span class={cx('chip', lit && 'lit')} onPointerEnter={enter} onPointerLeave={leave}>
+    {onShow ? <button type="button" onClick={onShow} onFocus={enter} onBlur={leave}>{label}</button> : <span>{label}</span>}
     {onRemove && <button type="button" class="x" onClick={(e) => { e.stopPropagation(); onRemove(); }} aria-label={removeLabel ?? `Remove ${label}`} title={removeLabel ?? `Remove ${label}`}>×</button>}
   </span>;
 }
@@ -50,11 +55,64 @@ const setupOf = (op: any) => S.doc.opSetup.get(op.id) ?? viewport.active;
 const featuresLive = (op: any) => S.cutLive?.op === op.id;
 const drafting = (op: any) => Boolean(geometryEditor(op).draft);
 
+function enterPicker(op: any, action: string, options: object) {
+  pauseGeometry(op);
+  opAction(op, action, options);
+}
+
+function leavePicker(op: any) {
+  if (geometryLive(op)) pauseGeometry(op);
+  else if (pickBox(op)) pickDone();
+  else if (S.valuePick?.op === op.id) opAction(op, 'value-pick');
+  geometryListHover(op, null);
+}
+
 // ---------- shared pieces ----------
 
-function Selection({op, role, inProgress, children}: {op: any, role: GeometryRole, inProgress: boolean, children: ComponentChildren}) {
+const roleIcon = {
+  area:'M3 6l9-4 9 4-9 5zM3 11l9 5 9-5M3 16l9 5 9-5',
+  stock:'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10',
+  limit:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M7 7h10v10H7z',
+};
+
+function GeometryRoleCard({op, role, title, summary, defaultOpen = false, picking = false, children}: {
+  op: any, role: keyof typeof roleIcon, title: string, summary: string, defaultOpen?: boolean, picking?: boolean, children: ComponentChildren,
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(defaultOpen);
+  const toggle = () => {
+    // A draft remains available in its card after another role takes focus.
+    if (!open || picking || role === 'area' && S.valuePick?.op === op.id) leavePicker(op);
+    setOpen(!open);
+  };
+  return <section class={cx('geometry-role', `geometry-${role}`, open && 'open', picking && 'picking')}>
+    <button type="button" class="geometry-role-head" aria-expanded={open} aria-controls={id}
+      aria-label={title} aria-describedby={`${id}-summary`} onClick={toggle}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={roleIcon[role]} /></svg>
+      <strong>{title}</strong>
+      <span class="geometry-role-value" id={`${id}-summary`} title={summary}>{summary}</span>
+      <span class="geometry-role-glyph" aria-hidden="true">{open ? '−' : '+'}</span>
+    </button>
+    <div id={id} class="geometry-role-body" hidden={!open}>{children}</div>
+  </section>;
+}
+
+function selectionScope(op: any) {
   const scope = scopeOf(S.manifest, op.kind);
   const targets = targetsOf(op);
+  const selected = selectedScope(scope, targets);
+  return {scope, whole:choiceState({
+    explicit:explicitTargets(targets) && !selected,
+    inProgress:drafting(op) || featuresLive(op),
+    scope:selected || scope.whole && !scope.filter && !draftOf(op) &&
+      Object.keys(targets).every((key) => key === 'stockChains'),
+  }).scope};
+}
+
+function Selection({op, role, showMethods, setShowMethods, children}: {
+  op: any, role: GeometryRole, showMethods: boolean, setShowMethods: (show: boolean) => void, children: ComponentChildren,
+}) {
+  const {scope, whole} = selectionScope(op);
   const area = scope.id === 'setup-model' && geometryWorkflow(op).stockOutline;
   const {heading, band} = selectionMeaning(role, op.params);
   const help = role.purpose === 'surface' ? {
@@ -74,7 +132,7 @@ function Selection({op, role, inProgress, children}: {op: any, role: GeometryRol
     text:'Along the axis with Zig-zag follows the selected surfaces. Use a closed contour to trim the passes further. Other layouts use the faces to set a band.',
   } : area ? {
     title:'Machining area', figure:'roughingArea',
-    text:`Setup model includes reachable pockets and extra stock around the part.${role.featureModes?.includes('pockets') ? ' Pockets selects the floor face when no pocket is recognized.' : ''} Face Contours uses face borders. Stock contours describe the blank. Limit trims the machining area.`,
+    text:`Setup model includes reachable pockets and extra stock around the part.${role.featureModes?.includes('pockets') ? ' Pockets selects the floor face when no pocket is recognized.' : ''} Face Contours uses face borders. Stock contours describe the blank. Boundary trims the machining area.`,
   } : role.faceCompletion === 'wrappedEnds' ? {
     title:'Cylindrical pocket floor', figure:'wrappedSelection',
     text:'Faces selects a curved floor and optional tangent ends. Closed contour uses edges at one radius, including both rims of a full groove. It limits one face or replaces a multi-face selection. Face Contours traces face borders.',
@@ -83,20 +141,22 @@ function Selection({op, role, inProgress, children}: {op: any, role: GeometryRol
     text:`Use ${itemLabel(role, 'chain')} to join picked edges into a path. Face Contours traces the borders of picked faces.${role.inputs.includes('faces') ? ' Use Faces for the surfaces themselves.' : ''}`,
   } : null;
   const helpId = help ? `selection-${op.id}` : undefined;
-  const state = choiceState({
-    explicit:explicitTargets(targets) && !selectedScope(scope, targets),
-    inProgress,
-    scope:selectedScope(scope, targets) || scope.whole && !scope.filter && !draftOf(op)
-      && Object.keys(targets).every((key) => key === 'stockChains'),
-  });
+  const scopeId = scope.whole ? `geometry-scope-${op.id}` : undefined;
+  const showChoices = showMethods || !whole;
   return <div class="geo-sel">
-    {help && <FieldHelp id={helpId!} help={help} />}
-    <span class="label">{heading}</span>
-    <div class="seg full geo-choice" role="group" aria-label={heading} aria-describedby={helpId}>
+    {help && <FieldHelp id={helpId!} help={help} control={scopeId} />}
+    {scope.whole && <div class="seg full geo-choice geometry-scope" role="group" aria-label="Scope">
+      <button id={scopeId} type="button" aria-pressed={whole && !showMethods} aria-describedby={helpId} disabled={geometrySaving(op)}
+        onClick={() => { setShowMethods(false); chooseScope(op); }}>{scope.label}</button>
+      <button type="button" aria-pressed={showChoices} aria-describedby={helpId}
+        onClick={() => {
+          if (!featuresLive(op) && !geometryLive(op)) leavePicker(op);
+          setShowMethods(true);
+        }}>Selection</button>
+    </div>}
+    {showChoices && <div class="seg full geo-choice geometry-methods" role="group" aria-label={heading} aria-describedby={helpId}>
       {children}
-      {scope.whole && <button type="button" aria-pressed={state.scope} aria-describedby={helpId} disabled={geometrySaving(op)}
-        onClick={() => chooseScope(op)}>{scope.label}</button>}
-    </div>
+    </div>}
   </div>;
 }
 
@@ -110,7 +170,9 @@ function ItemChoices({op, role, disabled, section}: {op: any, role: GeometryRole
   const targets = targetsOf(op);
   const busy = Boolean(disabled || draft || geometrySaving(op));
   const linked = typeof targets.chainSource === 'string';
-  const choices = addChoices(role).filter(kind => !section || (section === 'faces') === (kind === 'faces'));
+  const allowed = addChoices(role);
+  const choices = (['faces', 'chain', 'faceContours'] as const)
+    .filter(kind => allowed.includes(kind) && (!section || (section === 'faces') === (kind === 'faces')));
   return <>{choices.map((kind) =>
     <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && linked}
       aria-describedby={role.inputs.includes('faceContours') ? `selection-${op.id}` : undefined}
@@ -159,12 +221,13 @@ function Features({op, label}: {op: any, label?: string}) {
   const live = featuresLive(op);
   const filter = Array.isArray(targets.filter) ? targets.filter.join(', ') : targets.filter;
   const customFilter = filter && !selectedScope(scopeOf(S.manifest, op.kind), targets) ? filter : null;
-  if (!label && !cuts.length && !live && !customFilter) return null;
   const widens = live && modeWidens(mode);
+  const showModes = live && (modes.length > 1 || widens);
+  if (!label && !cuts.length && !showModes && !customFilter) return null;
   return <div class={cx('pick', live && 'live')} onClick={modes.length ? boxClick(op, '') : undefined}>
-    {(label || live) && <div class="phd"><span class="label">{label}</span>{live && <span class="live-hint">Picking</span>}</div>}
+    {label && <span class="label">{label}</span>}
     {/* Keep the click mode above the list as selected features wrap. */}
-    {live && (modes.length > 1 || widens) && <div class="picktype">
+    {showModes && <div class="picktype">
       {modes.length > 1 && <div class="seg full" role="group" aria-label="Select">{modes.map((key) =>
         <button type="button" key={key} aria-pressed={key === mode} onClick={() => opAction(op, 'pick-type', {value:key})}>{modeLabel(key)}</button>)}</div>}
       {widens === 'dia' && <Check checked={S.cutLive?.expand === 'dia'} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
@@ -183,64 +246,108 @@ function LoopLimit({op, role, label}: {op: any, role: LoopRole, label: string}) 
   const holes = role === 'holeCenters';
   const geo = geoOf(setupOf(op));
   const chains = limitLoops(targetsOf(op), role);
-  const live = activeChain(op)?.role === role;
+  const picker = activeChain(op);
+  const live = picker?.role === role;
+  const loopLabel = (chain: typeof chains[number]) => geo?.chainName?.(chain) ?? `Loop · ${chain.edges.length} edges`;
+  const chips = chains.map((chain, i) => <Chip key={i} label={loopLabel(chain)}
+    onShow={() => geometryListHover(op, {chain, limit:holes ? 'limit' : 'stock'})}
+    onLeave={() => geometryListHover(op, null)}
+    onRemove={() => {
+      geometryListHover(op, null);
+      opAction(op, 'loop-remove', {index:i, role});
+    }} removeLabel={holes ? 'Remove hole boundary' : 'Remove stock contour'} />);
+  if (!holes) {
+    const summary = chains.length === 1 ? loopLabel(chains[0]) : chains.length ? `${chains.length} contours`
+      : live ? 'Pick outline' : 'Setup stock';
+    return <GeometryRoleCard op={op} role="stock" title={label} summary={summary} picking={live}>
+      <div class="seg full geo-choice" role="group" aria-label={label}>
+        <button type="button" aria-pressed={!chains.length && !live} disabled={picker?.saving}
+          onClick={() => {
+            leavePicker(op);
+            if (chains.length) {
+              geometryTargets(op, {targets:withLimitLoops(targetsOf(op), role, [])});
+            }
+          }}>Setup stock</button>
+        <button type="button" aria-pressed={live || chains.length > 0} disabled={picker?.saving}
+          onClick={() => live ? pickDone() : enterPicker(op, 'pick-loop', {role})}>{live ? 'Done picking' : 'Pick contour'}</button>
+      </div>
+      {chains.length > 0 && <div class="chips">{chips}</div>}
+    </GeometryRoleCard>;
+  }
   return <div class={cx('pick', live && 'live')}>
     <div class="phd">
       <button type="button" class="label" aria-pressed={live} onClick={() => opAction(op, 'pick-loop', {role})}>{label}</button>
       {live && <span class="live-hint">Picking loops</span>}
     </div>
-    <div class="chips">{chains.length ? chains.map((c: any, i: number) =>
-      <Chip key={i} label={geo?.chainName?.(c) ?? `Loop · ${c.edges.length} edges`} onRemove={() => opAction(op, 'loop-remove', {index:i, role})} removeLabel={holes ? 'Remove hole boundary' : 'Remove stock contour'} />)
-      : <span class="empty">{holes ? 'No boundary' : 'Setup stock'}</span>}</div>
+    <div class="chips">{chains.length ? chips : <span class="empty">No boundary</span>}</div>
   </div>;
 }
 
 // The operator can draw one additional boundary. A closed loop follows
 // the picked trim. A box is axis-aligned in the current tool view. The
 // host keeps their inputs separate and only one can be active at a time.
+const boundaryWidget = (field: any) => {
+  const control = compound[widgetOf(field)];
+  return control === compound.boundary || control === compound.containment;
+};
+
+function compoundContext(op: any, field: any): CompoundCtx {
+  return {op, field, state:stateOf(op.params?.[field.key]), editable:true, bounds:operationPartBounds(op),
+    kind:S.manifest!.kind(op.kind), onEdit:(f, value, reset) => edit({type:'toolpath', op}, f, value, reset)};
+}
+
 function MachiningLimit({op, fields}: {op: any, fields: any[]}) {
   const active = (field: any) => stateOf(op.params?.[field.key]).value != null;
   const live = (field: any) => S.live?.op === op.id && S.live.key === field.key && !S.live.slot;
   const authored = fields.filter(active);
+  const pickable = fields.filter(f => f.pickList);
   const selected = fields.find(live) ?? authored[0] ?? fields.find(f => compound[widgetOf(f)] === compound.boundary) ?? fields[0];
-  const c: CompoundCtx = {op, field:selected, state:stateOf(op.params?.[selected.key]), editable:true,
-    bounds:operationPartBounds(op), kind:S.manifest!.kind(op.kind),
-    onEdit:(f, value, reset) => edit({type:'toolpath', op}, f, value, reset)};
+  const c = compoundContext(op, selected);
   const box = compound[widgetOf(selected)] === compound.containment;
   const picking = fields.some(live);
-  const adjustable = geometryWorkflow(op).primary?.purpose === 'surface';
   const id = `limits-${op.id}`;
-  return <div class={cx('pick', picking && 'live')}>
-    <div class="phd">
-      <span class="label">{box && fields.length === 1 ? 'Tool center box' : adjustable ? 'Additional trim' : 'Machining boundary'}</span>
-      {fields.map(f => {
+  const geo = geoOf(setupOf(op));
+  const chips = authored.flatMap(field => {
+    const value = stateOf(op.params[field.key]).value;
+    const edges = value?.source?.edges ?? value?.edges;
+    return compoundChips(widgetOf(field), value, geo).map(chip => ({...chip, field, edges}));
+  });
+  const summary = chips.length === 1 ? chips[0].label : chips.length > 1 ? `${chips.length} limits`
+    : picking ? box ? 'Pick geometry for box' : 'Pick closed loop' : 'None';
+  const clear = (field: any) => chipAction(compoundContext(op, field), widgetOf(field), 'clear');
+  return <GeometryRoleCard op={op} role="limit" title="Boundary" summary={summary} picking={picking}>
+    <div class="seg full geo-choice" role="group" aria-label="Boundary method">
+      <button type="button" aria-pressed={!picking && !authored.length} onClick={() => {
+        leavePicker(op);
+        for (const field of fields) clear(field);
+      }}>None</button>
+      {pickable.map(f => {
         const envelope = compound[widgetOf(f)] === compound.containment;
         const key = f.key;
-        return <span key={key}>
-          <button type="button" class="btn small" aria-pressed={live(f)} aria-describedby={`${id}-${key}`}
-            onClick={() => opAction(op, 'live-field', {key, stop:live(f)})}>
-            {live(f) ? 'Done picking' : envelope ? 'Fit box' : 'Pick loop'}
-          </button>
-          <FieldHelp id={`${id}-${key}`} help={envelope ? {
-            title:'Fit box', figure:'windowLimit', text:'Keep the tool center inside the rectangle around the picked geometry. The box follows the tool direction.',
-          } : {
-            title:'Pick loop', figure:'loopLimit', text:'Trim the selected area with a closed loop or the outer rim of a face. Set containment and offset in Boundary settings. A new loop keeps those settings.',
-          }} />
-        </span>;
+        return <button key={key} id={`${id}-${key}-picker`} type="button"
+          aria-pressed={live(f) || active(f)} aria-describedby={`${id}-${key}`}
+          disabled={!live(f) && authored.some(other => other !== f)}
+          onClick={() => enterPicker(op, 'live-field', {key, stop:live(f)})}>
+          {live(f) ? 'Done picking' : envelope ? 'Fit box' : 'Pick loop'}
+        </button>;
       })}
     </div>
-    {authored.map(f => {
-      const widget = widgetOf(f);
-      const value = stateOf(op.params[f.key]).value;
-      return <div key={f.key} class="chips">{compoundChips(widget, value, geoOf(setupOf(op))).map(chip =>
-        <Chip key={chip.op} label={chip.label} onRemove={() => chipAction({...c, field:f, state:stateOf(op.params[f.key])}, widget, chip.op)} />
-      )}</div>;
-    })}
+    {pickable.map(f => <FieldHelp key={f.key} id={`${id}-${f.key}`} control={`${id}-${f.key}-picker`} help={compound[widgetOf(f)] === compound.containment ? {
+      title:'Fit box', figure:'windowLimit', text:'Keep the tool center inside the rectangle around the picked geometry. The box follows the tool direction.',
+    } : {
+      title:'Pick loop', figure:'loopLimit', text:'Trim the selected area with a closed loop or the outer rim of a face. Set containment and offset in Boundary settings. A new loop keeps those settings.',
+    }} />)}
+    {chips.length > 0 && <div class="chips">{chips.map(({label, field, edges}) =>
+      <Chip key={field.key} label={label}
+        onShow={edges?.length ? () => geometryListHover(op, {chain:{edges, closed:true}, limit:'limit'}) : undefined}
+        onLeave={() => geometryListHover(op, null)}
+        onRemove={() => { geometryListHover(op, null); clear(field); }} />)}</div>}
     {authored.length > 1 && <span class="warn">Remove one of the two limits.</span>}
-    <details key={selected.key}><summary>{box ? 'Tool-view XY limits' : 'Boundary settings'}</summary>
+    <details key={selected.key} open={authored.includes(selected) || Boolean(S.live?.parallel && picking) || undefined}>
+      <summary>{box ? 'Tool-view XY limits' : 'Boundary settings'}</summary>
       <CompoundControl c={c} widget={widgetOf(selected)} />
     </details>
-  </div>;
+  </GeometryRoleCard>;
 }
 
 interface EditorProps {op: any, w: Workflow}
@@ -253,6 +360,7 @@ function HoleSelection({op, w}: EditorProps) {
 }
 
 function PrimarySelection({op, w}: EditorProps) {
+  const [showMethods, setShowMethods] = useState(false);
   const role = w.primary;
   if (!role) return null;
   const guides = w.guides.map(({label}) => label);
@@ -264,13 +372,21 @@ function PrimarySelection({op, w}: EditorProps) {
   const meaning = selectionMeaning(role, op.params);
   const split = role.purpose === 'surface' || role.purpose === 'floor';
   const primary = faceSets.length > 0 || selectedScope(scopeOf(S.manifest, op.kind), targets);
-  return <div class="sec">
-    <Selection op={op} role={role} inProgress={drafting(op) || featuresLive(op)}>
+  const {scope, whole} = selectionScope(op);
+  const featureChips = cutChips(S.manifest, {...targets, faces:[]}, S.features.get(setupOf(op)), geoOf(setupOf(op)));
+  const featureSummary = featureChips.length === 1 && !faceSets.length && !chains.length ? featureChips[0].name : '';
+  const draft = geometryEditor(op).draft;
+  const choosing = featuresLive(op) || geometryLive(op);
+  const summary = whole && !showMethods ? scope.label : draft ? 'Selection pending'
+    : featureSummary || geometryWords(targets) || (Array.isArray(targets.filter) ? targets.filter.join(', ') : targets.filter)
+      || 'Pick on model';
+  return <GeometryRoleCard op={op} role="area" title={meaning.heading ?? role.label} summary={summary} defaultOpen picking={choosing}>
+    <Selection op={op} role={role} showMethods={showMethods} setShowMethods={setShowMethods}>
       {modes.length > 0 && <SelectChoice op={op} label={modes.length === 1 && modes[0] === 'pockets' ? modeLabel(modes[0]) : 'Select'} pressed={featuresLive(op) || !drafting(op) && Boolean(targets.features?.length || targets.edges?.length)} />}
       <ItemChoices op={op} role={role} section={split ? 'faces' : undefined} disabled={guideInUse && !w.wallsWithGuides} />
     </Selection>
     <Features op={op} />
-    {split && <div class="geo-sel">
+    {split && (showMethods || !whole) && <div class="geo-sel">
       <span class="label">{meaning.boundary}</span>
       <div class="seg full geo-choice" role="group" aria-label={meaning.boundary}>
         <ItemChoices op={op} role={role} section="outlines" />
@@ -289,19 +405,41 @@ function PrimarySelection({op, w}: EditorProps) {
     </div>}
     <Items op={op} chainRoles={guides.length ? guides : undefined} chainTitle={w.rotaryBoundary?.label} />
     {guides.length > 0 && <SwarfGuides key={op.id} op={op} disabled={busy} />}
-    {w.stockOutline && <LoopLimit op={op} role="stockOutline" label={w.stockOutline.label} />}
-  </div>;
+  </GeometryRoleCard>;
 }
 
-export function GeometryWorkflow({op, surfaceSettings}: {op: any, surfaceSettings?: ComponentChildren}) {
+export const isGeometrySwitch = (field: any) =>
+  field.step === 'geometry' && field.family === 'geometry' && field.type === 'bool' && field.editable && !field.visibleWhen;
+
+export function GeometryWorkflow({op, surfaceSettings, switches}: {
+  op: any, surfaceSettings?: ComponentChildren,
+  switches: {field: any, state: any, onEdit: FieldCtx['onEdit']}[],
+}) {
   const w = geometryWorkflow(op);
   const {lists} = targetSpec(op);
+  const limits = lists.filter(boundaryWidget);
   const stops = op.readouts?.limitNotes ?? [];
   return <>
-    {w.axial ? <HoleSelection op={op} w={w} /> : <PrimarySelection op={op} w={w} />}
+    <div class="geometry-roles">
+      {w.axial ? <HoleSelection op={op} w={w} /> : <PrimarySelection op={op} w={w} />}
+      {w.stockOutline && <LoopLimit op={op} role="stockOutline" label={w.stockOutline.label} />}
+      {limits.length > 0 && <MachiningLimit op={op} fields={limits} />}
+      {switches.map(({field, state, onEdit}) => <div key={field.key} class="geometry-switch">
+        <label>
+          <span>{field.label}</span>
+          <input type="checkbox" checked={state.value === true} disabled={state.awaitingInitialValue}
+            onChange={(e) => onEdit(field, e.currentTarget.checked)} />
+        </label>
+        {state.source === 'override' && <ResetButton field={field} state={state} unit="" onEdit={onEdit} />}
+      </div>)}
+    </div>
     {surfaceSettings}
     <GroupAllowances op={op} />
-    {lists.length > 0 && <div class="sec"><MachiningLimit op={op} fields={lists} /></div>}
+    {lists.filter((field: any) => !boundaryWidget(field)).map((field: any) =>
+      <div class="sec" key={field.key}>
+        <span class="label">{field.label}</span>
+        <CompoundControl c={compoundContext(op, field)} widget={widgetOf(field)} />
+      </div>)}
     {stops.length > 0 && <div class="sec"><details class="stops"><summary class="warn">{stops.length === 1 ? '1 note' : `${stops.length} notes`} on this path</summary>
       {stops.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}</details></div>}
   </>;

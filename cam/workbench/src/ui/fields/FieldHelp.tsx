@@ -68,13 +68,13 @@ export function Figure({figure, labels}: Help) {
 // Show only the most recently requested explanation.
 let dismiss: (() => void) | undefined;
 
-export function FieldHelp({id, help}: {id: string, help: Help}) {
+export function FieldHelp({id, help, control}: {id: string, help: Help, control?: string}) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, show] = useState(false);
   useLayoutEffect(() => {
     if (!visible) return;
     const card = ref.current!;
-    const row = card.parentElement!;
+    const row = (control && document.getElementById(control)) || card.parentElement!;
     // Feed rows use display:contents to share a grid. Their labels still
     // have a box in the same left column as a regular field.
     const anchor = row.getClientRects().length ? row : row.querySelector('label');
@@ -87,10 +87,10 @@ export function FieldHelp({id, help}: {id: string, help: Help}) {
     const x = beside ? r.left - width - 10 : r.right - width;
     card.style.left = Math.max(10, Math.min(x, innerWidth - width - 10)) + 'px';
     card.style.top = Math.max(10, Math.min(y, innerHeight - height - 10)) + 'px';
-  }, [visible, help]);
+  }, [visible, help, control]);
   useLayoutEffect(() => {
     const card = ref.current!;
-    const row = card.parentElement!;
+    const row = (control && document.getElementById(control)) || card.parentElement!;
     const events = new AbortController();
     const {signal} = events;
     let timer: number | undefined;
@@ -139,7 +139,7 @@ export function FieldHelp({id, help}: {id: string, help: Help}) {
     row.addEventListener('pointercancel', () => { clicking = false; }, {signal});
     row.addEventListener('input', close, {signal});
     return () => { events.abort(); close(); };
-  }, []);
+  }, [control]);
   return <div ref={ref} class="field-help" role="tooltip" id={id} hidden={!visible}>
     <strong>{help.title}</strong>
     {visible && <Figure {...help} />}

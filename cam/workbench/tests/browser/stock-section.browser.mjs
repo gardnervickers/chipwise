@@ -22,9 +22,12 @@ test('inspection follows paused playback without changing job accuracy or retain
     const slider = page.getByRole('slider', {name:'Position in the job'});
     const inspector = page.getByRole('region', {name:'Stock inspection'});
     const canvas = inspector.locator('canvas');
+    const editor = page.locator('.op-editor');
     const legend = page.getByRole('group', {name:'Stock thickness legend'});
     const queries = () => requests.filter(u => u.includes('/sim/section?')).map(u => new URL(u).searchParams);
     assert.equal(queries().length, 0);
+    await page.locator('.orow').first().dblclick();
+    await editor.waitFor();
     await slider.press('Home');
     await page.waitForFunction(() => {
       const {viewport} = window.__workbench;
@@ -55,7 +58,16 @@ test('inspection follows paused playback without changing job accuracy or retain
     assert.equal(queries().at(-1).get('span'), '0.8');
     await button('Move stock inspector to the right').click();
     await button('Move stock inspector to the left').waitFor();
+    const grip = editor.getByRole('button', {name:'Move operation settings'});
+    for (let i = 0; i < 7; i++) await grip.press('Shift+ArrowLeft');
+    const canvasGetsPointer = () => canvas.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return [.125, .625].every(f => document.elementFromPoint(box.x + f * box.width, box.y + box.height / 2) === el);
+    });
+    assert.ok(await canvasGetsPointer(), 'the docked stock section remains usable over a moved editor');
     const box = await canvas.boundingBox();
+    const card = await editor.boundingBox();
+    assert.ok(card.x <= box.x + 160 && card.x + card.width >= box.x + 32, 'the drag crosses the editor');
     const count = queries().length;
     await page.mouse.move(box.x + 32, box.y + 128);
     await page.mouse.down();
@@ -69,6 +81,10 @@ test('inspection follows paused playback without changing job accuracy or retain
     await page.mouse.up();
     assert.match(await ruler.textContent(), /Cursor span near grid scale/);
     assert.equal(queries().length, count);
+    await page.setViewportSize({width:680,height:740});
+    await canvas.scrollIntoViewIfNeeded();
+    assert.ok(await editor.isVisible() && await canvasGetsPointer(), 'the stock section stays in front on a narrow display');
+    await page.setViewportSize({width:1400,height:850});
 
     // A slow preview must not continue showing the wrong plane or overwrite
     // the newer response. Hold a real request while changing planes again.

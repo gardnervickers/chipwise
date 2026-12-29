@@ -74,7 +74,7 @@ test('edits to a toolpath preview until Apply, Discard keeps the job, and one Un
     const original = await documentOf(page, url, jobId);
 
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('button', {name:/Coupon face/}).dblclick();
     const toolTab = page.getByRole('tab', {name:'Tool', exact:true});
     const passesTab = page.getByRole('tab', {name:'Passes', exact:true});
     const spindle = page.getByLabel('Spindle', {exact:true});
@@ -147,7 +147,7 @@ test('edits to a toolpath preview until Apply, Discard keeps the job, and one Un
     assert.equal(params(undone).stepover.value, step0);
     assert.ok(undone.history?.redo);
     assert.equal(await shownPreview(page), null, 'Undo edits the job, not a preview');
-    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('button', {name:/Coupon face/}).dblclick();
     await shows(page, spindle, shown0);
   } finally {
     await browser.close();
@@ -186,7 +186,7 @@ test('a preview\'s Discard and Apply stand once, at the foot of the properties p
     // Short enough that the toolpath's inspector scrolls.
     await page.setViewportSize({width:1400, height:400});
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('button', {name:/Coupon face/}).dblclick();
     await set(page.getByLabel('Spindle', {exact:true}), Math.round(face.params.rpm.value * 0.9));
     const preview = await previewStarted(page);
     const pane = page.getByRole('complementary', {name:'Properties'});
@@ -217,7 +217,7 @@ test('a preview\'s Discard and Apply stand once, at the foot of the properties p
     await pane.getByRole('button', {name:'Close', exact:true}).click();
 
     // Nothing open: the pane keeps only the foot, and nothing is selected for it.
-    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('button', {name:/Coupon face/}).dblclick();
     await pane.getByRole('button', {name:/^Close/}).click();
     await page.waitForFunction(() => !window.__workbench.S.selected);
     await page.waitForTimeout(300);
@@ -235,7 +235,7 @@ test('a preview\'s Discard and Apply stand once, at the foot of the properties p
     await once('narrow, nothing open');
 
     // Narrow, a toolpath open: at the foot of the pane over the view.
-    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('button', {name:/Coupon face/}).dblclick();
     await pane.getByRole('tab', {name:'Tool', exact:true}).waitFor();
     flush(await layout(page), 'narrow, toolpath');
     await once('narrow, toolpath');
@@ -262,7 +262,7 @@ test('one click replaces a numeric setting and a second click can position the c
   try {
     const {jobId} = await cube(page, {kind:'facing', toolId:'fm25', name:'Coupon face'});
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('button', {name:/Coupon face/}).dblclick();
     await page.getByRole('tab', {name:'Passes', exact:true}).click();
     const step = page.getByLabel('Stepover', {exact:true});
     const selected = (field) => field.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
@@ -296,7 +296,7 @@ test('flat finish keeps allowances in place while its first settings arrive', {s
     const {jobId, op} = await sample(page, {kind:'flatFinish', name:'Seats', toolId:'em6',
       targets:{faces:['face-54']}}, '../../../samples/manifold.step');
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Seats/}).first().click();
+    await page.getByRole('button', {name:/Seats/}).first().dblclick();
     await page.getByRole('tab', {name:'Passes', exact:true}).click();
     const wall = page.getByLabel('Leave on walls', {exact:true});
     await wall.waitFor();
@@ -339,11 +339,15 @@ test('clearing the last floor set never promotes old face outlines into editable
       targets:{faces:['face-54','face-46','face-47','face-3']}}, '../../../samples/manifold.step');
     assert.ok(op.resolvedTargets.chains.length > 1);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Seats/}).first().click();
+    await page.getByRole('button', {name:/Seats/}).first().dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
-    const request = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/commands'));
-    await page.getByRole('button', {name:'Remove 4 faces', exact:true}).click();
-    await expectOk(await request);
+    const removeFloor = page.getByRole('button', {name:/^Remove Floor · 4 faces(?: · |$)/});
+    await removeFloor.waitFor();
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/commands')),
+      removeFloor.click(),
+    ]);
+    await expectOk(response);
     await page.waitForFunction(id => {
       const op = window.__workbench.S.doc.ops.get(id);
       return op?.targetsAuthored && op.targets?.empty && !op.targets?.faces?.length;
@@ -369,7 +373,7 @@ test('bottom Add appends and the toolbar inserts after the selected operation', 
     const second = original.setups[0].ops[1].id;
     await page.goto(`${url}#job=${jobId}`);
     for (const append of [true, false]) {
-      await page.getByRole('button', {name:/First cut/}).click();
+      await page.getByRole('button', {name:/First cut/}).dblclick();
       await (append ? page.locator('.addrow').first() : page.getByRole('button', {name:'Add', exact:true})).click();
       assert.equal(await page.locator('.add-place').innerText(), append ? 'Setup 1 · At end' : 'Setup 1 · After First cut');
       await page.locator('.cmdrow .kindpick').filter({hasText:'Finish faces'}).click();
@@ -392,10 +396,9 @@ test('a new toolpath offers the job cutter without choosing it or moving the hea
     const {jobId, start} = await cube(page, {kind:'facing', toolId:'em6', name:'First cut'});
     const tool = start.toolLibrary.find(t => t.id === 'em6');
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/First cut/}).click();
+    await page.getByRole('button', {name:/First cut/}).dblclick();
     const kind = page.getByRole('button', {name:'Change toolpath kind'});
-    // The properties pane slides into the grid on first selection. Measure
-    // the button only once it is stable and reachable inside the viewport.
+    // Measure the existing operation's button once it is reachable.
     await kind.click({trial:true});
     const before = await kind.boundingBox();
     await page.locator('.addrow').first().click();
@@ -412,9 +415,87 @@ test('a new toolpath offers the job cutter without choosing it or moving the hea
     await page.waitForFunction((n) => document.querySelector('.toolpick')?.textContent.includes(`T${n} ·`), tool.number);
     assert.equal(await page.getByRole('dialog', {name:'Tool library'}).count(), 0);
     await page.getByRole('tab', {name:'Geometry', exact:true}).click();
-    await page.locator('.geo-choice').getByRole('button', {name:'Faces', exact:true}).click();
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
+    await page.locator('.geo-choice').getByRole('button', {name:'Floor faces', exact:true}).click();
     await page.getByRole('button', {name:'Add face set'}).waitFor();
     assert.equal((await kind.boundingBox()).x, before.x);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('completing a draft pocket reports planning while its automatic enable is in flight', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await sample(page, {kind:'facing', name:'Face stock', toolId:'em6'},
+      '../../../fixtures/coupons/pocket.step');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.locator('.addrow').first().click();
+    await page.getByRole('searchbox', {name:'Search toolpaths'}).fill('Adaptive Roughing');
+    await page.locator('.method .kindpick').filter({hasText:'Adaptive Roughing'}).click();
+    const preview = await previewStarted(page);
+    await page.getByRole('group', {name:'In this job'}).getByRole('button').click();
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      const op = S.doc.ops.get(S.selected);
+      return op?.kind === 'adaptive' && op.toolId === 'em6' && op.enabled === false && !S.job.planning;
+    });
+    const {id, name} = await page.evaluate(() => {
+      const {S} = window.__workbench;
+      const op = S.doc.ops.get(S.selected);
+      return {id:op.id, name:op.name};
+    });
+    const editor = page.getByRole('dialog', {name, exact:true});
+    const switchedOff = editor.getByText('This toolpath is switched off.', {exact:true});
+    await editor.getByRole('tab', {name:'Geometry', exact:true}).click();
+    await editor.getByRole('button', {name:'Selection', exact:true}).click();
+    await editor.getByRole('button', {name:'Pockets', exact:true}).click();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.some(feature => feature.floorFaces?.length);
+    });
+    const {x, y, pocket} = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const r = viewport.canvas.getBoundingClientRect();
+      const x = r.left + r.width / 2 - (viewport.camera.view?.offsetX ?? 0);
+      const y = r.top + r.height / 2 - (viewport.camera.view?.offsetY ?? 0);
+      const face = viewport.pick(x, y).face;
+      return {x, y, pocket:S.features.get(viewport.active).find(f => f.floorFaces?.includes(face))?.id};
+    });
+    assert.ok(pocket, 'the viewport hit must be the recognized pocket');
+
+    const endpoint = new URL(`/api/jobs/${preview.jobId}/commands`, url).href;
+    const commandOf = request => request.method() === 'POST' && request.url() === endpoint &&
+      request.postDataJSON()?.commands?.find(command => command.target === id && command.body?.targets?.features?.length);
+    const release = Promise.withResolvers();
+    await page.route(endpoint, async route => {
+      if (commandOf(route.request())) await release.promise;
+      await route.continue();
+    });
+    try {
+      const [request] = await Promise.all([page.waitForRequest(r => Boolean(commandOf(r))), page.mouse.click(x, y)]);
+      await editor.getByRole('button', {name:/^Stop cutting Pocket/}).waitFor();
+      const command = commandOf(request);
+      assert.deepEqual(command.body.targets.features, [pocket]);
+      assert.equal(command.body.enabled, true, 'the picked target and automatic enable are one command');
+      assert.equal(await page.evaluate(id => window.__workbench.S.doc.ops.get(id).enabled, id), false,
+        'the browser still holds the incomplete server draft while its last input is pending');
+      assert.equal(await switchedOff.count(), 0);
+      await editor.getByText('Draft · Planning', {exact:true}).waitFor();
+    } finally {
+      release.resolve();
+    }
+
+    const find = job => job.setups[0].ops.find(op => op.id === id);
+    await jobWhen(page, url, preview.jobId, job => find(job)?.status === 'generated');
+    await page.locator('.pickchip').getByRole('button', {name:'Done', exact:true}).click();
+    await applyPreview(page, url, preview);
+    await editor.waitFor({state:'hidden'});
+    await page.locator('.orow').filter({has:page.getByText(name, {exact:true})}).dblclick();
+    await editor.getByRole('button', {name:'Switch off', exact:true}).click();
+    await jobWhen(page, url, jobId, job => find(job)?.enabled === false);
+    await switchedOff.waitFor();
+    await editor.getByRole('button', {name:'Switch on', exact:true}).waitFor();
   } finally {
     await browser.close();
   }
@@ -444,6 +525,7 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
     const geometry = page.getByRole('tab', {name:'Geometry', exact:true});
     await geometry.click();
     const scope = page.getByRole('button', {name:'Setup model', exact:true});
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
     await page.getByRole('button', {name:'Pockets', exact:true}).waitFor();
     await scope.hover();
     const tip = page.getByRole('tooltip').filter({hasText:'extra stock'});
@@ -467,6 +549,7 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
         return S.job.planning && op?.status === 'planning' && op.targets?.whole && !S.pending.has(id);
       }, id);
       assert.ok(await reserve.isVisible(), 'the first plan keeps Reserve holes editable');
+      await page.getByRole('button', {name:'Boundary', exact:true}).click();
       await page.getByText('Boundary settings', {exact:true}).click();
       await page.getByLabel('Limit', {exact:true}).click({trial:true});
       const avoid = page.getByRole('button', {name:'Pick on the part', exact:true});
@@ -493,10 +576,129 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
     assert.equal(saved.reserveHoles, true);
     assert.equal(saved.heights?.retraction, undefined);
     await page.reload();
-    await page.locator('.orow').filter({hasText:rough.name}).click();
+    await page.locator('.orow').filter({hasText:rough.name}).dblclick();
     await geometry.click();
     assert.equal(await scope.getAttribute('aria-pressed'), 'true');
     assert.ok(await reserve.isChecked());
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Adaptive Geometry isolates the three pick roles and discards their changes together', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'adaptive', name:'Rough cube', toolId:'em6', targets:{whole:true}});
+    const original = await documentOf(page, url, jobId);
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Rough cube/}).dblclick();
+    await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+    const roles = page.locator('.geometry-roles');
+    const machining = roles.getByRole('button', {name:'Machining area', exact:true});
+    const stock = roles.getByRole('button', {name:'Stock contours', exact:true});
+    const boundary = roles.getByRole('button', {name:'Boundary', exact:true});
+    const chip = page.locator('.pickchip');
+    const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
+    const top = async () => {
+      await page.waitForFunction(() => {
+        const {S, viewport} = window.__workbench;
+        return S.features.get(viewport.active)?.length > 0;
+      });
+      return page.evaluate(() => {
+        const {S, viewport} = window.__workbench;
+        const {min, max} = S.job.setups[0].partBounds;
+        const point = viewport.project([(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]]);
+        const r = viewport.canvas.getBoundingClientRect();
+        return {x:r.left + point.x, y:r.top + point.y};
+      });
+    };
+    const pickTop = async () => {
+      const {x, y} = await top();
+      await page.mouse.move(x, y);
+      await page.mouse.click(x, y);
+    };
+    assert.equal(await machining.getAttribute('aria-expanded'), 'true');
+    assert.equal(await stock.getAttribute('aria-expanded'), 'false');
+    assert.equal(await boundary.getAttribute('aria-expanded'), 'false');
+    await roles.getByRole('button', {name:'Selection', exact:true}).click();
+    await roles.getByRole('button', {name:'Faces', exact:true}).click();
+    await chip.filter({hasText:'Picking faces'}).waitFor();
+    await pickTop();
+    assert.match(await chip.innerText(), /1 picked/);
+    await stock.click();
+    await chip.waitFor({state:'hidden'});
+    assert.equal(await machining.getAttribute('aria-expanded'), 'true');
+    assert.equal(await stock.getAttribute('aria-expanded'), 'true');
+    await roles.getByRole('button', {name:'Resume picking', exact:true}).waitFor();
+    await selection.getByRole('button', {name:'Cancel', exact:true}).click();
+    await roles.getByRole('button', {name:'Pick contour', exact:true}).click();
+    await chip.filter({hasText:'Picking stock contours'}).waitFor();
+    await pickTop();
+    const preview = await previewStarted(page);
+    const current = job => job.setups[0].ops[0];
+    const outlined = current(await jobWhen(page, url, preview.jobId, job => current(job).targets?.stockChains?.length));
+    assert.equal(outlined.targets.whole, true);
+    assert.ok(outlined.targets.stockChains[0].edges.length > 1);
+    await boundary.click();
+    await chip.waitFor({state:'hidden'});
+    assert.equal(await stock.getAttribute('aria-expanded'), 'true');
+    await roles.getByRole('button', {name:'Pick loop', exact:true}).click();
+    await chip.filter({hasText:'Pick boundary loop'}).waitFor();
+    await pickTop();
+    const limited = current(await jobWhen(page, url, preview.jobId, job => current(job).params.boundary?.value?.source?.kind === 'edgeLoop'));
+    assert.deepEqual(limited.targets, outlined.targets);
+    assert.equal(limited.params.boundary.value.mode, 'inside');
+    await roles.getByLabel('Tool containment', {exact:true}).selectOption('center');
+    await jobWhen(page, url, preview.jobId, job => current(job).params.boundary?.value?.mode === 'center');
+    await set(roles.getByLabel('Additional offset', {exact:true}), 0.1);
+    const adjusted = current(await jobWhen(page, url, preview.jobId, job => {
+      const boundary = current(job).params.boundary?.value;
+      return boundary?.mode === 'center' && boundary.offset === 0.1;
+    }));
+    assert.deepEqual(adjusted.params.boundary.value.source, limited.params.boundary.value.source);
+    assert.deepEqual(adjusted.targets, outlined.targets);
+    await assertBaseUntouched(page, url, preview, original);
+    await discardPreview(page, url, preview);
+    assert.deepEqual(await documentOf(page, url, jobId), original);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('flat finish can fit and clear a boundary box independently of its floor selection', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'flatFinish', name:'Finish cube', toolId:'em6', targets:{whole:true}});
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Finish cube/}).dblclick();
+    await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+    const roles = page.locator('.geometry-roles');
+    await roles.getByRole('button', {name:'Boundary', exact:true}).click();
+    await roles.getByRole('button', {name:'Fit box', exact:true}).click();
+    await page.locator('.pickchip').filter({hasText:'Fit boundary box'}).waitFor();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.length > 0;
+    });
+    const {x, y} = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const {min, max} = S.job.setups[0].partBounds;
+      const p = viewport.project([0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), max[2]]);
+      const canvas = viewport.canvas.getBoundingClientRect();
+      return {x:canvas.left + p.x, y:canvas.top + p.y};
+    });
+    await page.mouse.click(x, y);
+    const preview = await previewStarted(page);
+    const current = job => job.setups[0].ops[0];
+    const boxed = current(await jobWhen(page, url, preview.jobId,
+      job => current(job).params.containment?.value?.edges?.length));
+    assert.equal(boxed.targets.whole, true);
+    assert.equal(boxed.params.boundary?.value ?? null, null);
+    await roles.getByRole('button', {name:'None', exact:true}).click();
+    const cleared = current(await jobWhen(page, url, preview.jobId,
+      job => !current(job).params.containment?.value));
+    assert.deepEqual(cleared.targets, boxed.targets);
+    await discardPreview(page, url, preview);
   } finally {
     await browser.close();
   }
@@ -525,7 +727,7 @@ test('Adaptive return feed inherits cutting feed, persists a pin, and clears bac
     const feed = page.getByLabel('No-engagement feed', {exact:true});
     const field = page.locator('.fld').filter({has:feed});
     const open = async () => {
-      await page.getByRole('button', {name:/Rough pocket/}).click();
+      await page.getByRole('button', {name:/Rough pocket/}).dblclick();
       await linking.click();
     };
     await page.goto(`${url}#job=${jobId}`);
@@ -594,8 +796,9 @@ for (const recognized of [true, false]) test(`Pockets reports ${recognized ? 'a 
       ? await sample(page, add, '../../../fixtures/coupons/pocket.step')
       : await cube(page, add);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Rough pocket/}).click();
+    await page.getByRole('button', {name:/Rough pocket/}).dblclick();
     await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
     const pockets = page.getByRole('button', {name:'Pockets', exact:true});
     await pockets.click();
     await page.waitForFunction(() => {
@@ -609,7 +812,7 @@ for (const recognized of [true, false]) test(`Pockets reports ${recognized ? 'a 
       const features = S.features.get(viewport.active);
       const points = features.flatMap(f => f.points ?? []);
       const mid = i => (Math.min(...points.map(p => p[i])) + Math.max(...points.map(p => p[i]))) / 2;
-      const aim = recognized ? {x:r.width / 2, y:r.height / 2}
+      const aim = recognized ? {x:r.width / 2 - (viewport.camera.view?.offsetX ?? 0), y:r.height / 2 - (viewport.camera.view?.offsetY ?? 0)}
         : viewport.project([mid(0), mid(1), Math.max(...points.map(p => p[2]))]);
       const x = r.left + aim.x, y = r.top + aim.y;
       const face = viewport.pick(x, y).face;
@@ -667,7 +870,7 @@ test('roughing stepover sets the bite until an independent limit is pinned', {sk
     const {jobId, op} = await sample(page, {kind:'adaptive', name:'Rough pocket', toolId:'em6'},
       '../../../fixtures/coupons/pocket.step');
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Rough pocket/}).click();
+    await page.getByRole('button', {name:/Rough pocket/}).dblclick();
     await page.getByRole('tab', {name:'Passes', exact:true}).click();
     const step = page.getByLabel('Stepover', {exact:true});
     const bite = page.getByLabel('Radial engagement', {exact:true});
@@ -706,8 +909,9 @@ test('Face Contours keeps its picks, undo and explicit confirmation in a short p
     const {jobId} = await cube(page, {kind:'contour', name:'Rims', toolId:'em6'});
     const original = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Rims/}).click();
+    await page.getByRole('button', {name:/Rims/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
     await page.getByRole('button', {name:'Face Contours', exact:true}).click();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
@@ -787,19 +991,20 @@ test('adding the last coplanar face keeps the draft commit target in place', {sk
     const {jobId} = await sample(page, {kind:'flatFinish', name:'Pads', toolId:'em6',
       targets:{faces:['face-6','face-28']}}, '../../../samples/bracket.step');
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Pads/}).click();
+    await page.getByRole('button', {name:/Pads/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
     const extra = page.getByRole('button', {name:'Add 1 coplanar face', exact:true});
+    const editFloor = page.getByRole('button', {name:/^Edit Floor · 2 faces(?: · |$)/});
     const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
     const apply = selection.getByRole('button', {name:'Preview changes', exact:true});
     await extra.hover();
     assert.deepEqual(await page.evaluate(() => window.__workbench.S.geoHover.faces), ['face-26']);
-    await page.getByRole('button', {name:'Edit 2 faces', exact:true}).waitFor();
+    await editFloor.waitFor();
     await extra.click();
     assert.equal(await page.locator('.geo-item.draft .tally-count').textContent(), '3 faces');
     assert.equal(await page.evaluate(() => window.__workbench.S.preview), null);
     await selection.getByRole('button', {name:'Cancel', exact:true}).click();
-    await page.getByRole('button', {name:'Edit 2 faces', exact:true}).waitFor();
+    await editFloor.waitFor();
     await extra.click();
     await page.getByRole('button', {name:'Undo pick'}).click();
     await extra.waitFor();
@@ -829,8 +1034,9 @@ test('Adaptive floor picks stay with their toolpath across operation switches', 
     const original = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
     const open = async (name) => {
-      await page.getByRole('button', {name}).click();
+      await page.getByRole('button', {name}).dblclick();
       await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+      await page.getByRole('button', {name:'Selection', exact:true}).click();
     };
     const startSet = () => page.locator('.geo-choice').getByRole('button', {name:'Faces', exact:true}).click();
     const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
@@ -894,7 +1100,7 @@ test('Apply from Passes saves a picked floor in one edit', {skip:!url && 'set CH
     const {jobId, start} = await sample(page, {kind:'flatFinish', name:'Pads', toolId:'em6',
       targets:{faces:['face-6','face-28']}}, '../../../samples/bracket.step');
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Pads/}).click();
+    await page.getByRole('button', {name:/Pads/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
     await page.getByRole('button', {name:'Add 1 coplanar face', exact:true}).click();
     await page.getByRole('tab', {name:/Passes/}).click();
@@ -924,7 +1130,7 @@ test('remove a deselected floor without changing the toolpath settings', {skip:!
       targets:{faces:['face-6','face-26','face-28']}, params:{stepover:1.75,leaveWalls:0.2}}, '../../../samples/bracket.step');
     const original = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Seats/}).click();
+    await page.getByRole('button', {name:/Seats/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
     await page.getByRole('button', {name:'Edit Floor · 3 faces', exact:true}).click();
     await page.waitForFunction(() => {
@@ -966,7 +1172,7 @@ test('a floor shows the inherited entry without starting an edit', {skip:!url &&
     const {jobId} = await cube(page, {kind:'flatFinish', toolId:'em6', name:'Coupon floor'});
     const before = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon floor/}).click();
+    await page.getByRole('button', {name:/Coupon floor/}).dblclick();
     await page.getByRole('tab', {name:/Linking/}).click();
     const entry = page.getByLabel('Entry', {exact:true});
     assert.equal(await entry.locator('option:checked').innerText(), 'Automatic');
@@ -994,9 +1200,10 @@ test('a relative floor allowance is edited and cleared within the same shared to
     const [first, other] = groups;
     const snapshotOp = (job) => job.setups[0].ops.find((row) => row.id === op.id);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Shared finish/}).click();
+    await page.getByRole('button', {name:/Shared finish/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
     const section = page.getByRole('region', {name:'Surface Manager'});
+    await section.getByText('Surface Manager', {exact:true}).click();
     const rows = section.getByRole('button', {name:/Floor.*Inherited/});
     await rows.first().click();
     const floor = section.getByRole('textbox', {name:'Additional axial stock', exact:true});
@@ -1056,7 +1263,7 @@ test('every advertised sketch renders on a real inspector row without clipping o
     const {jobId} = await cube(page, {kind:'flatFinish', toolId:'em6', name:'Coupon floor'});
     const before = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon floor/}).click();
+    await page.getByRole('button', {name:/Coupon floor/}).dblclick();
     await page.getByRole('tab', {name:/Linking/}).click();
     const entry = page.getByLabel('Entry', {exact:true});
     await entry.hover();
@@ -1118,7 +1325,7 @@ test('feed and height help follows the focused control and yields to editing', {
   try {
     const {jobId} = await cube(page, {kind:'adaptive', toolId:'em6', name:'Coupon roughing'});
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon roughing/}).click();
+    await page.getByRole('button', {name:/Coupon roughing/}).dblclick();
     await page.getByRole('tab', {name:/^Tool$/}).click();
     const ramp = page.getByLabel('Ramp', {exact:true});
     const tip = page.getByRole('tooltip');
@@ -1151,7 +1358,7 @@ test('inspecting the tab profiles keeps the active preview and the chosen shape'
   try {
     const {jobId} = await cube(page, {kind:'contour', toolId:'em6', name:'Coupon profile'});
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon profile/}).click();
+    await page.getByRole('button', {name:/Coupon profile/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
     const tabs = page.getByRole('checkbox', {name:'Holding tabs'});
     const help = page.getByRole('tooltip');
@@ -1194,7 +1401,7 @@ test('automatic contour tabs keep their placement and live bottom reference afte
     const profile = j => j.setups[0].ops.find(x => x.id === op.id);
     const edit = async () => {
       await page.goto(`${url}#job=${jobId}`);
-      await page.getByRole('button', {name:/Window cut/}).click();
+      await page.getByRole('button', {name:/Window cut/}).dblclick();
       await page.getByRole('tab', {name:/Geometry/}).click();
     };
     await edit();
@@ -1243,7 +1450,7 @@ test('manual contour tabs use the picked index and survive Apply with typed posi
     const op = job => job.setups[0].ops.at(-1);
     const edit = async () => {
       await page.goto(`${url}#job=${jobId}`);
-      await page.getByRole('button', {name:/Window contour · A180/}).click();
+      await page.getByRole('button', {name:/Window contour · A180/}).dblclick();
       await page.getByRole('tab', {name:'Geometry'}).click();
     };
     await edit();
@@ -1287,7 +1494,7 @@ test('Apply refuses a preview whose job changed elsewhere, keeping that change',
     const opOf = (job) => job.setups[0].ops.find((op) => op.id === profile.id);
     const original = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Coupon profile/}).click();
+    await page.getByRole('button', {name:/Coupon profile/}).dblclick();
 
     // An explicit tool from the ones the drawer offers for this toolpath.
     await page.locator('.toolpick').click();
@@ -1331,8 +1538,9 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
   try {
     const {jobId} = await sample(page, {kind:'contour', name:'Slot walls', toolId:'em6'}, '../../../fixtures/coupons/slots.step');
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Slot walls/}).click();
+    await page.getByRole('button', {name:/Slot walls/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
     await page.getByRole('button', {name:'Edges', exact:true}).click();
     const wallMode = page.getByRole('button', {name:'Open wall chain', exact:true});
     await wallMode.waitFor();

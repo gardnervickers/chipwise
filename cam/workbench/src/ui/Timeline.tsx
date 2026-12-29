@@ -177,10 +177,17 @@ export function Timeline() {
   const previous = single && span && reading.tag === 'previous';
   const timing = single ? span?.timing : reading.timing;
   const longest = Math.max(17, 2 * clock(timeline.total).length + 3, span ? opClock(span.t1 - span.t0, span.t1 - span.t0, true).length : 0);
+  const index = timeline.index(t);
+  const prev = timeline.spans[Math.max(0, index - 1)];
+  const next = timeline.spans[index + 1];
   return <div class="tl">
-    <button class="play" onClick={togglePlay} disabled={!timeline.total || (single && !span)} aria-label={playing ? 'Pause' : single ? 'Play the toolpath' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
-      <Icon name={playing ? 'pause' : 'play'} />
-    </button>
+    <div class="transport" role="group" aria-label="Playback">
+      <IconButton icon="previous" small label="Previous operation" disabled={single || !prev || t <= prev.t0} onClick={() => scrubTo(prev.t0)} />
+      <button class="play" onClick={togglePlay} disabled={!timeline.total || (single && !span)} aria-label={playing ? 'Pause' : single ? 'Play the toolpath' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
+        <Icon name={playing ? 'pause' : 'play'} />
+      </button>
+      <IconButton icon="next" small label="Next operation" disabled={single || !next || next.t0 >= timeline.limit} onClick={() => scrubTo(next.t0)} />
+    </div>
     <div class="head tl-bar">
       <span class="play-range" role="group" aria-label="Play">
         <button aria-pressed={!single} onClick={() => setScope(false)}>{S.focus ? 'Setup' : 'Job'}</button>

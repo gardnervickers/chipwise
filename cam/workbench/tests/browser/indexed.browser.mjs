@@ -64,7 +64,7 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
     const original = await documentOf(page, url, jobId);
     const rows = page.locator('.orow');
     await page.waitForFunction(() => document.querySelectorAll('.orow').length === 1);
-    await rows.first().click();
+    await rows.first().dblclick();
     // Opening and cancelling the picker only changes editor state. The
     // operation and dial stay unchanged, but the prompt must still repaint.
     await page.getByRole('button', {name:'From part', exact:true}).click();

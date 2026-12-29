@@ -33,7 +33,7 @@ export function enqueueAdded(label: string, run: (id: string) => Promise<any>, o
   });
 }
 
-export function select(id: string | null) {
+export function select(id: string | null, {editor = true} = {}) {
   dial.value = null;
   S.openRequest = null;
   S.adding = S.switching = S.change = null;
@@ -63,6 +63,7 @@ export function select(id: string | null) {
   if (S.focus && home && home !== S.focus) setFocus(home);
   if (follow) followScope(id!);
   S.selected = id;
+  S.browseOp = op && !editor ? id : null;
   if (op) {
     pauseForEdit();
     const span = S.timeline.span(id);
@@ -80,12 +81,13 @@ export function select(id: string | null) {
   }
   update();
   // Opened, even again, it shows its tool's reach at the first cut.
-  if (op) holdTool();
+  if (op && editor) holdTool();
 }
 
 // Esc on an open toolpath closes it.
 export function deselect() {
   S.openRequest = null;
+  S.browseOp = null;
   S.selected = null;
   S.orientPick = null;
   viewport.undive();
@@ -111,11 +113,12 @@ export function leaveAdding() {
   S.change = null;
   // Switching a toolpath's kind and backing out goes back to that toolpath.
   S.selected = S.switching && S.doc?.ops.has(S.switching) ? S.switching : null;
+  S.browseOp = null;
   S.switching = null;
   viewport.setHighlight([]);
   update();
   // The filter it was typed in is closed away; keys go back to the view.
-  if ((document.activeElement as HTMLElement | null)?.closest('#right')) viewport.canvas.focus({preventScroll:true});
+  if (document.activeElement?.closest('.right')) viewport.canvas.focus({preventScroll:true});
   return true;
 }
 

@@ -33,8 +33,9 @@ for (const rotated of [false,true]) test('opposite stock returns on a pocket lip
     ]}}));
     const before = await jobWhen(page, url, jobId, j => j.setups.length);
     await page.goto(url + '#job=' + jobId);
-    await page.getByRole('button', {name:/Pocket lip/}).click();
+    await page.getByRole('button', {name:/Pocket lip/}).dblclick();
     await page.getByRole('tab', {name:/Geometry/}).click();
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
     const choose = page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true});
     await choose.click();
     await page.waitForFunction(() => {

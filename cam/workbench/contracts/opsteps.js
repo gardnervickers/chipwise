@@ -6,6 +6,13 @@
 import { num } from '../src/lib/format.ts';
 import { stateOf, widgetOf } from './fields.js';
 
+// The manifest route IDs of tabs with dedicated settings layouts.
+export const operationSteps = {
+  levels: 'heights',
+  cutting: 'passes',
+  transfers: 'linking',
+};
+
 // Roughing can use a different order in each group of levels. Keep the
 // committed result distinct from the editable request, including on fallback.
 export function roughingOrderLine(requested, used) {

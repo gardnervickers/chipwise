@@ -26,7 +26,7 @@ test('an open bore target follows the opposite setup as stock changes', options,
       {action:'add', body:{kind:'bore', setup:'bottom', toolId:'em4', name:'Back pilot', targets:await steppedHole('bottom'),
         params:{heights:{drillTipThroughBottom:true, breakThroughDepth:0.2}}}},
     ]);
-    await page.getByRole('button', {name:/Back pilot/}).first().click();
+    await page.getByRole('button', {name:/Back pilot/}).first().dblclick();
     const panel = page.locator('.machining-target');
     await panel.locator('summary').press('Space');
     await page.getByRole('tab', {name:'Heights'}).click();
@@ -75,7 +75,7 @@ test('the exterior stop follows the modeled grip through edit and undo', options
       assert.equal(side.bottomAllowance, 0.25);
       assert.ok(Math.abs(side.tipZ - tip) < 1e-6, JSON.stringify(side));
       assert.equal(side.viseLimited, grip > 1);
-      await page.getByRole('button', {name:/Exterior clearing/}).first().click();
+      await page.getByRole('button', {name:/Exterior clearing/}).first().dblclick();
       const panel = page.locator('.machining-target');
       await panel.locator('summary').waitFor();
       if (!await panel.evaluate(el => el.open)) await panel.locator('summary').press('Space');
@@ -120,7 +120,7 @@ test('a retained parallel finish identifies omitted cuts independently of its de
     assert.ok(gaps.causes.some(c => c.code === 'plan.entry_blocked'));
     assert.ok(gaps.tracesPart[0].tips.length > 1);
     assert.deepEqual(gaps.intervals, [], 'a sampled rejection cannot supply exact stations');
-    await page.getByRole('button', {name:/Pocket finish/}).first().click();
+    await page.getByRole('button', {name:/Pocket finish/}).first().dblclick();
     await page.getByText(gaps.count + ' cut sections omitted', {exact:true}).waitFor();
     await page.getByText(/no clear entry was found/i).first().waitFor();
     const sheet = await page.request.get(job + '/setup-sheet.txt');

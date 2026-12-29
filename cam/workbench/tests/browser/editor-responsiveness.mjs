@@ -207,7 +207,7 @@ async function session(label) {
   const step = page.getByLabel('Stepover', {exact:true});
   const select = async (op) => {
     if ((await state()).selected === op.id) return;
-    await row(op.name).click();
+    await row(op.name).dblclick();
     if ((await state()).selected !== op.id) {
       await wait('selected operation', id => window.editorBench.state().selected === id, op.id, 20000);
     }

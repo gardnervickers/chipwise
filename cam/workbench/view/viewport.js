@@ -11,7 +11,7 @@ import { LOOKS, LineOverlay, SURFACE_PATCH_COLOR, faceLooks } from './overlays.j
 
 const V3 = THREE.Vector3;
 const ease = (t) => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
-const PART = new THREE.Color(0xd1deeb);
+const PART = new THREE.Color(0xd2dbe3);
 const VIEWS = {
   top:[-Math.PI/2,.001], bottom:[-Math.PI/2,Math.PI-.001], front:[-Math.PI/2,Math.PI/2],
   back:[Math.PI/2,Math.PI/2], right:[0,Math.PI/2], left:[Math.PI,Math.PI/2],
@@ -90,6 +90,50 @@ export function workFromModel(frame) {
   return m.multiply(shift);
 }
 
+// The regular tool's lathed surfaces reflect two tall studio lights. Share
+// the maps for the life of the page but leave material disposal with the mesh.
+const toolMatcaps = new Map();
+function toolMatcap(holder) {
+  const cached = toolMatcaps.get(holder);
+  if (cached) return cached;
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  const bell = (distance, width) => Math.exp(-.5 * (distance / width) ** 2);
+  const byte = value => Math.round(Math.max(0, Math.min(255, value)));
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const x = (i + .5) / size * 2 - 1, y = (j + .5) / size * 2 - 1;
+      const radius = Math.min(1, Math.hypot(x, y));
+      const across = x + .05 * y;
+      const field = 166 + 12 * y + 9 * (1 - radius * radius);
+      const shadow = 66 * bell(across + .65, .19) + 42 * bell(across - .30, .18);
+      const key = 113 * bell(across + .31, .057) * (.62 + .38 * bell(y - .12, .73));
+      const fill = 69 * bell(across - .59, .083);
+      const rim = (holder ? 114 : 29) * bell(radius - .95, .055);
+      const value = field - shadow + key + fill + rim;
+      const k = (j * size + i) * 4;
+      data[k] = byte(value - (holder ? 8 : 3));
+      data[k + 1] = byte(value);
+      data[k + 2] = byte(value + (holder ? 9 : 4));
+      data[k + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  toolMatcaps.set(holder, texture);
+  return texture;
+}
+
+function toolFinish(kind) {
+  const holder = kind !== 'cutter';
+  return new THREE.MeshMatcapMaterial({matcap:toolMatcap(holder), transparent:holder,
+    opacity:holder ? .40 : 1, depthWrite:!holder});
+}
+
 function toolModel(tool, materialFor) {
   const model = new THREE.Group();
   const metal = (color, opacity = 1) => new THREE.MeshStandardMaterial({color,metalness:.3,roughness:.35,
@@ -147,7 +191,7 @@ export class Viewport extends EventTarget {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(30,1,2,20000);
     this.camera.up.set(0,0,1);
-    const hemi = new THREE.HemisphereLight(0xffffff,0x849bb9,1.15);
+    const hemi = new THREE.HemisphereLight(0xffffff,0x8797a7,1.15);
     hemi.position.set(0,0,1);
     this.key = new THREE.DirectionalLight(0xffffff,1.6);
     this.fill = new THREE.DirectionalLight(0xcfe4ff,.4);
@@ -185,7 +229,7 @@ export class Viewport extends EventTarget {
     this.working = [];
     this.lit = [[], [], []];
     this.litMeshes = [];
-    this.grid = new THREE.GridHelper(1200,48,0x9fc4f5,0x9fc4f5);
+    this.grid = new THREE.GridHelper(1200,48,0xa9b9cb,0xa9b9cb);
     this.grid.rotation.x = Math.PI/2;
     this.grid.material.transparent = true;
     this.grid.material.opacity = .13;
@@ -299,12 +343,31 @@ export class Viewport extends EventTarget {
 
   get canRenderVolume() { return this.renderer.capabilities.isWebGL2; }
 
+  // The editing card floats over the same canvas. Shift its projection
+  // toward the unobstructed area without changing the operator's orbit,
+  // pan or zoom. Rendering and picking continue to share this camera.
+  setEditorInset(right, bottom) {
+    this.editorInset = [right, bottom];
+    this.syncProjection();
+    this.dirty();
+  }
+
+  syncProjection() {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (!w || !h) return;
+    const [right, bottom] = this.editorInset ?? [0, 0];
+    const x = Math.min(right, w - 1), y = Math.min(bottom, h - 1);
+    this.camera.zoom = Math.min(1, (w - x)/Math.min(w,h), (h - y)/Math.min(w,h));
+    this.camera.aspect = w/h;
+    if (x || y) this.camera.setViewOffset(w,h,x/2,y/2,w,h);
+    else this.camera.clearViewOffset();
+  }
+
   resize() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     if (!w || !h) return;
     this.renderer.setSize(w,h,false);
-    this.camera.aspect = w/h;
-    this.camera.updateProjectionMatrix();
+    this.syncProjection();
     this.lineOverlay.resize(w,h);
     this.dirty();
   }
@@ -582,8 +645,8 @@ export class Viewport extends EventTarget {
   // they read against the part: those a toolpath has (blue), those picked in
   // an edit not yet kept (orange) and those offered to take (purple,
   // dashed). None clears them.
-  setLines(polylines = [], labels = [], draft = [], proposed = [], area = [], returns = []) {
-    this.lineOverlay.set({saved:polylines, draft, proposed, area, returns});
+  setLines(polylines = [], labels = [], draft = [], proposed = [], area = [], returns = [], limits = {}) {
+    this.lineOverlay.set({saved:polylines, draft, proposed, area, returns, ...limits});
     for (const {at,text} of labels) {
       const {material,aspect} = this.chainLabel(text);
       const label = new THREE.Sprite(material);
@@ -957,7 +1020,7 @@ export class Viewport extends EventTarget {
     this.toolKey = key;
     this.tool.clear();
     if (!tool) return;
-    if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool));
+    if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool,toolFinish));
     this.tool.add(this.toolModels.get(key));
     this.syncHolder();
   }
@@ -1050,6 +1113,7 @@ export class Viewport extends EventTarget {
     // A scrub can reveal stock while the Geometry tab stays open. Starting
     // another pick needs the model clear again. Ordinary redraws during the
     // same pick must leave the playhead and the display preferences alone.
+    if (picker !== this.activePicker && this.canvas?.style) this.canvas.style.cursor = picker ? 'crosshair' : 'grab';
     const entering = picker != null && picker !== this.activePicker;
     this.activePicker = picker;
     if (this.picking === Boolean(on) && !entering) return;
@@ -1110,19 +1174,20 @@ export class Viewport extends EventTarget {
 
   syncVisibility() {
     const moving = this.transition, quiet = (this.picking || this.editing) && !this.revealed;
+    const paths = this.layers.paths && !moving && !this.modelOnly;
     if (this.ghostPaths) {
-      this.ghostPaths.group.visible = this.layers.paths && !moving;
+      this.ghostPaths.group.visible = paths;
       this.ghostPaths.travel.value = this.layers.travel;
     }
     for (const [id, s] of this.setups) {
       const shown = id === this.active || (moving && s === moving.from);
       const own = moving ? s === moving.from : id === this.active;
       s.group.visible = Boolean(own || (!moving && shown));
-      if (s.volume) s.volume.mesh.visible = this.layers.stock && !quiet;
+      if (s.volume) s.volume.mesh.visible = this.layers.stock && !quiet && !this.modelOnly;
       if (s.edges) s.edges.visible = this.layers.edges;
       this.syncOrigin(s);
       s.paths.travel.value = this.layers.travel !== false;
-      s.paths.group.visible = this.layers.paths && !moving;
+      s.paths.group.visible = paths;
       s.paths.quiet(Boolean(this.picking));
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
@@ -1132,7 +1197,7 @@ export class Viewport extends EventTarget {
   }
 
   syncToolVisibility() {
-    const visible = this.layers.toolAssembly !== false;
+    const visible = this.layers.toolAssembly !== false && !this.modelOnly;
     if (this.angleTool) this.angleTool.visible = visible;
     this.tool.visible = visible && !this.angleTool && !this.transition && !this.toolQuiet() && Boolean(this.toolKey);
   }
@@ -1140,6 +1205,13 @@ export class Viewport extends EventTarget {
   setLayer(name, on) {
     this.layers[name] = on;
     this.syncVisibility();
+  }
+
+  setModelOnly(on) {
+    if (Boolean(this.modelOnly) === on) return false;
+    this.modelOnly = on;
+    this.syncVisibility();
+    return true;
   }
 
   // ---------- views ----------
@@ -1607,15 +1679,17 @@ export class Viewport extends EventTarget {
       this.tween = null; this.dirty();
     };
     const pan = (dx, dy) => {
-      const e = this.camera.matrixWorld.elements, k = 2*this.cam.r*Math.tan(this.camera.fov/2*Math.PI/180)/c.clientHeight;
+      const e = this.camera.matrixWorld.elements;
+      const k = 2*this.cam.r*Math.tan(this.camera.fov/2*Math.PI/180)/(c.clientHeight*this.camera.zoom);
       this.cam.t.addScaledVector(new V3(e[0],e[1],e[2]),-dx*k).addScaledVector(new V3(e[4],e[5],e[6]),dy*k);
       this.tween = null; this.dirty();
     };
     const zoom = (k, x, y) => {
-      const r = c.getBoundingClientRect(), h = Math.tan(this.camera.fov/2*Math.PI/180)*this.cam.r, e = this.camera.matrixWorld.elements;
-      const nx = ((x-r.left)/r.width*2-1)*h*this.camera.aspect, ny = (-((y-r.top)/r.height)*2+1)*h;
+      const at = this.ndc(x,y), e = this.camera.matrixWorld.elements;
+      const ray = new V3(at.x,at.y,-1).applyMatrix4(this.camera.projectionMatrixInverse);
       const nr = Math.max(20,Math.min(8000,this.cam.r*k)), s = 1-nr/this.cam.r;
-      this.cam.t.addScaledVector(new V3(e[0],e[1],e[2]),nx*s).addScaledVector(new V3(e[4],e[5],e[6]),ny*s);
+      const scale = s*this.cam.r/-ray.z;
+      this.cam.t.addScaledVector(new V3(e[0],e[1],e[2]),ray.x*scale).addScaledVector(new V3(e[4],e[5],e[6]),ray.y*scale);
       this.cam.r = nr; this.tween = null; this.dirty();
     };
     this.orbit = orbit;

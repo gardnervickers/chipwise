@@ -19,7 +19,9 @@ import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
 
 // What pointing at a row or a choice shows on the part: a saved item, or
 // the route Auto close would take.
-export interface GeometryHover {faces?: FaceId[], chain?: Chain, faceContours?: boolean, closing?: boolean}
+export interface GeometryHover {
+  faces?: FaceId[], chain?: Chain, faceContours?: boolean, closing?: boolean, limit?: 'stock' | 'limit',
+}
 
 export interface GeometryEditorProps {
   targets: any, items: Items, caps: Caps, editor: Editor, known?: Known,
@@ -287,7 +289,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const preview = (route: Chain | null) => p.onHover(route && {chain:route, closing:true});
   const words = chain && placementWords(chain);
   const Tag = p.row ? 'li' : 'div';
-  return <Tag class={cx('geo-item', 'draft', draft.kind, chain?.closed && 'closed')} aria-labelledby={`${id}-t ${id}-n`} onPointerDown={p.picking ? undefined : p.onResume}>
+  return <Tag class={cx('geo-item', 'draft', draft.kind, chain?.closed && 'closed')} aria-labelledby={`${id}-t ${id}-n`}>
     <fieldset disabled={saving} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}>
       <div class="geo-row">
         <span class="sw" aria-hidden="true" />
@@ -302,6 +304,9 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
           <IconButton icon="redo" small label="Redo pick" aria-keyshortcuts="Shift+Meta+Z Shift+Control+Z" disabled={!draft.redo.length} onClick={() => set(redoPick(draft))} />
         </span>
       </div>
+      {!p.picking && p.onResume && <div class="acts">
+        <button type="button" class="btn small" onClick={p.onResume}>Resume picking</button>
+      </div>}
       {p.ends && <EndSelection {...p} ends={p.ends} />}
       {partial && <div class="tally-count">{partial.detail}</div>}
       {draft.kind === 'faceContours' && <div class="fld">

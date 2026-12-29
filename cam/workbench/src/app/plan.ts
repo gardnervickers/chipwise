@@ -602,6 +602,7 @@ export function seek(t: number, keep = false, follow = true) {
     motion:at && !waiting ? viewport.motion : null};
   const moves = follow && at && S.doc?.ops.has(S.selected) && S.selected !== S.current;
   if (moves) {
+    if (S.browseOp === S.selected) S.browseOp = S.current;
     S.selected = S.current;
     syncToolPreview();
     syncPlanes();
@@ -751,6 +752,7 @@ export function pauseForEdit() {
 export function togglePlay() {
   const tl = S.timeline, scope = scoped();
   if (!tl.total || (S.scope && !scope)) return;
+  if (viewport.setModelOnly?.(false)) redraw();
   S.firstPlan = false;
   // Play at the end starts over: the toolpath's own start when it plays
   // alone, with the stock left before it.
@@ -764,6 +766,7 @@ export function togglePlay() {
 
 // A drag or click on the timeline.
 export function scrubTo(t: number) {
+  if (viewport.setModelOnly?.(false)) redraw();
   S.playing = false;
   S.firstPlan = false;
   viewport.reveal();
@@ -818,6 +821,7 @@ export function showCollision(stop: any) {
   if (stop.op !== S.scope) leaveScope();
   S.hotError = stop.key;
   S.selected = stop.op;
+  S.browseOp = null;
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
   if (stop.t != null) {
     seek(stop.t, false, false);

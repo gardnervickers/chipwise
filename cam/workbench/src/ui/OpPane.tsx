@@ -1,17 +1,14 @@
-// The open toolpath's properties, as Fusion's operation dialog: its tabs in
-// the manifest's order (Tool, Geometry, Heights, Passes, Linking), one open
-// at a time, each tab's fields drawn from the kind's schema. What went wrong
-// sits under the tab, where it can grow without moving the fields under the
-// cursor. Every edit applies at once and undoes.
-import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
+// The open toolpath's properties. Each tab contains the kind's visible
+// manifest fields, with plan feedback below so it cannot displace a control
+// under the pointer during an edit.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { previewEdit } from '../app/preview.ts';
-import { kindChoice } from '../../contracts/features.js';
 import { compound } from '../../contracts/compound.js';
 import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
-import { widgetOf } from '../../contracts/fields.js';
+import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { timingLabel, timingTitle } from '../../contracts/feedback.js';
-import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
+import { changedFrom, operationSteps, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
 import { chamferGaps, cutDepthComparison, cutGaps, depthLine, firstCutGap, pathNotes } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
 import { S, version, viewport } from '../app/state.ts';
@@ -22,11 +19,11 @@ import { planWarning, previousTimes } from '../app/feedback.ts';
 import { activeDial, angleInputs, closeDial, commitAngle, dial, directionIndex, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, opGroups, opPickStep, toolChosen, toolField, toolpathFieldWarnings } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
-import { toolTypes } from '../app/shop.ts';
+import { materialChosen, materialRecords, toolTypes } from '../app/shop.ts';
 import { needsLine, scopeSummary } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, refusalLocation, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
-import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
+import { GeometrySelectionActions, GeometryWorkflow, isGeometrySwitch, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
 import { partScene, surfaceGroupRole, wrappedEndPicks } from '../app/geometry.ts';
@@ -34,6 +31,8 @@ import { wrappedExtent } from '../lib/geometryEdit.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
 import { IconButton, Input, cx } from './kit.tsx';
+import { Mounted, rackScale } from './drawings.tsx';
+import { fieldsByFamily, motionTime, OperationGuide, OperationMotion, OperationSection } from './OperationSettings.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl } from './fields/Compound.tsx';
 
@@ -126,7 +125,11 @@ function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) 
   const t = shown && library.find((tool: any) => tool.id === shown);
   return <div>
     <button type="button" id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
-      <span>{t ? toolLabel(t) : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
+      <svg viewBox="-20 -2 40 40" aria-hidden="true">
+        {t ? <Mounted t={t} k={rackScale([t], 32, 29, 1.7)} /> :
+          <path d="M-5 3H5v8l-2 3v12l-3 3-3-3V14l-2-3V3Z" fill="none" stroke="currentColor" stroke-dasharray="3 2" />}
+      </svg>
+      <span title={t ? toolLabel(t) : undefined}>{t ? toolLabel(t) : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
     </button>
   </div>;
 }
@@ -150,8 +153,10 @@ function ToolRecipeReview({op, fields, values}: {op: any, fields: any[], values:
 
 // What stops the toolpath, said once, under the tabs. A draft is not
 // stopped: it says what it still needs.
-function Status({op, kind}: {op: any, kind: any}) {
-  if (draftOf(op)) return <div class="sec"><div class="callout info">Draft · {needsLine(draftNeedsOf(op)) || 'Planning'}</div></div>;
+function Status({op, kind, draft}: {op: any, kind: any, draft: boolean | null}) {
+  // The pending inputs can complete a draft before the server acknowledges
+  // the edit that enables it. Use the pending inputs for the needs message.
+  if (draft || draftOf(op)) return <div class="sec"><div class="callout info">Draft · {needsLine(draftNeedsOf(op)) || 'Planning'}</div></div>;
   const {available, why} = S.manifest!.availability(op.kind);
   const off = op.enabled === false;
   // What stopped the feeds being worked out (a stickout the tool can't
@@ -304,16 +309,13 @@ function RejectedCuts({op, setup}: {op:any, setup:string}) {
 
 export function OpPane({op: raw}: {op: any}) {
   version.value;
+  const scrollBody = useRef<HTMLDivElement>(null);
   const op = withPending(raw);
   const draft = draftOf(raw);
   const needs = draftNeedsOf(raw);
   lookUpAngles(op);
   const manifest = S.manifest!;
   const kind = manifest.kind(op.kind);
-  // The strategy reads as plain text by the name: it is chosen once, in the
-  // add-toolpath picker, the one place a toolpath's kind is picked.
-  const strategy = manifest.kindLabel(kindChoice(manifest, op));
-  const title = strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? strategy : '';
   const {groups, values, chains, context} = opGroups(op);
   // Built paths carry contacts and refusals, but field warnings still
   // belong to the snapshot until the replacement plan arrives.
@@ -327,8 +329,17 @@ export function OpPane({op: raw}: {op: any}) {
     // Keep the outcome beside both inputs. The bottom reference can be on
     // another tab and the actual depth is independent of its description.
     const resultLine = cutDepthComparison(op.readouts?.heights, op.readouts?.drillDepths);
-    if (resultLine) for (const field of kind?.schema?.fields ?? []) {
-      if (field.showCutDepth && values[field.key]) values[field.key] = {...values[field.key], resultLine};
+    if (resultLine) {
+      // Supported bottom slots already show the depth difference alongside
+      // the reference. Drill travel and allowances have their own readouts.
+      const bottomShowsResult = !kind?.schema?.heights?.throughBottom
+        && compound.heights.slots({kind, readouts:op.readouts}).some((slot: any) => slot.key === 'bottom')
+        && resultLine === cutDepthComparison(op.readouts?.heights);
+      for (const field of kind?.schema?.fields ?? []) {
+        if (field.showCutDepth && values[field.key] && !(bottomShowsResult && isHeights(field))) {
+          values[field.key] = {...values[field.key], resultLine};
+        }
+      }
     }
   }
   const setup = S.doc.opSetup.get(op.id);
@@ -339,6 +350,9 @@ export function OpPane({op: raw}: {op: any}) {
   const scope = scopeSummary(manifest, op);
   const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0 || Boolean(scope))});
   const open = openStep(op, groups);
+  useLayoutEffect(() => {
+    if (scrollBody.current) scrollBody.current.scrollTop = 0;
+  }, [open]);
   const geometryStep = groups.find(({step}) => step.targets)?.step.id;
   const extent = geometryStep && open !== geometryStep ? wrappedEndPicks(op, null) : undefined;
   const coverage = currentPath && op.warning?.kind === 'adaptive_coverage' ? op.warning : null;
@@ -351,8 +365,7 @@ export function OpPane({op: raw}: {op: any}) {
     <ToolPick op={op} editable={editable} id={id} />};
   for (const name of Object.keys(compound)) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
-      c={{op, field, state, editable, bounds:operationPartBounds(op), kind, onEdit,
-        currentPath:op === raw && op.status === 'generated' && !S.job!.planning && !S.edits.size}} />;
+      c={{op, field, state, editable, bounds:operationPartBounds(op), kind, onEdit, currentPath}} />;
   }
   const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context, values, warningsBelow:true,
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
@@ -363,7 +376,7 @@ export function OpPane({op: raw}: {op: any}) {
   const length = fluteLength(cutter);
   const mount = [length != null && `${num(length, 2)} mm flute length`,
     sharesMount(siblings, op) && 'Shared stickout in this setup'].filter(Boolean).join(' · ');
-  const programmed = op.status === 'generated' ? programmedFeeds(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
+  const programmed = currentPath ? programmedFeeds(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
   const fieldWarnings = group ? toolpathFieldWarnings([...group.core, ...group.more], values) : [];
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
@@ -377,42 +390,93 @@ export function OpPane({op: raw}: {op: any}) {
         toolTypes(op), op.readouts?.toolFits) : [];
     const feeds = [...core, ...more].filter(inFeedTable);
     const rest = [...core.filter((f: any) => !lead.includes(f)), ...more].filter((f: any) => !feeds.includes(f));
-    // Put the operation's surface choices next to the face picks, above per-group overrides.
-    const surfaceSettings = step.targets && surfaceGroupRole(op)?.membership === 'modelFaces'
-      ? rest.filter((f: any) => f.family === 'geometry') : [];
-    const otherFields = rest.filter((f: any) => !surfaceSettings.includes(f));
-    // The chip it actually cuts, after chip thinning: the feed per tooth it
-    // programs reads heavier than it is on a light radial pass.
-    const chip = op.readouts?.chipLoad;
-    body = <>
-      {step.targets && tilts && <Direction op={op} />}
-      {step.targets && <GeometryWorkflow op={op} surfaceSettings={surfaceSettings.length > 0
-        && <div class="sec"><Fields fields={surfaceSettings} values={values} ctx={fctx} /></div>} />}
-      {lead.length > 0 && <div class="sec">
-        <Fields fields={lead} values={values} ctx={fctx} />
-        <ToolRecipeReview op={op} fields={groups.flatMap(({core, more}: any) => [...core, ...more])} values={values} />
-      </div>}
-      {lead.length > 0 && !step.targets && tilts && <Direction op={op} />}
-      {feeds.length > 0 && <div class="sec">
-        <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live warningsBelow />
-        {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
-          {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
-        </details> : Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
-      </div>}
-      {/* Tool-dependent actions must not move the feed inputs under the pointer. */}
-      {lead.length > 0 && (available.length > 0 || !needs.tool) && <div class="sec">
-        {available.length > 0 && <div class="job-tools" role="group" aria-label="In this job">
-          <span class="label">In this job</span>
-          {available.map((tool: any) => <button type="button" key={tool.id} title={toolLabel(tool)}
-            onClick={() => { onEdit(toolField, tool.id); toolChosen(); }}>Use {toolLabel(tool)}</button>)}
-        </div>}
-        {!needs.tool && mount && <p class="note">{mount}</p>}
-        {!needs.tool && <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>}
-        {feeds.length > 0 && chosenTool(op) &&
-          <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
-      </div>}
-      {otherFields.length > 0 && <div class="sec"><Fields fields={otherFields} values={values} ctx={fctx} /></div>}
-    </>;
+    const fields = (list: any[]) => <Fields fields={list} values={values} ctx={fctx} />;
+    if (step.targets) {
+      // Operation-wide surface choices sit above individual group overrides.
+      const surfaceSettings = surfaceGroupRole(op)?.membership === 'modelFaces'
+        ? rest.filter(f => f.family === 'geometry') : [];
+      const switches = rest.filter(f => !surfaceSettings.includes(f) && isGeometrySwitch(f));
+      const otherFields = rest.filter(f => !switches.includes(f) && !surfaceSettings.includes(f));
+      body = <>
+        {tilts && <Direction op={op} />}
+        <GeometryWorkflow key={op.kind} op={op}
+          switches={switches.map(field => ({field, state:stateOf(values[field.key]), onEdit}))}
+          surfaceSettings={surfaceSettings.length > 0 && <div class="sec">{fields(surfaceSettings)}</div>} />
+        {otherFields.length > 0 && <div class="sec">{fields(otherFields)}</div>}
+      </>;
+    } else if (lead.length || feeds.length) {
+      const material = materialRecords().find((r: any) => r.id === materialChosen());
+      const chip = currentPath ? op.readouts?.chipLoad : null;
+      const hasToolActions = lead.length > 0 && (available.length > 0 || !needs.tool);
+      body = <div class="op-settings">
+        {lead.length > 0 && <OperationSection icon="cutter" title="Cutter" primary>{fields(lead)}</OperationSection>}
+        {lead.length > 0 && tilts && <OperationSection icon="setup" title="Orientation"><Direction op={op} /></OperationSection>}
+        {feeds.length > 0 && <OperationSection icon="feeds" title="Feeds & speeds" detail={material?.name}>
+          <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live warningsBelow />
+          {programmed.length > 0 ? <details class="op-settings-result" open>
+            <summary>Programmed spindle and feeds</summary>
+            {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
+          </details> : Number.isFinite(chip) && <div class="op-settings-fact">
+            <span>Chip load</span><span class="num">{num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</span>
+          </div>}
+        </OperationSection>}
+        {/* Cutter-dependent actions sit below the feed inputs. */}
+        {(hasToolActions || rest.length > 0) && <OperationSection icon="setup" title="Tool setup">
+          {fields(rest)}
+          {hasToolActions && <>
+            <ToolRecipeReview op={op} fields={groups.flatMap(({core, more}: any) => [...core, ...more])} values={values} />
+            {available.length > 0 && <div class="job-tools" role="group" aria-label="In this job">
+              <span class="label">In this job</span>
+              {available.map((tool: any) => <button type="button" key={tool.id} title={toolLabel(tool)}
+                onClick={() => { onEdit(toolField, tool.id); toolChosen(); }}>Use {toolLabel(tool)}</button>)}
+            </div>}
+            {!needs.tool && mount && <p class="note">{mount}</p>}
+            {!needs.tool && <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>}
+            {feeds.length > 0 && chosenTool(op) &&
+              <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
+          </>}
+        </OperationSection>}
+      </div>;
+    } else if (step.id === operationSteps.levels) {
+      const levels = rest.filter(isHeights);
+      const otherFields = rest.filter(field => !isHeights(field));
+      const depth = currentPath ? depthLine(op) : '';
+      body = <div class="op-settings">
+        {levels.length > 0 && <OperationSection icon="levels" title="Height levels" detail={depth || 'mm'} primary>
+          {fields(levels)}
+        </OperationSection>}
+        {otherFields.length > 0 && <OperationSection icon="levels" title={levels.length ? 'Additional heights' : 'Cut heights'} detail={levels.length ? undefined : depth} primary={!levels.length}>
+          {fields(otherFields)}
+        </OperationSection>}
+      </div>;
+    } else if (step.id === operationSteps.cutting) {
+      const [allowances, cut] = fieldsByFamily(rest, ['allowances']);
+      const cutting = currentPath ? motionTime(op.timeBreakdown?.cutting) : '';
+      const detail = cutting ? `Cutting ≈ ${cutting}` : undefined;
+      body = <div class="op-settings">
+        {cut.length > 0 && <OperationSection icon="cut" title="Cut parameters" detail={detail} primary>
+          {fields(cut)}
+        </OperationSection>}
+        {allowances.length > 0 && <OperationSection icon="stock" title="Stock allowances" primary={!cut.length}>
+          {fields(allowances)}
+        </OperationSection>}
+        <OperationGuide fields={cut} figures={['levelDrop', 'rowSpacing', 'radialBite', 'rowPaths']} />
+      </div>;
+    } else if (step.id === operationSteps.transfers) {
+      const [leads, links] = fieldsByFamily(rest, ['leads']);
+      body = <div class="op-settings">
+        {leads.length > 0 && <OperationSection icon="entry" title="Entry & leads" primary>
+          {fields(leads)}
+        </OperationSection>}
+        {links.length > 0 && <OperationSection icon="transfer" title="Between cuts" primary={!leads.length}>
+          {fields(links)}
+        </OperationSection>}
+        <OperationGuide fields={rest} figures={['lowTransfer', 'sameDepthOrRetract', 'rampDirection', 'entrySpeed', 'rampGrade', 'leadPair', 'leadRadius', 'openEntry']} />
+        {currentPath && <OperationMotion op={op} />}
+      </div>;
+    } else {
+      body = <div class="sec">{fields([...lead, ...feeds, ...rest])}</div>;
+    }
   }
   // The cut as the machine will see it, and what the plan says about this
   // toolpath. How the feeds were worked out stays out of the pane.
@@ -425,7 +489,7 @@ export function OpPane({op: raw}: {op: any}) {
   const machiningTarget = inspectTarget(raw);
   return <>
     <div class="phead">
-      <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
+      <h2 id="operation-editor-title" title={op.name}>{op.name}</h2>
       {time > 0 && <span class="num" title={timingTitle(timed.timing)}>{clock(time)}{previous && <small class="clock-tag">previous</small>}{timingLabel(timed.timing) && <small class="clock-tag quiet">{timingLabel(timed.timing)}</small>}</span>}
       <IconButton icon="swap" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
       {draft ? <span class="ico" aria-hidden="true" /> :
@@ -450,7 +514,7 @@ export function OpPane({op: raw}: {op: any}) {
       {extent && extent.missing.length > 0 && <button type="button" class="link" onClick={() => openTab(geometryStep)}>Review geometry</button>}
       {coverage?.reason === 'no_cutting_front' && <button type="button" class="link" onClick={() => openTools(op)}>Try a smaller cutter</button>}
     </div>}
-    <div class="pbody">
+    <div class={cx('pbody', group && !group.step.targets && 'settings-body')} ref={scrollBody}>
       {body}
       {incomplete.length > 0 && <div class="sec">
         <details class="callout" open={op.status === 'skipped'}>
@@ -468,7 +532,7 @@ export function OpPane({op: raw}: {op: any}) {
           <strong>{planWarning(field.label)}</strong><div>{text}</div>
         </div>)}
       </div>}
-      <Status op={op} kind={kind} />
+      <Status op={op} kind={kind} draft={draft} />
       {/* Edits can retire and replace a target while the pointer is still
           over a picker. Keep all changing readouts below the controls. */}
       <MachiningTargetView key={JSON.stringify([S.jobId, raw.id])} inspection={machiningTarget}

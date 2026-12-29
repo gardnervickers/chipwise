@@ -13,11 +13,11 @@
    setup and Job chips there) and the view cube; the pointer passes through.
    The open toolpath's state and whose path is shown are the first row, what
    the edit changed the second. Nothing is clipped at any width. */
-.es-wrap { position: absolute; top: 8px; left: 12px; right: 104px; z-index: 2; display: flex; justify-content: center; pointer-events: none; }
+.es-wrap { position: absolute; top: 8px; left: 12px; right: calc(104px + var(--editor-right, 0px)); z-index: 2; display: flex; justify-content: center; pointer-events: none; }
 .scope ~ .es-wrap, button.vchip ~ .es-wrap { left: 172px; }
 .es-wrap.low { top: 52px; }
 .editstatus { display: grid; gap: 2px; min-width: 0; max-width: min(640px, 100%); padding: 4px 12px; border-radius: 12px;
-  background: rgba(13, 24, 41, .9); border: 1px solid var(--line); backdrop-filter: blur(8px); font-size: 12px; line-height: 18px; color: var(--text-2); }
+  background: var(--bg-1); border: 1px solid var(--line); backdrop-filter: blur(8px); font-size: 12px; line-height: 18px; color: var(--text-2); }
 .editstatus.busy { border-color: var(--accent); }
 .editstatus.warn { border-color: var(--amber); }
 .es-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 8px; min-width: 0; }

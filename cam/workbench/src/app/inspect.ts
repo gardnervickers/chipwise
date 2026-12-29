@@ -7,7 +7,7 @@ import { geometryInput, shownFields, stateOf, widgetOf } from '../../contracts/f
 import { groupSteps, nextNeeding, problemStep } from '../../contracts/opsteps.js';
 import { chainRole } from '../../contracts/geometry.js';
 import { chainsFor } from '../../contracts/chains.js';
-import { S, viewport } from './state.ts';
+import { S, editingOp, viewport } from './state.ts';
 import { onPickStep } from './picking.ts';
 import { update } from './view.ts';
 import { closeDial } from './angle.ts';
@@ -37,7 +37,9 @@ export function targetSpec(op: any) {
     }
     return f === envelope && Boolean(boundary || chainRole(t)?.chainKinds?.includes('closed'));
   };
-  const lists = fields.filter((f: any) => f.editable && f.pickList && compound[widgetOf(f)] && !yields(f));
+  const lists = fields.filter((f: any) => f.editable && compound[widgetOf(f)] && (
+    f.pickList && !yields(f) || (f === boundary || f === envelope) && authored(f)
+  ));
   return {kind, fields, t, yields, lists};
 }
 
@@ -118,8 +120,8 @@ export function openStep(op: any, groups: any[]) {
 }
 
 export function stepOpen(id: string | null | undefined) {
-  const op = S.doc?.ops.get(S.selected);
-  return Boolean(id && op && !S.panel && !S.adding && S.ostep?.op === op.id && S.ostep.open === id);
+  const op = editingOp();
+  return Boolean(id && op && S.ostep?.op === op.id && S.ostep.open === id);
 }
 
 // The step that takes picks on the part.
@@ -139,8 +141,8 @@ export function openTab(id: string) {
 
 // Keys 1 to 5 jump straight to a tab.
 export function openTabAt(index: number) {
-  const op = S.doc?.ops.get(S.selected);
-  if (!op || S.panel || S.adding) return false;
+  const op = editingOp();
+  if (!op) return false;
   const id = opGroups(op).groups[index]?.step.id;
   if (!id) return false;
   openTab(id);
@@ -191,7 +193,8 @@ export function syncToolPreview() {
     tool = groups.find(({core}: any) => core.some(isTool))?.step.id === openStep(shown, groups);
   }
   const setup = tool && S.job?.setups.find((s) => s.ops.some((o) => o.id === shown!.id));
-  viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null, S.adding ? S.selected : shown?.id ?? null);
+  const selected = S.browseOp === S.selected && S.doc?.ops.has(S.selected) ? S.selected : null;
+  viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null, S.adding ? S.selected : shown?.id ?? selected);
   return Boolean(setup);
 }
 
@@ -203,8 +206,7 @@ export function holdTool() {
 }
 
 function shownOp() {
-  const op = S.doc?.ops.get(S.selected);
-  return op && !S.panel && !S.adding && !S.sel ? op : null;
+  return editingOp();
 }
 
 export { cutData } from '../lib/values.ts';

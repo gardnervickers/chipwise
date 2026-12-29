@@ -51,7 +51,7 @@ test('wrapped engraving offers compatible tools and clears the cutter on reset',
       const current = window.__workbench?.S.job;
       return current?.jobId === jobId && current.rev === rev && !current.planning;
     }, {jobId, rev:snapshot.rev}, {timeout:20000});
-    await page.getByRole('button',{name:/Engrave rim/}).click();
+    await page.getByRole('button',{name:/Engrave rim/}).dblclick();
     await page.locator('.toolpick').click();
     await page.locator('.drow').first().waitFor();
     const fits = await page.locator('.drow').evaluateAll(rows => rows.map(row => row.dataset.dpick));

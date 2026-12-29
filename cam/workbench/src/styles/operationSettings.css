@@ -1,0 +1,168 @@
+.op-surface .settings-body { scrollbar-gutter: stable; }
+/* Leave a gap after the right-aligned value, including wide unit suffixes. */
+.op-surface .box.unit > .input { padding-right: calc(var(--unit-w, 44px) + 6px); }
+.op-settings {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 10px;
+}
+.op-settings-card {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-0);
+}
+.op-settings-card.primary-settings {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-bg);
+}
+.op-settings-head {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: 7px;
+  min-height: 19px;
+}
+.op-settings-head svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.op-settings-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+.op-settings-head span {
+  max-width: 142px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font: 10.5px var(--f-num);
+}
+.primary-settings .op-settings-head svg { stroke: var(--accent); }
+.primary-settings .op-settings-head span { color: var(--accent); }
+.op-settings-card .fld > :is(label, .flabel, .ro), .op-settings-card .ftable label {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.op-settings-card .check {
+  min-height: 26px;
+  padding: 3px 5px;
+}
+.op-settings-card .check input { flex: none; }
+.op-settings-card .field-readout { font-size: 11.5px; }
+.op-settings-card > .sec {
+  padding: 0;
+  border: 0;
+}
+.op-settings-card > .sec > .label:first-child { margin: 0; }
+.op-settings-cutter .fld > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.op-settings-cutter .toolpick {
+  height: 48px;
+  min-height: 48px;
+  padding: 4px 7px;
+}
+.op-settings-cutter .toolpick svg {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  color: var(--accent);
+}
+.op-settings-cutter .toolpick span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.op-settings-cutter .toolpick em { flex: none; }
+.op-settings-feeds .ftable { grid-template-columns: minmax(0, 1fr) minmax(52px, 105px) 46px 26px; }
+.op-settings-feeds .ftable .set .input { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.op-settings-feeds .ftable .auto { width: auto; }
+.op-settings-setup :is(.cut-recipe, .tool-recipe-review, .job-tools) { margin-block: 0; }
+.op-settings-result, .op-settings-fact, .op-settings-guide {
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.op-settings-result .kv { margin: 4px 0; font-size: 11.5px; }
+.op-settings-result .num { text-align: right; }
+.op-settings-fact { display: flex; justify-content: space-between; gap: 6px; }
+.op-settings-fact .num { color: var(--accent); }
+.op-settings-guide svg {
+  display: block;
+  width: 100%;
+  height: 100px;
+  font-size: 14px;
+}
+.op-settings-motion {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 4px;
+  margin: 0;
+}
+.op-settings-motion > div {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.op-settings-motion dd { margin: 1px 0 0; color: var(--accent); }
+
+.op-settings-levels .hrows { gap: 4px; }
+.op-settings-levels .hrow {
+  background: var(--bg-0);
+  border-color: var(--line);
+}
+.op-settings-levels .hrow.live { border-color: var(--accent); }
+.op-settings-levels .hrow > summary, .op-settings-levels .hrow .hsum {
+  grid-template-columns: 9px minmax(0, 1fr) auto 8px;
+  gap: 1px 7px;
+  padding: 5px 7px;
+}
+.op-settings-levels .hrow > summary::after {
+  content: "";
+  grid-area: 1 / 4;
+  width: 6px;
+  height: 6px;
+  border: solid var(--text-3);
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg) translateY(-1px);
+}
+.op-settings-levels .hrow[open] > summary::after { transform: rotate(225deg); }
+.op-settings-levels .hrow .sw {
+  width: 9px;
+  height: 3px;
+  border-radius: 1px;
+}
+.op-settings-levels .hrow .num { color: var(--hc); }
+.op-settings-levels .hrow small {
+  grid-column: 2 / -1;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.op-settings-levels .hrow > .fields { padding: 4px 7px 7px; }

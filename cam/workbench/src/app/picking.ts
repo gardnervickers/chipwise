@@ -24,11 +24,11 @@ import { axialCapabilities, axialRimAtWallEnd, axialRimPick, axialRimsShareHole,
 import { limitLine, limitOverlay, limitPair } from '../lib/parallelLimits.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, indexes, stepOpen, opPickStep } from './inspect.ts';
-import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
+import { S, editingOp, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, chainPick, loopName, pauseChain } from './chains.ts';
-import { geometryAim, geometryCaps, geometryClick, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
+import { geometryAim, geometryCaps, geometryClick, geometryEditor, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
 import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geometryGroups.ts';
 import type { FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
@@ -43,8 +43,8 @@ import { update } from './view.ts';
 
 // The toolpath whose picks a click changes: the open one, on the setup in view.
 export function openOp() {
-  const op = S.doc?.ops.get(S.selected);
-  return op && !S.adding && !S.panel && S.doc.opSetup.get(op.id) === viewport.active ? op : null;
+  const op = editingOp();
+  return op && S.doc.opSetup.get(op.id) === viewport.active ? op : null;
 }
 
 // A toolpath's targets, including picks still on their way to the server.
@@ -118,25 +118,37 @@ export function onPickStep(op: any) {
 // over the view says what a click takes and how many picks it has, with
 // the one way out. The item drawn in the Geometry tab's list has its own
 // actions there.
-export interface PickChip {what: string, state: string}
+export interface PickChip {what: string, state: string, role?: 'area' | 'stock' | 'limit', done?: boolean}
 export function pickChip(): PickChip | null {
   const op = viewport?.picking && openOp();
   const box = op && pickBox(op);
-  if (!box || box === 'geometry') return null;
+  if (!op || !box) return null;
   const picked = (count: number) => count ? `${count} picked` : 'Nothing picked';
+  if (box === 'geometry') {
+    const draft = geometryEditor(op).draft!;
+    const what = draft.kind === 'chain' ? 'Picking edges' : draft.kind === 'faceContours' ? 'Picking face contours' : 'Picking faces';
+    return {what, state:picked(draft.kind === 'chain' ? draft.chain?.edges.length ?? 0 : draft.faces.length), role:'area', done:false};
+  }
   const t = targetsOf(op);
   const picker = activeChain(op);
   if (picker) {
     const what = picker.role === 'holeCenters' ? 'Picking hole boundaries' : 'Picking stock contours';
     const state = picker.message || (picker.saving ? 'Saving…' : picked(limitLoops(t, picker.role).length));
-    return {what, state};
+    return {what, state, role:picker.role === 'stockOutline' ? 'stock' : 'limit'};
   }
   if (box !== 'cut') {
     const parallel = parallelPick(op);
-    if (parallel) return {what:'Between limits', state:parallel.first ? 'Pick the opposing face or edge' : 'Pick the first face or edge'};
+    if (parallel) return {what:'Between limits', state:parallel.first ? 'Pick the opposing face or edge' : 'Pick the first face or edge', role:'limit'};
     const live = liveField(op);
     if (!live) return null;
-    const chips = compoundChips(widgetOf(live.field), live.state.value);
+    const widget = widgetOf(live.field);
+    const control = live.control;
+    const chips = compoundChips(widget, live.state.value);
+    if (control === compound.boundary || control === compound.containment) return {
+      what:control === compound.boundary ? 'Pick boundary loop' : 'Fit boundary box',
+      state:picked(chips.length),
+      role:'limit',
+    };
     return {what:`Picking for ${live.control.title ?? live.field.label}`, state:picked(chips.length)};
   }
   const scope = scopeSummary(S.manifest, op, t);
@@ -482,13 +494,33 @@ export function selectionFaces() {
 
 // The open toolpath's picks on the part (geometry.ts partScene), with what
 // the pointer is over: faces lit faintly, edges as lines.
-export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = [], groupFaces?: FaceId[]) {
+export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = [], groupFaces?: FaceId[], limitAim?: 'stock' | 'limit') {
   const op = viewport.picking && openOp();
   if (!op) { viewport.setHighlight(selectionFaces(), hoverFaces); viewport.setLines(hoverLines); return; }
   const scene = partScene(op, groupFaces);
-  const rimLines = axialRoleOf(op)?.rimEdges ? edgeLines({edges:targetsOf(op).edges ?? []}) : [];
+  const t = targetsOf(op);
+  const editor = geometryEditor(op);
+  const rimLines = axialRoleOf(op)?.rimEdges ? edgeLines({edges:t.edges ?? []}) : [];
+  const current = withPending(op);
+  const pointed = S.geoHover?.op === op.id ? S.geoHover : null;
+  const stock = pointed?.limit === 'stock' ? edgeLines(pointed.chain) :
+    editor.hideSaved ? [] : limitLoops(t, 'stockOutline').flatMap(edgeLines);
+  const boundary = pointed?.limit === 'limit' ? edgeLines(pointed.chain) :
+    editor.hideSaved ? [] : [
+      ...limitLoops(t, 'holeCenters').flatMap(edgeLines),
+      ...S.manifest!.fields(op.kind).flatMap((field: any) => {
+        const control = compound[widgetOf(field)];
+        if (control !== compound.boundary && control !== compound.containment) return [];
+        const value = stateOf(current.params?.[field.key]).value;
+        const edges = control === compound.boundary ? value?.source?.edges : value?.edges;
+        return edges?.length ? edgeLines({edges}) : [];
+      }),
+    ];
   viewport.setHighlight(scene.saved, [...scene.hover, ...hoverFaces], scene.draft);
-  viewport.setLines([...scene.savedLines, ...rimLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed, scene.boundary, scene.returns);
+  viewport.setLines([...scene.savedLines, ...rimLines, ...limitAim ? [] : hoverLines], scene.labels, scene.draftLines, scene.proposed, scene.boundary, scene.returns, {
+    stock:limitAim === 'stock' ? [...stock, ...hoverLines] : stock,
+    limit:limitAim === 'limit' ? [...boundary, ...hoverLines] : boundary,
+  });
 }
 
 // ---------- the tag at the cursor ----------
@@ -648,13 +680,19 @@ export function hover(detail: any) {
   const chain = activeChain(op);
   const loop = aim.loop;
   const peers = tag?.peers ?? [];
-  const key = `${feature?.id}:${tag?.light}:${chain ? 'stock' : ''}:${loop?.edges.join() ?? ''}:${peers.map((f: any) => f.id).join()}`;
+  const key = `${feature?.id}:${tag?.light}:${viewport.activePicker ?? ''}:${loop?.edges.join() ?? ''}:${peers.map((f: any) => f.id).join()}`;
   if (key !== S.hover?.key) {
     S.hover = feature || loop ? {id:feature?.id, key} : null;
     const edge = feature && S.manifest!.feature(feature.kind).address === 'edges';
-    const faces = feature && tag?.light && !edge && !chain ? [feature, ...peers].flatMap(highlightedFaces) : [];
-    showPicks(loop ? [aim.rim] : faces, loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
-    viewport.canvas.style.cursor = tag?.light || loop ? 'pointer' : feature ? 'not-allowed' : 'grab';
+    const control = op && liveField(op)?.control;
+    const geo = op && geoOf(S.doc.opSetup.get(op.id));
+    const limitEdges = feature && tag?.light && (control === compound.boundary ? geo?.boundaryLoop(feature)
+      : control === compound.containment ? geo?.envelopeEdges(feature) : null);
+    const faces = feature && tag?.light && !edge && !chain && !limitEdges ? [feature, ...peers].flatMap(highlightedFaces) : [];
+    const lines = loop ? edgeLines(loop) : limitEdges ? edgeLines({edges:limitEdges}) : tag?.light && edge ? edgeLines(feature) : [];
+    showPicks(loop ? [aim.rim] : faces, lines, undefined,
+      loop ? chain?.role === 'stockOutline' ? 'stock' : 'limit' : limitEdges ? 'limit' : undefined);
+    viewport.canvas.style.cursor = tag?.light || loop ? 'crosshair' : feature ? 'not-allowed' : 'grab';
     lightChips(feature ? feature.edges ?? [feature.id] : []);
   }
 }
@@ -669,7 +707,7 @@ export function click(detail: any) {
   }
   // During a setup change a hit on the outgoing part belongs to neither
   // the edit nor a new free selection.
-  if (S.doc?.ops.has(S.selected) && !openOp()) return;
+  if (editingOp() && !openOp()) return;
   if (S.armed && S.panel?.kind === 'setup') { pickSetupAxis(aimAtCursor(detail)); return; }
   if (S.valuePick && S.valuePick.op === openOp()?.id) { pickValue(S.valuePick, detail); return; }
   if (activeDial()) {
@@ -1533,16 +1571,22 @@ export function heightsOf(op: any) {
 }
 
 function limitPlanes(op: any) {
-  if (!op || S.doc.opSetup.get(op.id) !== viewport.active) return [];
-  const field = S.manifest!.fields(op.kind).find((f: any) => compound[widgetOf(f)]?.editor && f.editable);
-  if (!field || !stepOpen(opPickStep())) return [];
+  if (!op || S.doc.opSetup.get(op.id) !== viewport.active || !stepOpen(opPickStep())) return [];
   const current = withPending(op);
-  const saved = stateOf(current.params?.[field.key]).value;
+  const fields = S.manifest!.fields(op.kind).filter((field: any) => {
+    const control = compound[widgetOf(field)];
+    return field.editable && (control === compound.boundary || control === compound.containment);
+  });
+  const value = (field: any) => stateOf(current.params?.[field?.key]).value;
+  const draft = parallelPick(op);
+  const saved = draft ? value(fields.find((field: any) => field.key === S.live.key))
+    : fields.map(value).find((entry: any) => entry?.source?.kind === 'parallelLimits'
+      || entry?.source?.kind === 'rectangle' || Number.isFinite(entry?.minX));
+  if (!saved && !draft) return [];
   const frame = limitFrame(op);
   if (!frame) return [];
   const {setup, chart, stock} = frame;
   const work = (points: any[]) => points.map(point => toWork(setup.frame, toModel(chart, point)));
-  const draft = parallelPick(op);
   const source = saved?.source;
   if (draft || source?.kind === 'parallelLimits') {
     if (!stock) return [];
@@ -1576,7 +1620,7 @@ function limitPlanes(op: any) {
 // the part: one per height, the hovered or picked one stronger, plus the
 // level under the cursor while picking.
 export function syncPlanes() {
-  const op = S.doc && S.selected && !S.panel && !S.adding && S.doc.ops.get(S.selected);
+  const op = editingOp();
   const info = op && S.doc.opSetup.get(op.id) === viewport.active && heightsOf(withPending(op));
   const limits = limitPlanes(op);
   if (syncDial()) {
@@ -1677,27 +1721,50 @@ export function dragBottom(e: PointerEvent) {
   move(e);
 }
 
-// Plane labels sit in a column beside the planes, stacked so none covers
-// another, each with a leader to its plane. Measured once a label is drawn,
-// so a long label stays clear of the right pane.
+// Stack the labels near the plane edges. If the nearest column crosses the
+// camera controls, choose the nearer of a column below and one to their left.
 export function placeTags() {
   const tags = S.planeTags ?? [];
   if (!tags.length) { if (tagsSig.value) tagsSig.value = null; return; }
   const r = viewport.canvas.getBoundingClientRect();
-  const GAP = 28;
-  const anchors = tags.map((tag: any) => viewport.projectAll(tag.corners).filter((p: any) => !p.behind)
-    .reduce((best: any, p: any) => !best || p.x > best.x ? p : best, null));
-  const xs = anchors.filter(Boolean).map((p: any) => p.x);
-  if (!xs.length) { tagsSig.value = null; return; }
-  const order = tags.map((tag: any, i: number) => ({tag, at:anchors[i], y:0})).filter((t: any) => t.at).sort((a: any, b: any) => a.at.y - b.at.y);
-  let y = -Infinity;
-  for (const t of order) { t.y = Math.max(t.at.y, y + GAP); y = t.y; }
-  const over = y - (r.height - 70);
-  if (over > 0) for (const t of order) t.y -= over;
+  const [right, bottom] = viewport.editorInset ?? [0, 0];
+  const margin = 10, clearance = 8;
   const width = S.tagWidth ?? 150;
-  const x = Math.max(12, Math.min(Math.max(...xs) + 28, r.width - 12 - width));
-  const next = {w:r.width, h:r.height, x, rows:order.map((t: any) => ({key:t.tag.key, draggable:t.tag.draggable, label:t.tag.label, text:t.tag.text, color:t.tag.color, strong:Boolean(t.tag.strong), ghost:Boolean(t.tag.ghost),
-    ax:Math.min(t.at.x, r.width - 12), ay:t.at.y, y:t.y}))};
+  const half = (S.tagHeight ?? 24) / 2;
+  const gap = 2 * half + 4;
+  const order = tags.map((tag: any) => ({tag, at:viewport.projectAll(tag.corners)
+    .filter((p: any) => !p.behind)
+    .reduce((best: any, p: any) => !best || p.x > best.x ? p : best, null)}))
+    .filter((row: any) => row.at).sort((a: any, b: any) => a.at.y - b.at.y);
+  if (!order.length) { tagsSig.value = null; return; }
+
+  const top = margin + half;
+  const stack = gap * (order.length - 1);
+  const floor = Math.max(top + stack, r.height - bottom - margin - half);
+  const x = Math.max(margin, Math.min(Math.max(...order.map((row: any) => row.at.x)) + 28,
+    r.width - right - margin - width));
+  const pack = (start: number) => {
+    let last = start - gap;
+    return order.map(({tag, at}: any, i: number) => {
+      const y = last = Math.max(last + gap, Math.min(at.y, floor - (order.length - 1 - i) * gap));
+      return {key:tag.key, draggable:tag.draggable, label:tag.label, text:tag.text, color:tag.color,
+        strong:Boolean(tag.strong), ghost:Boolean(tag.ghost), ax:Math.min(at.x, r.width - margin), ay:at.y, y};
+    });
+  };
+  let column = x, rows = pack(top);
+  const nav = viewport.canvas.parentElement?.querySelector('.navstack')?.getBoundingClientRect();
+  if (nav && x < nav.right - r.left + clearance && x + width > nav.left - r.left - clearance) {
+    const navTop = nav.top - r.top - clearance, navBottom = nav.bottom - r.top + clearance;
+    if (rows.some((row: any) => row.y + half > navTop && row.y - half < navBottom)) {
+      const start = navBottom + half;
+      const left = nav.left - r.left - clearance - width;
+      const below = start + stack <= floor ? pack(start) : null;
+      const displacement = below ? below.reduce((sum: number, row: any, i: number) => sum + row.y - rows[i].y, 0) / rows.length : Infinity;
+      if (below && (left < margin || displacement <= x - left)) rows = below;
+      else if (left >= margin) column = left;
+    }
+  }
+  const next = {w:r.width, h:r.height, x:column, rows};
   const before = tagsSig.value;
   if (JSON.stringify(before) !== JSON.stringify(next)) tagsSig.value = next;
 }

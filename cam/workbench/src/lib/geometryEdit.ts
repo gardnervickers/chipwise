@@ -177,7 +177,7 @@ export interface Draft {
   wallPicking?: boolean,
   wallFloor?: string,
 }
-export interface Editor {draft: Draft | null, hideSaved: boolean}
+export interface Editor {draft: Draft | null, hideSaved: boolean, paused?: boolean}
 export const idleEditor: Editor = {draft:null, hideSaved:false};
 
 // Where a boundary can only limit a subset of faces, a change of

@@ -82,8 +82,8 @@ test('the tab shows the part and its picks but takes no clicks until an explicit
   assert.deepEqual(op.targets, {});
   start(op, 'chain');
   assert.equal(pickBox(op), 'geometry');
-  // The draft has its own actions in the list: no picking chip and Done over the view.
-  assert.equal(pickChip(), null);
+  // The view names the live draft, whose confirm and cancel stay in the editor.
+  assert.deepEqual(pickChip(), {what:'Picking edges', state:'Nothing picked', role:'area', done:false});
   // Another box takes the clicks; the draft waits, then a press on it takes them back.
   S.cutLive = {op:op.id};
   assert.equal(pickBox(op), 'cut');
@@ -1083,7 +1083,7 @@ test('stock contours take a separate declared role and preserve the saved scope'
   S.pending.set(op.id, {targets:op.targets, sent:false});
   opAction(op, 'pick-loop', {role:'stockOutline'});
   assert.equal(pickBox(op), 'stock');
-  assert.deepEqual(pickChip(), {what:'Picking stock contours', state:'1 picked'});
+  assert.deepEqual(pickChip(), {what:'Picking stock contours', state:'1 picked', role:'stock'});
   S.chain.saving = true;
   assert.equal(pickChip().state, 'Saving…');
   S.chain.saving = false;
@@ -1099,7 +1099,7 @@ test('hole boundaries count their own limits independently of stock loops and se
   op.targets = {faces:[1], stockChains:[loop], axial:{mode:'faces', containment:[loop]}};
   S.pending.set(op.id, {targets:op.targets, sent:false});
   opAction(op, 'pick-loop', {role:'holeCenters'});
-  assert.deepEqual(pickChip(), {what:'Picking hole boundaries', state:'1 picked'});
+  assert.deepEqual(pickChip(), {what:'Picking hole boundaries', state:'1 picked', role:'limit'});
   opAction(op, 'loop-remove', {index:0, role:'holeCenters'});
   assert.equal(pickChip().state, 'Nothing picked');
   assert.deepEqual(targetsOf(op), {faces:[1], stockChains:[loop], axial:{mode:'faces'}});

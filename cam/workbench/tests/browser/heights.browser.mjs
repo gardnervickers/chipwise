@@ -3,9 +3,79 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { applyPreview, jobWhen, previewStarted } from './preview.mjs';
+import { withBlankJob } from './blank.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
+
+test('height labels stay beside the part without blocking camera controls', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  await withBlankJob('../../../fixtures/coupons/pocket-hole.step', async ({page, jobId, edit}) => {
+    await edit([
+      {action:'setupSettings', target:'top', body:{fixture:'none'}},
+      {action:'add', body:{kind:'facing', setup:'top', toolId:'em6', name:'Face stock'}},
+      {action:'add', body:{kind:'adaptive', setup:'top', toolId:'em6', name:'Rough pocket'}},
+    ]);
+    await jobWhen(page, url, jobId, job => job.setups[0]?.ops.some(op => op.name === 'Rough pocket' && op.status === 'generated'));
+    await page.reload();
+    await page.locator('.orow').filter({hasText:'Rough pocket'}).dblclick();
+    const editor = page.locator('.op-editor');
+    await editor.getByRole('tab', {name:'Heights', exact:true}).click();
+    const tags = page.locator('.ptag');
+    await tags.first().waitFor();
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      return S.planDone === `${S.jobId}:${S.job.rev}`;
+    }, null, {timeout:15000});
+    const home = page.getByRole('button', {name:'Home view', exact:true});
+    const fit = page.getByRole('button', {name:'Fit selected cuts (F)', exact:true});
+    for (const [width, height] of [[1480, 920], [1024, 680], [680, 740]]) {
+      await page.setViewportSize({width, height});
+      await page.waitForFunction(bottom => {
+        const {viewport} = window.__workbench;
+        return bottom ? viewport.editorInset?.[1] > 0 : viewport.editorInset?.[0] > 0;
+      }, width === 680);
+      await home.click();
+      await page.waitForFunction(() => !window.__workbench.viewport.tween);
+      await fit.click();
+      await page.waitForFunction(() => !window.__workbench.viewport.tween);
+
+      // Bring the high planes up against the navigation controls.
+      const point = await page.evaluate(() => {
+        const {viewport} = window.__workbench;
+        const r = viewport.canvas.getBoundingClientRect();
+        return {x:r.left + (r.width - viewport.editorInset[0]) / 3,
+          y:r.top + (r.height - viewport.editorInset[1]) / 2};
+      });
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down({button:'right'});
+      await page.mouse.move(point.x + 32, point.y - 44, {steps:4});
+      await page.mouse.up({button:'right'});
+      // Observe the next painted frame so the projected leaders have settled.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const result = await tags.evaluateAll(elements => {
+        const nav = document.querySelector('.navstack').getBoundingClientRect();
+        const editor = document.querySelector('.op-editor').getBoundingClientRect();
+        const view = document.querySelector('.view').getBoundingClientRect();
+        const overlaps = (a, b) => a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
+        const rects = elements.map(label => label.getBoundingClientRect());
+        return {
+          labels:elements.map(label => label.querySelector('b').textContent).sort(),
+          navClear:!overlaps(nav, editor) && rects.every(rect => !overlaps(rect, nav)),
+          editorClear:rects.every(rect => !overlaps(rect, editor)),
+          tagsFit:rects.every((rect, i) => rect.left >= view.left && rect.top >= view.top &&
+            rect.right <= view.right && rect.bottom <= view.bottom && rects.slice(i + 1).every(other => !overlaps(rect, other))),
+        };
+      });
+      assert.deepEqual(result, {
+        labels:['Bottom height', 'Clearance height', 'Feed height', 'Retract height'],
+        navClear:true,
+        editorClear:true,
+        tagsFit:true,
+      }, `${width} × ${height}`);
+      await home.click();
+    }
+  });
+});
 
 test('scrubbing across toolpaths clears the previous height planes', {skip:!url && 'set CHIPWISE_WB_URL', timeout:35000}, async () => {
   const { chromium } = require('playwright');
@@ -39,7 +109,7 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     await page.goto(`${url}#job=${jobId}`);
     const track = page.getByRole('slider', {name:'Position in the job'});
     await track.locator('.seg').nth(1).waitFor({state:'attached', timeout:15000});
-    await page.getByRole('button', {name:/First face/}).click();
+    await page.getByRole('button', {name:/First face/}).dblclick();
     const heights = page.getByRole('tab', {name:/Heights/});
     await heights.click();
     const tags = page.locator('.ptag');
@@ -101,7 +171,7 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
       const paths = viewport.setups.get(viewport.active).paths;
       return !S.selected && paths.ops.size === 2 && [...paths.ops.values()].every(p => p.edge.visible && p.core.visible);
     });
-    await page.getByRole('button', {name:/Profile/}).first().click();
+    await page.getByRole('button', {name:/Profile/}).first().dblclick();
     await page.getByRole('tab', {name:/Passes/}).click();
     const multiple = page.getByRole('checkbox', {name:/Multiple depths/});
     const step = page.locator('input[id$="-stepdown"]');
@@ -222,7 +292,7 @@ test('copied contours resolve in their current setup and keep authored height pi
     }
 
     await page.goto(`${url}#job=${reopened.split('/').at(-1)}`);
-    await page.getByRole('button', {name:/Lower ledge/}).click();
+    await page.getByRole('button', {name:/Lower ledge/}).dblclick();
     await page.getByRole('tab', {name:/Heights/}).click();
     const row = label => page.locator('.hrow').filter({has:page.locator('summary b', {hasText:label})});
     await row('Bottom height').getByLabel('From', {exact:true}).waitFor();

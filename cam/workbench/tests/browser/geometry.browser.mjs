@@ -45,10 +45,13 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
 
     await page.goto(`${url}#job=${jobId}`);
     const profile = page.getByRole('button', {name:/Profile/});
-    await profile.click({timeout:20000});
+    await profile.dblclick({timeout:20000});
     const tab = page.getByRole('tab', {name:/Geometry/});
     await tab.click();
-    const start = () => page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
+    const start = async () => {
+      await page.getByRole('button', {name:'Selection', exact:true}).click();
+      await page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
+    };
     await start();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
@@ -85,12 +88,12 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await page.mouse.click(first.x, first.y);
     await shows('1 edge', 'Open');
 
-    await page.getByRole('button', {name:/Face coupon/}).click();
+    await page.getByRole('button', {name:/Face coupon/}).dblclick();
     await tab.click();
     await draft.waitFor({state:'detached'});
     assert.deepEqual(await targets(), before);
     assert.equal(await shownPreview(page), null);
-    await profile.click();
+    await profile.dblclick();
     await tab.click();
     await shows('1 edge', 'Open');
 
@@ -166,7 +169,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
 
     // Apply closes the editor. Reopen the operation and check the saved chain.
     await tab.waitFor({state:'hidden'});
-    await profile.click();
+    await profile.dblclick();
     await page.getByRole('tab', {name:/Heights/}).click();
     await tab.click();
     await page.locator('.geo').getByText(/3 edges/).first().waitFor();
