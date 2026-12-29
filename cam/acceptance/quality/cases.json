@@ -1,0 +1,4 @@
+{
+  "bracket-indexed": ["cam/samples/bracket.step", "cam/acceptance/quality/bracket-indexed.job.json"],
+  "pocket-rough-finish": ["cam/fixtures/coupons/small-pocket.step", "docs/trials/fixtures/editor-control/job.chipwise.json"]
+}

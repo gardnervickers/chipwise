@@ -2626,6 +2626,7 @@ pub mod mesh;
 pub mod planning;
 mod pose;
 mod query;
+pub mod region;
 mod replay_vec;
 pub use engagement::EngagementIndex;
 pub use machine::{

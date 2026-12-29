@@ -5,6 +5,102 @@ links travel, light cuts, contact and remaining material to their locations
 in replay. Use it to inspect where time went. Events can overlap and may
 be intentional, so their durations do not add up to potential savings.
 
+## Posted toolpath quality
+
+The full `scripts/check.sh` run compares a fresh set of saved jobs with the
+[reviewed snapshot](../cam/acceptance/quality/baseline.json) in its CAM lane.
+The [case list](../cam/acceptance/quality/cases.json) binds each name to a
+STEP and saved job. The check uses a temporary output directory. The baseline
+changes only through a reviewed file edit. Quality deltas are advisory.
+Collection errors, mismatched inputs and incompatible report formats fail the
+benchmark command. Each setup shows eligibility and which measurements could
+be made. Setups with a broken stock chain, fallback motion or replay stock
+contacts carry a reason and have no quality totals.
+
+Indexed Bracket faces two sides of a sample and intentionally leaves the rest
+of the stock for later operations. Its archived Workbench placement uses the
+part center in XY with the side facing plane at model Y = 40 mm. The pocket
+case clears and finishes one selected pocket floor. Read whole-setup excess in
+the context of that intent.
+
+Collect and compare from the project shell on the same workstation. From a Mac
+pass the command to `python3 scripts/workstation.py --` and copy retained
+artifacts out of the snapshot before its cleanup.
+
+```sh
+python scripts/quality_bench.py check
+python scripts/quality_bench.py run --out /tmp/quality-candidate
+python scripts/quality_bench.py compare cam/acceptance/quality/baseline.json \
+  /tmp/quality-candidate/quality.json > /tmp/quality-scorecard.md
+```
+
+`run` requires a new directory and starts one process per case. The snapshot
+records STEP and job digests, collector checkout, binary and Cargo lock digests,
+profile, host and Rayon worker count. The default is the `ci` profile and two
+workers. `--binary` uses an already built `cut_quality` example. Each setup
+keeps its replay identity and timing model, stock pitch, tolerance, observation
+coverage, operation measurements and witnesses. The Markdown scorecard reports
+per-setup totals and names operations with changed evidence. Raw values retain full
+precision and an unsupported measurement appears as `null` or is absent.
+
+- **Coverage** comes from judged replay. Whole-setup excess and gouge use the
+  native grid and replay tolerance. The final setup also reports excess next
+  to selected Flat Finish and 2D Contour faces that resolve both allowances.
+  This local measure adds the larger allowance and one grid pitch to the
+  replay tolerance. It has no minimum region size. Face scopes can overlap.
+  Stock outside the operation's intended target can contribute to whole-setup
+  excess. A small voxel count or a zero depends on the grid and tolerance.
+- **Air cuts** are lateral, fixed-axis linear Cut moves with zero attributed
+  first removal and fully resolved probes that detect no contact. They have
+  measured length and time even below the HTML report's display floor. The
+  report keeps the fully sampled cut time beside all Cut time. Unsupported
+  moves, partially resolved probe rows and exhausted budgets retain their
+  coverage reasons. Sub-grid cuts can still resemble air.
+- **Engagement** uses resolved contact probe angles on the same chronological
+  replay. The mean weights by represented contact distance. Peak and mean
+  are grouped separately for facing, clearing, explicit rest operations and
+  finishing. Entries and fed links have separate move roles. The grouping
+  follows operation intent. Cleanup inside a roughing operation contributes
+  to that operation when there is no distinct pass role in the replay.
+- **Continuity** uses one-sided tip tangents estimated at adjacent Cut block
+  endpoints with the same tool and operation. A 60° turn is a sharp join and
+  a 150° turn counts as a reversal. Geometric gaps and unmeasured tangents
+  have separate counts. Continuous arcs can turn through large angles within
+  their blocks without adding sharp joins. These are command-stream measures.
+- **Cycle and cost** include setup-level decoded cycle time, explicitly
+  non-cutting move time and fresh-process import, plan, verification, checked
+  post and observation wall time. Each wall number is a single observation,
+  sensitive to machine load and build profile. Use paired runs to measure
+  speed changes.
+
+For performance claims, run paired rounds with the existing benchmark runner.
+Each command below uses the same collector and a separately built example.
+The run directory includes the paired round in its name so raw evidence is
+preserved. Adjust `--expected-rows` when using a different `--manifest`.
+
+```sh
+python scripts/bench_run.py \
+  --base-cmd '["python", "scripts/quality_bench.py", "run", "--binary", "/tmp/base/cut_quality", "--out", "/tmp/quality-base-{round}", "--timing-csv"]' \
+  --cand-cmd '["python", "scripts/quality_bench.py", "run", "--binary", "/tmp/candidate/cut_quality", "--out", "/tmp/quality-cand-{round}", "--timing-csv"]' \
+  --rounds 4 --expected-rows 2 --key case --metric through=plan_s+verify_s+post_s \
+  --require eligible=True --same programs --out /tmp/quality-pairs
+```
+
+An explicit `compare --allow-job-change` labels an experiment where the job
+was edited against the same STEP. Use this to prove the report can see a lost
+finish or a changed cut. The recurring comparison requires the same job bytes.
+Before refreshing the baseline, inspect the complete candidate snapshot, the
+operation deltas and any loss of measurement coverage.
+
+The reviewed baseline was advanced manually to the verified facing candidate
+`5dfc008f101e` (SHA-256 of the facing strategy source). On the same part-centered
+G28 job it removed both redundant Bracket passes, taking sampled air travel from
+291.60 mm to zero. Measured stock, per-operation removal, and eligibility matched
+exactly. The pocket control also matched. The [historical Bracket study](research/stock-bounds/README.md)
+describes the original two air passes.
+
+## Comparing CSV results
+
 `scripts/bench_compare.py` compares existing CSV results. It runs nothing and
 has no dependencies beyond Python 3.
 

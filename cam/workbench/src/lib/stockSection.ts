@@ -22,6 +22,26 @@ export interface Section extends Window {
   clock: number;
   op?: string;
 }
+type Point2 = [number, number];
+type Point3 = [number, number, number];
+interface RegionBounds {min: Point3; max: Point3}
+export interface RegionQuery extends RegionBounds {
+  job: string;
+  rev: number;
+  setup: string;
+  clock: number;
+}
+// The region endpoint's unresolved reason codes and their inspector messages.
+export const regionUnresolvedText = {
+  history: 'Stock history is unavailable for this setup.',
+  motion: 'Tool motion or contact leaves this region uncertain.',
+  boundary: 'The check could not resolve a stock boundary. Try a smaller rectangle.',
+  budget: 'The check reached its work limit. Try a smaller rectangle.',
+};
+export type RegionReading =
+  | {status: 'clear'; reason: 'outsideBlank' | 'covered'; witness: null}
+  | {status: 'material'; reason: 'interiorPoint'; witness: Point3}
+  | {status: 'unresolved'; reason: keyof typeof regionUnresolvedText; witness: null};
 export interface SurfacePick {point: number[]; normal: number[]}
 export interface SurfaceQuery extends SurfacePick {
   job: string;
@@ -104,10 +124,77 @@ export function moveWindow(w: Window, x: number, y: number, scale?: number): Win
   return {plane:w.plane, center, span};
 }
 
+// Setup coordinates at the edges of a cursor-defined rectangle, independent
+// of the rendered grid. The vertical screen axis increases downwards.
+export function regionEdges(w: Window, a: Point2, b: Point2): number[] {
+  const [u,v] = axes[w.plane];
+  const lower = moveWindow(w, Math.min(a[0], b[0]), Math.max(a[1], b[1])).center;
+  const upper = moveWindow(w, Math.max(a[0], b[0]), Math.min(a[1], b[1])).center;
+  return [lower[u], upper[u], lower[v], upper[v]];
+}
+
+export function displayRegionCoordinate(n: number): string {
+  const rounded = Number(n.toFixed(4));
+  return String(rounded === 0 && n !== 0 ? Number(n.toPrecision(4)) : rounded);
+}
+
+export function displayRegionEdges(edges: number[]): string[] {
+  const displayed = edges.map(displayRegionCoordinate);
+  for (const i of [0,2]) {
+    if (displayed[i] === displayed[i+1]) {
+      // Narrow rectangles still need distinguishable endpoints.
+      displayed[i] = String(edges[i]);
+      displayed[i+1] = String(edges[i+1]);
+    }
+  }
+  return displayed;
+}
+
+export function regionBounds(w: Window, fields: string[]): RegionBounds | null {
+  if (fields.length !== 4 || fields.some(text => !text.trim())) return null;
+  const values = fields.map(Number);
+  const window = regionEdges(w,[0,0],[1,1]);
+  if (values.some((value, i) => !Number.isFinite(value) || Math.abs(value) > 1e7 ||
+      (i % 2 === 0 ? value < window[i] : value > window[i]))) return null;
+  const [uMin,uMax,vMin,vMax] = values;
+  if (!(uMax > uMin && vMax > vMin)) return null;
+  const [u,v,n] = axes[w.plane];
+  const offset = w.center[n];
+  if (!Number.isFinite(offset) || Math.abs(offset) > 1e7) return null;
+  const min: Point3 = [offset,offset,offset], max: Point3 = [offset,offset,offset];
+  min[u] = uMin; min[v] = vMin; max[u] = uMax; max[v] = vMax;
+  return {min,max};
+}
+
+export function sectionPosition(w: Window, point: Point3): Point2 {
+  const [u,v] = axes[w.plane];
+  return [.5 + (point[u] - w.center[u]) / w.span, .5 - (point[v] - w.center[v]) / w.span];
+}
+
 // Query parameters are parsed and printed as doubles on a round trip.
 const same = (a: number, b: number) => Number.isFinite(a) && Math.abs(a - b) <= 4 * Number.EPSILON * Math.max(1, Math.abs(b));
 const samePoint = (reply: unknown, point: number[]) => Array.isArray(reply) &&
   reply.length === 3 && point.every((p, i) => same(reply[i], p));
+
+export function regionReading(q: RegionQuery, reply: any): RegionReading {
+  // A nearby region or playback position can have a different verdict.
+  const exactPoint = (point: unknown, expected: Point3) => Array.isArray(point) &&
+    point.length === 3 && expected.every((n,i) => point[i] === n);
+  if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||
+      reply.clock !== q.clock || !exactPoint(reply.min, q.min) || !exactPoint(reply.max, q.max)) {
+    throw new Error('Region result does not match this selection and playhead.');
+  }
+  const {status, reason, witness} = reply;
+  if (status === 'clear' && witness === null && (reason === 'outsideBlank' || reason === 'covered'))
+    return {status, reason, witness};
+  if (status === 'unresolved' && witness === null && typeof reason === 'string' &&
+      Object.hasOwn(regionUnresolvedText, reason))
+    return {status, reason:reason as keyof typeof regionUnresolvedText, witness};
+  if (status === 'material' && reason === 'interiorPoint' && Array.isArray(witness) && witness.length === 3 &&
+      witness.every((n,i) => Number.isFinite(n) && n >= q.min[i] && n <= q.max[i]))
+    return {status, reason, witness: [witness[0],witness[1],witness[2]]};
+  throw new Error('Invalid stock region result.');
+}
 
 export function surfaceReading(q: SurfaceQuery, reply: any) {
   if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||
@@ -184,6 +271,6 @@ export function raster(q: Section, reply: any): Raster {
     data.set(rgb, out);
     data[out+3] = 255;
   }
-  const emptyLabel = uniform === 0 ? 'Air in this section' : uniform === 2 ? 'Model only in this section' : null;
+  const emptyLabel = uniform === 0 ? 'Only air sampled' : uniform === 2 ? 'Only model sampled' : null;
   return {size, data, pitch, uncertain, emptyLabel, sliceMm2:removedPixels * (q.span / size) ** 2, wholeCutMm3};
 }

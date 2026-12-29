@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gridMm, gridPitch, moveWindow, openingSpan, raster, stockReadout, stockSectionError, surfaceReading } from '../src/lib/stockSection.ts';
+import { displayRegionCoordinate, displayRegionEdges, gridMm, gridPitch, moveWindow, openingSpan, raster, regionBounds, regionEdges, regionReading, sectionPosition, stockReadout, stockSectionError, surfaceReading } from '../src/lib/stockSection.ts';
 
 const w = {job:'A', rev:4, setup:'right', center:[10,20,-5], span:4, plane:'XZ', clock:7.5};
 const reply = { ...w, size:2, source:'planned', pitchMm:[.02, .01, .02], pixels:btoa('\x01\x00\x00\x01') };
@@ -74,11 +74,62 @@ test('the opening window includes the cutter and context within the supported ra
 
 test('only empty sections get a label, keeping a missing model interior distinct from open space', () => {
   const label = (...samples) => raster(w, {...reply, pixels:btoa(String.fromCharCode(...samples))}).emptyLabel;
-  assert.equal(label(0,0,0,0), 'Air in this section');
-  assert.equal(label(2,2,2,2), 'Model only in this section');
+  assert.equal(label(0,0,0,0), 'Only air sampled');
+  assert.equal(label(2,2,2,2), 'Only model sampled');
   assert.equal(label(0,0,1,0), null);
   assert.equal(label(4,4,4,4), null);
   assert.equal(label(0,2,2,0), null);
+});
+
+test('the selected rectangle follows each oriented section at its exact datum', () => {
+  for (const [plane,min,max] of [
+    ['XY',[9,18.5,-5],[10.5,21,-5]],
+    ['XZ',[9,20,-6.5],[10.5,20,-4]],
+    ['YZ',[10,19,-6.5],[10,20.5,-4]],
+  ]) {
+    const window = {...w, plane};
+    const edges = regionEdges(window, [.625,.875], [.25,.25]);
+    assert.deepEqual(regionBounds(window, edges.map(String)), {min,max});
+    assert.deepEqual(sectionPosition(window, min), [.25,.875]);
+    assert.deepEqual(sectionPosition(window, max), [.625,.25]);
+  }
+});
+
+test('region coordinates stay within the section without rounding, clipping or reordering', () => {
+  const window = {...w, center:[10,20.123456789,-5]};
+  assert.deepEqual(regionBounds(window, ['8','12','-7','-3']), {
+    min:[8,20.123456789,-7], max:[12,20.123456789,-3],
+  });
+  for (const fields of [
+    ['7.999999','12','-7','-3'], ['8','12','-7','-2.99'],
+    ['10','9','-7','-3'], ['8','8','-7','-3'], ['8','12',' -7 ',' '], ['8','12','-7','Infinity'],
+  ]) assert.equal(regionBounds(window, fields), null);
+});
+
+test('region display shortens drawn coordinates while keeping narrow intervals distinguishable', () => {
+  assert.equal(displayRegionCoordinate(21.608999999999995), '21.609');
+  assert.equal(displayRegionCoordinate(-0.0000000045612), '-4.561e-9');
+  assert.deepEqual(displayRegionEdges([2.5100000000000002,4.49,1,1.000000000000001]),
+    ['2.51','4.49','1','1.000000000000001']);
+});
+
+test('whole-region readings require the exact playback and selection with valid evidence', () => {
+  const q = {job:w.job, rev:w.rev, setup:w.setup, clock:w.clock, min:[9,20,-6.5], max:[10.5,20,-4]};
+  const response = {...q, source:'planned', status:'material', reason:'interiorPoint', witness:[10,20,-6]};
+  assert.deepEqual(regionReading(q, response), {status:'material', reason:'interiorPoint', witness:[10,20,-6]});
+  assert.equal(regionReading(q, {...response, status:'clear', reason:'covered', witness:null}).status, 'clear');
+  for (const reason of ['history','motion','boundary','budget']) {
+    assert.deepEqual(regionReading(q, {...response, status:'unresolved', reason, witness:null}),
+      {status:'unresolved', reason, witness:null});
+  }
+  for (const reason of ['constructor','toString','other', ['budget']]) {
+    assert.throws(() => regionReading(q, {...response, status:'unresolved', reason, witness:null}));
+  }
+  for (const patch of [
+    {rev:3}, {setup:'top'}, {clock:7.500000000000001}, {source:'posted'},
+    {min:[9.000000000000002,20,-6.5]}, {max:[10.5,20,-3.9]}, {witness:null},
+    {witness:[10,20.000001,-6]}, {witness:[11,20,-6]}, {status:'clear'}, {reason:'boundary'},
+  ]) assert.throws(() => regionReading(q, {...response,...patch}));
 });
 
 test('stock section maps pixel positions to the chosen work plane and preserves the zoom anchor', () => {

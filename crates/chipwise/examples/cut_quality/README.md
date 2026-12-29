@@ -19,6 +19,11 @@ The exporter records posted tool-tip positions and first material removal. All
 judgment, threshold choices and summaries live in the trial script. This mode
 writes `timeline.json` instead of generating the HTML report.
 
+For continuous comparisons, `--benchmark` writes compact `benchmark.json`
+evidence and omits the move rows and HTML. The
+[benchmark workflow](../../../../docs/benchmarks.md#posted-toolpath-quality)
+records this evidence across saved jobs and compares it with a reviewed baseline.
+
 ## Reading the evidence
 
 `quality.json` mirrors the embedded data. For each setup, `events` are ordered by elapsed duration and `finish` by volume. The page groups intervals by category and operation, then ranks groups by summed duration. These are review priorities. Several observations may overlap, and elapsed time is not a savings estimate.

@@ -16,13 +16,13 @@ use chipwise_camcore::{
     link::StandardLinker,
     pattern::{LineDirection, Pass, Pattern, PatternCtx},
     pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-        Stage, plan_with_options,
+        CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError,
+        PlanErrorKind, PlanOptions, Stage, plan_with_options,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_geom::{
-    Bvh, Curve3, Part, Point2, Point3, PointIn, Rigid, Unit3, Vec3, glam::DQuat,
+    Bvh, Curve3, Part, Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, glam::DQuat,
     tolerance::ToleranceBudget,
 };
 use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_options};
@@ -411,6 +411,128 @@ fn facing_block_and_mutation_gates() {
 #[ignore = "fine-pitch posted stock replay and four mutations"]
 fn facing_block_full_metrics() {
     run_box(Tier::Full, 0.02);
+}
+
+#[test]
+fn facing_omits_only_the_suffix_that_full_rows_already_cover() {
+    let params = FacingParams {
+        stepover: 0.515,
+        stepdown: 1.0,
+        lead_off: 0.8,
+        ..PARAMS
+    };
+    let mut upright = fixture::plate();
+    upright.stock = chipwise_dexel::stock::StockShape::Cylinder {
+        start: [0.0, 0.0, fixture::MIN.z],
+        end: [0.0, 0.0, fixture::TOP],
+        radius: 1.2,
+    };
+    // Keep the coupon's retained top within the circular blank as well.
+    upright.part = Fixture::box_from_bounds(
+        "retained",
+        Point3::new(-0.6, -0.6, fixture::MIN.z),
+        Point3::new(0.6, 0.6, 0.0),
+    )
+    .unwrap()
+    .mesh;
+    let rotation = DQuat::from_rotation_z(0.6) * DQuat::from_rotation_x(0.4);
+    for (rotation, translation) in [
+        (DQuat::IDENTITY, Vec3::ZERO),
+        (rotation, Vec3::ZERO),
+        (rotation, Vec3::new(350_000.0, -225_000.0, 175_000.0)),
+    ] {
+        let frame = Rigid::from_rotation_translation(rotation, translation).unwrap();
+        let chart = PlaneChart::new(frame);
+        let inverse = frame.inverse();
+        let case = upright
+            .transformed(&Rigid::from_rotation_translation(rotation, translation).unwrap())
+            .unwrap();
+        let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
+        let assembly = case.tools[0].assembly().unwrap();
+        let run = |params, region: Option<&Region2>, cancellation: &CancellationToken| {
+            face(&case, params).generate(&PatternCtx {
+                op: &OpId(OP.into()),
+                chart: &chart,
+                region,
+                cutter: assembly.cutter(),
+                tolerance: &ToleranceBudget::finishing(),
+                stock: Some(&stock),
+                depth: params.floor,
+                cancellation,
+            })
+        };
+        let uncancelled = CancellationToken::default();
+        let rows = run(params, None, &uncancelled).unwrap();
+        assert_eq!(rows.len(), 5);
+        for (i, pass) in rows.iter().enumerate() {
+            let Pass::Poses { samples, .. } = pass else {
+                panic!("expected a resolved cut");
+            };
+            let [a, b] = [samples[0].tip, samples[1].tip]
+                .map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
+            let station = (i as f64 - 2.5) * params.stepover;
+            assert!((a.y - station).abs() < 1e-8 && (b.y - station).abs() < 1e-8);
+            assert_eq!(a.x < b.x, i % 2 == 0);
+            assert!(a.x.abs() >= 1.2 + RADIUS + 0.4 - 1e-8);
+            assert!((b.x.abs() - (1.2 + params.lead_off)).abs() < 1e-8);
+            if i == 0 {
+                let first_bite = (station + RADIUS + 1.2).max(0.0);
+                assert!(first_bite > 0.0 && first_bite <= params.stepover);
+            }
+        }
+        let row_count = |params| run(params, None, &uncancelled).unwrap().len();
+        assert_eq!(
+            row_count(FacingParams {
+                stepover: 0.506,
+                ..params
+            }),
+            6
+        );
+        assert_eq!(
+            row_count(FacingParams {
+                stepover: 0.508,
+                ..params
+            }),
+            5
+        );
+        assert_eq!(
+            row_count(FacingParams {
+                overhang: 0.07,
+                ..params
+            }),
+            6
+        );
+        let finish = FacingParams {
+            direction: LineDirection::OneWay,
+            cut_direction: CutDirection::Conventional,
+            finish_depth: Some(0.1),
+            finish_feed_mm_min: Some(120.0),
+            ..params
+        };
+        let one_way = run(finish, None, &uncancelled).unwrap();
+        assert_eq!(one_way.len(), 5 + 6);
+        for (i, pass) in one_way.iter().enumerate() {
+            let Pass::Poses { samples, .. } = pass else {
+                panic!("expected a resolved cut");
+            };
+            let [a, b] = [samples[0].tip, samples[1].tip]
+                .map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
+            let (level, feed) = if i < 5 { (0.1, CUT_FEED) } else { (0.0, 120.0) };
+            assert!(a.x < b.x);
+            assert!((a.z - level).abs() < 1e-8 && (b.z - level).abs() < 1e-8);
+            assert_eq!(samples[0].feed, Feed::PerMinute(feed));
+        }
+        // A wide explicit selection leaves the same grid and endpoints, but
+        // still takes the selected path through the planner.
+        let selected = Region2::rectangle(Point2::splat(-5.0), Point2::splat(5.0)).unwrap();
+        assert_eq!(run(params, Some(&selected), &uncancelled).unwrap().len(), 6);
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert_eq!(
+            run(params, None, &cancelled).unwrap_err().kind,
+            PlanErrorKind::Cancelled
+        );
+    }
 }
 
 #[test]

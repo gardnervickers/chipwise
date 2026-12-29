@@ -10,7 +10,7 @@
 .section-marker { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .section-marker path { fill: none; stroke: #ceefff; stroke-width: 1.5; filter: drop-shadow(0 0 2px #08111f); }
 .stock-section {
-  width: 278px; max-height: 100%; overflow: auto; padding: 10px;
+  width: 278px; max-width: 100%; max-height: 100%; overflow: auto; padding: 10px;
   border-radius: 11px; border: 1px solid var(--line-2);
   background: rgba(13,24,41,.97); box-shadow: 0 12px 34px #05122566;
   display: flex; flex-direction: column; gap: 9px; color: var(--text);
@@ -44,7 +44,22 @@
 .section-image output small, .section-scale small { display: block; font-size: 10.5px; color: var(--text-2); }
 .section-rule circle { fill: #10213b; }
 .section-image svg { pointer-events: none; stroke: #f1f7ff; fill: none; stroke-width: 1.5; filter: drop-shadow(0 1px 1.5px #08111f); }
+.section-image .section-region-outline { stroke: #81ddff; fill: #81ddff22; }
+.section-image .section-region-witness { fill: #f5a524; stroke: #10213b; }
 .section-image text { font-size: 11px; letter-spacing: .02em; font-weight: 600; fill: #fff; stroke: none; }
+.section-tools { justify-content: space-between; color: var(--text-2); font-size: 11.5px; }
+.section-tools .btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.section-region { display: grid; gap: 6px; }
+.section-region small { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
+.section-region .section-region-scope { color: var(--text); }
+.section-region-bounds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.section-region-bounds label { display: grid; min-width: 0; gap: 3px; color: var(--text-2); font-size: 11.5px; }
+.section-region-bounds .input { width: 100%; min-width: 0; height: 27px; padding: 0 5px; font-size: 12px; }
+.section-region output:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+.section-region-result {
+  display: grid; gap: 3px; padding: 7px; border: 1px solid var(--line-2);
+  border-radius: 5px; background: #0c1a2d; font-size: 12px;
+}
 .section-legend { justify-content: space-between; font-size: 11.5px; color: var(--text-2); }
 .section-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .section-legend i { width: 9px; height: 9px; border-radius: 2px; background: #6b85a2; }

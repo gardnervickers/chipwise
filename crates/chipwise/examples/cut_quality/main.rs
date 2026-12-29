@@ -9,7 +9,8 @@ use chipwise::{
 use chipwise_cam::spec::OpKind;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{env, fs, path::Path};
+use std::{env, fs, path::Path, time::Instant};
+mod benchmark;
 mod evidence;
 mod review;
 mod timeline;
@@ -88,16 +89,32 @@ fn document(part: Part, bytes: &[u8]) -> Result<Document> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (step, job, out, trace) = match args.as_slice() {
-        [step, job, out] => (step, job, out, false),
-        [flag, step, job, out] if flag == "--timeline" => (step, job, out, true),
-        _ => return Err("Usage: cut_quality [--timeline] STEP JOB.json REPORT_DIRECTORY".into()),
+    let (step, job, out, mode) = match args.as_slice() {
+        [step, job, out] => (step, job, out, ""),
+        [flag, step, job, out] if matches!(flag.as_str(), "--timeline" | "--benchmark") => {
+            (step, job, out, flag.as_str())
+        }
+        _ => {
+            return Err(
+                "Usage: cut_quality [--timeline | --benchmark] STEP JOB.json REPORT_DIRECTORY"
+                    .into(),
+            );
+        }
     };
+    let start = Instant::now();
     let doc = document(Part::from_step(&fs::read(step)?)?, &fs::read(job)?)?;
+    let import_s = start.elapsed().as_secs_f64();
     let engine = Engine::new(EngineOptions::default());
+    let start = Instant::now();
     let plan = engine.plan(&doc, &PlanControl::default())?;
+    let plan_s = start.elapsed().as_secs_f64();
+    let start = Instant::now();
     let verification = engine.verify(&doc, &plan, &SimControl::default())?;
+    let verify_s = start.elapsed().as_secs_f64();
+    let start = Instant::now();
     let post = engine.evaluate_post(&doc, &plan, &verification, &PostRequest::default())?;
+    let post_s = start.elapsed().as_secs_f64();
+    let observation_start = Instant::now();
     let out = Path::new(out);
     fs::create_dir_all(out)?;
     let resolved = doc.resolve(&plan)?;
@@ -116,7 +133,27 @@ fn main() -> Result<()> {
         } else {
             None
         };
-        if trace {
+        if mode == "--benchmark" {
+            let observation = if skip.is_none() {
+                Some(benchmark::measure(
+                    sim,
+                    &ops,
+                    frame,
+                    ordinal + 1 == verification.setups().len(),
+                )?)
+            } else {
+                None
+            };
+            setups.push(json!({
+                "id": sim.setup(), "skip": skip, "ops": ops,
+                "pitch": stock.grid().pitch, "timing": sim.motion().timing,
+                "transferred": replay.transferred, "tolerance_mm": replay.tolerance,
+                "stock_collisions": stock.collisions.len(), "program": replay.program,
+                "observation": observation,
+            }));
+            continue;
+        }
+        if mode == "--timeline" {
             let records = if skip.is_none() {
                 timeline::capture(
                     replay.machine.as_ref(),
@@ -169,8 +206,18 @@ fn main() -> Result<()> {
             "program": replay.program, "events": events, "finish": finish, "moves": rows
         }));
     }
+    if mode == "--benchmark" {
+        let report = json!({"schema":1,"sha256":doc.part().sha256(),"decisions":post.decisions,"setups":setups,
+            "wall_s":{"import":import_s,"plan":plan_s,"verify":verify_s,"post":post_s,
+                "observation":observation_start.elapsed().as_secs_f64()}});
+        fs::write(
+            out.join("benchmark.json"),
+            serde_json::to_vec_pretty(&report)?,
+        )?;
+        return Ok(());
+    }
     let report = json!({"part":step,"sha256":doc.part().sha256(),"decisions":post.decisions,"setups":setups});
-    if trace {
+    if mode == "--timeline" {
         let mut writer = std::io::BufWriter::new(fs::File::create(out.join("timeline.json"))?);
         serde_json::to_writer(&mut writer, &report)?;
         return Ok(std::io::Write::flush(&mut writer)?);

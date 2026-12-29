@@ -4,7 +4,7 @@ import { clockTiming, timingTitle } from '../../contracts/feedback.js';
 import { api } from '../api.ts';
 import { S, clockSig, toast, version, viewport } from '../app/state.ts';
 import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSection } from '../app/stockInspection.ts';
-import { axes, gridMm, gridPitch, moveWindow, raster, stockSectionError, surfaceReading, type Inspection, type Plane, type Raster, type Section, type SurfaceQuery } from '../lib/stockSection.ts';
+import { axes, displayRegionCoordinate, displayRegionEdges, gridMm, gridPitch, moveWindow, raster, regionBounds, regionEdges, regionReading, regionUnresolvedText, sectionPosition, stockSectionError, surfaceReading, type Inspection, type Plane, type Raster, type RegionReading, type Section, type SurfaceQuery } from '../lib/stockSection.ts';
 import { clock } from '../lib/format.ts';
 import { Icon, IconButton, NumberBox, Seg, Select } from './kit.tsx';
 import '../styles/stockInspection.css';
@@ -75,8 +75,14 @@ function SurfaceSample({w, at}: {w: Inspection, at: number | null}) {
 
 type Point = [number, number];
 type Ruler = {from: Point, to: Point};
+interface RegionSelection {
+  rectangle: Ruler | null;
+  witness: Point | null;
+  start: () => void;
+  pick: (edges: number[]) => void;
+}
 
-function SectionImage({image, w}: {image: Raster, w: Inspection}) {
+function SectionImage({image, w, region}: {image: Raster, w: Inspection, region?: RegionSelection}) {
   const ref = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{pointer: number, start: Point} | null>(null);
   const [ruler, measure] = useState<Ruler | null>(null);
@@ -89,7 +95,7 @@ function SectionImage({image, w}: {image: Raster, w: Inspection}) {
   }, [image]);
   const point = (e: MouseEvent): Point => {
     const box = ref.current!.getBoundingClientRect();
-    const clip = (f: number) => Math.min(1, Math.max(0, f));
+    const clip = (f: number) => region ? f : Math.min(1, Math.max(0, f));
     return [clip((e.clientX-box.left)/box.width), clip((e.clientY-box.top)/box.height)];
   };
   const slide = (e: PointerEvent, end = false) => {
@@ -97,6 +103,12 @@ function SectionImage({image, w}: {image: Raster, w: Inspection}) {
     const from = drag.current.start, to = point(e);
     const moved = Math.hypot(to[0]-from[0], to[1]-from[1]) * ref.current!.clientWidth >= 3;
     if (end) drag.current = null;
+    if (region) {
+      const valid = moved && to.every(n => n >= 0 && n <= 1) && from[0] !== to[0] && from[1] !== to[1];
+      measure(!end && valid ? {from, to} : null);
+      if (end && valid) region.pick(regionEdges(w, from, to));
+      return;
+    }
     measure(moved ? {from, to} : null);
     if (end && !moved) setSection(moveWindow(w, ...to));
   };
@@ -104,17 +116,19 @@ function SectionImage({image, w}: {image: Raster, w: Inspection}) {
   const dv = ruler ? (ruler.from[1]-ruler.to[1]) * w.span : 0;
   const distance = Math.hypot(du,dv);
   const samplingPitch = Math.max(gridPitch(image.pitch) ?? 0, w.span / image.size);
+  const rectangle = region && (ruler ?? region.rectangle);
   // This is a screen ruler. It measures two cursor positions and never
   // interprets a boundary pixel as an exact machined surface.
   const length = (n: number) => String(+Math.abs(n).toFixed(w.span < 1 ? 4 : 3));
   return <>
     <canvas ref={ref} width={image.size} height={image.size} aria-label={w.plane + ' stock section'}
-      title="Click to center. Scroll to zoom. Drag a ruler between points in this section."
+      title={region ? 'Drag a rectangle within this section.' : 'Click to center. Scroll to zoom. Drag a ruler between points in this section.'}
       onPointerDown={e => {
         if (e.button !== 0 || !e.isPrimary) return;
         drag.current = {pointer:e.pointerId, start:point(e)};
         e.currentTarget.setPointerCapture(e.pointerId);
         measure(null);
+        region?.start();
       }}
       onPointerMove={e => slide(e)} onPointerUp={e => slide(e, true)}
       onLostPointerCapture={e => {
@@ -125,26 +139,130 @@ function SectionImage({image, w}: {image: Raster, w: Inspection}) {
         if (!drag.current && e.deltaY) setSection(moveWindow(w, ...point(e), e.deltaY > 0 ? 2 : 0.5));
       }} />
     <svg viewBox="0 0 256 256" aria-hidden="true">
-      {image.emptyLabel && !ruler && <text x="128" y="103" text-anchor="middle">{image.emptyLabel}</text>}
+      {image.emptyLabel && !ruler && !rectangle && <text x="128" y="103" text-anchor="middle">{image.emptyLabel}</text>}
       <path class="hair" d="M115 128h10m6 0h10M128 115v10m0 6v10" />
       <path d="M14 218v24h24m-5-4 5 4-5 4M10 223l4-5 4 5M178 237v5h64v-5" />
       <text x="10" y="212">{'XYZ'[v]}</text><text x="42" y="246">{'XYZ'[u]}</text>
       <text x="210" y="232" text-anchor="middle">{coord(w.span / 4)} mm</text>
-      {ruler && <g class="section-rule">
+      {ruler && !region && <g class="section-rule">
         <line x1={256*ruler.from[0]} y1={256*ruler.from[1]} x2={256*ruler.to[0]} y2={256*ruler.to[1]} />
         {[ruler.from, ruler.to].map(([x,y]) => <circle cx={256*x} cy={256*y} r={2.5} />)}
       </g>}
+      {rectangle && <rect class="section-region-outline"
+        x={256*Math.min(rectangle.from[0], rectangle.to[0])} y={256*Math.min(rectangle.from[1], rectangle.to[1])}
+        width={256*Math.abs(rectangle.to[0]-rectangle.from[0])} height={256*Math.abs(rectangle.to[1]-rectangle.from[1])} />}
+      {region?.witness && <circle class="section-region-witness" cx={256*region.witness[0]} cy={256*region.witness[1]} r="3" />}
     </svg>
-    {ruler && <output class="num" aria-label="Section ruler" style={ruler.from[1] + ruler.to[1] < .4 ? {bottom:'24%'} : {top:'4%'}}>
+    {ruler && !region && <output class="num" aria-label="Section ruler" style={ruler.from[1] + ruler.to[1] < .4 ? {bottom:'24%'} : {top:'4%'}}>
       {length(distance)} mm · Δ{'XYZ'[u]} {length(du)} · Δ{'XYZ'[v]} {length(dv)}
       {distance <= samplingPitch && <small>Cursor span near grid scale</small>}
     </output>}
   </>;
 }
 
+function SectionView({w, image, region, at, fallback}: {
+  w: Inspection; image?: Raster; region: boolean; at: number | null; fallback: string;
+}) {
+  const [fields, setFields] = useState<{text: string, exact?: number}[]>(
+    () => Array.from({length:4}, () => ({text:''})));
+  const [reading, setReading] = useState<RegionReading | null>(null);
+  const [status, setStatus] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  const output = useRef<HTMLOutputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => {
+    if ((reading || status && !pending.current) && form.current?.contains(document.activeElement))
+      output.current?.scrollIntoView({block:'nearest', inline:'nearest'});
+  }, [reading, status]);
+
+  // Edits apply to one field. Neighbouring drawn bounds keep their full precision.
+  const bounds = regionBounds(w, fields.map(field => field.exact === undefined ? field.text : String(field.exact)));
+  const [u,v,n] = axes[w.plane];
+  const datum = w.center[n];
+  const displayedDatum = displayRegionCoordinate(datum);
+  const displayedBounds = fields.map(field => field.text);
+  if (bounds) for (const i of [0,2]) {
+    if (Number(displayedBounds[i]) >= Number(displayedBounds[i+1])) {
+      for (const j of [i,i+1]) if (fields[j].exact !== undefined) displayedBounds[j] = String(fields[j].exact);
+    }
+  }
+  const roundedBounds = fields.some((field,i) => field.exact !== undefined && Number(displayedBounds[i]) !== field.exact);
+  const labels = [u,u,v,v].map((axis,i) => 'XYZ'[axis] + (i % 2 ? ' max' : ' min'));
+  const clearReading = (message = '') => {
+    pending.current?.abort();
+    pending.current = null;
+    setReading(null);
+    setStatus(message);
+  };
+  const update = (next: typeof fields) => { clearReading(); setFields(next); };
+  const check = async () => {
+    if (!bounds || at === null || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setReading(null);
+    setStatus('Checking selected region…');
+    const q = {job:w.job, rev:w.rev, setup:w.setup, clock:at, ...bounds};
+    try {
+      const result = regionReading(q, await api.stockRegion(q, controller.signal));
+      if (!controller.signal.aborted) {
+        setReading(result);
+        setStatus('');
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(error instanceof Error ? error.message : 'Region check unavailable.');
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
+  };
+  const selection: RegionSelection | undefined = region ? {
+    rectangle:bounds && {from:sectionPosition(w,bounds.min), to:sectionPosition(w,bounds.max)},
+    witness:reading?.witness ? sectionPosition(w, reading.witness) : null,
+    start:() => update(fields.map(() => ({text:''}))),
+    pick:edges => update(displayRegionEdges(edges).map((text,i) => ({text, exact:edges[i]}))),
+  } : undefined;
+  const invalid = fields.every(field => field.text.trim()) && !bounds;
+  return <>
+    <div class="section-image">
+      {image ? <SectionImage w={w} image={image} region={selection} /> : <span role="status">{fallback}</span>}
+    </div>
+    {region && <form ref={form} class="section-region" aria-label="Check stock region" onSubmit={e => { e.preventDefault(); void check(); }}>
+      <small class="section-region-scope" title={`${'XYZ'[n]} ${datum} mm`}>Planned playback · {w.plane} at {'XYZ'[n]} {Number(displayedDatum) === datum ? '' : '≈'}{displayedDatum} mm</small>
+      {at === null ? <small>Pause to select a region.</small> : <>
+        <small id="section-region-help">{roundedBounds ? 'Drawn bounds are rounded for display.' :
+          'Drag inside the section or enter rectangle bounds in setup mm.'}</small>
+        <div class="section-region-bounds">
+          {labels.map((label,i) => <label key={label}>{label}
+            <input class="input num" aria-label={label + ' (mm)'} aria-describedby="section-region-help"
+              aria-invalid={!!invalid} inputMode="decimal" value={displayedBounds[i]}
+              title={fields[i].exact === undefined ? undefined : `${fields[i].exact} mm`}
+              onInput={e => {
+                const next = fields.slice();
+                next[i] = {text:e.currentTarget.value};
+                update(next);
+              }} />
+          </label>)}
+        </div>
+        {invalid && <small role="status">Enter increasing bounds within the section on both axes.</small>}
+        <button class={pending.current ? 'btn small' : 'btn primary small'} type={pending.current ? 'button' : 'submit'}
+          onClick={pending.current ? () => clearReading('Check canceled.') : undefined} disabled={!bounds}>
+          {pending.current ? 'Cancel check' : 'Check selected region'}
+        </button>
+      </>}
+      <output ref={output} class={reading || status ? 'section-region-result' : ''} aria-label="Stock region result" role="status">
+        {reading?.status === 'clear' && <><strong>Modeled clear</strong><small>The full rectangle is clear in planned playback at this playhead.</small></>}
+        {reading?.status === 'material' && <><strong>Modeled material present</strong><small>The marked point in the rectangle contains modeled stock.</small></>}
+        {reading?.status === 'unresolved' && <><strong>Region unresolved</strong><small>{regionUnresolvedText[reading.reason]}</small></>}
+        {status && <small>{status}</small>}
+      </output>
+    </form>}
+  </>;
+}
+
 function Inspector({w}: {w: Inspection}) {
   const [right, dock] = useState(false);
   const [highlight, select] = useState('');
+  const [region, setRegion] = useState(false);
   const {playing,t} = clockSig.value;
   const source = sectionSource();
   const at = source && atTime(source.timeline, source.time);
@@ -189,10 +307,13 @@ function Inspector({w}: {w: Inspection}) {
         onPick={plane => setSection({plane})} />
       <button class="at-tool" onClick={inspectAtTool} title="Recenter on the tool tip at the playhead"><Icon name="target" />At tool</button>
     </div>
-    <div class="section-image">
-      {image ? <SectionImage w={w} image={image} /> :
-        <span role="status">{playing ? 'Pause to inspect stock' : result?.error || 'Sampling stock…'}</span>}
+    <div class="section-bar section-tools">
+      <span>Sampled section</span>
+      <button class="btn small" type="button" aria-pressed={region} onClick={() => setRegion(!region)}>Check region</button>
     </div>
+    <SectionView key={region ? JSON.stringify([job, rev, setup, plane, center, span, sampleClock]) : 'samples'}
+      w={w} image={image} region={region} at={sampleClock}
+      fallback={playing ? 'Pause to inspect stock' : result?.error || 'Sampling stock…'} />
     <div class="section-legend">
       <span><i />Stock</span><span title="Stock sampled outside the model"><i />Excess</span><span><i />Model edge</span>
       {image?.uncertain && <span title="The model boundary is unresolved at these samples."><i />Unknown</span>}

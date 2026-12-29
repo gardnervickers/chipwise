@@ -33,6 +33,10 @@ pub struct Row {
     pub peak: Option<Hit>,
     #[serde(skip)]
     pub high: Vec<Hit>,
+    #[serde(skip)]
+    pub angular_degree_sum: f64,
+    #[serde(skip)]
+    pub angular_peak_deg: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +63,13 @@ impl Row {
     }
     pub fn travel(&self) -> bool {
         self.linear && self.tool.is_some() && self.kind.is_some_and(MoveSemantic::is_non_cutting)
+    }
+
+    pub fn empty_cut(&self) -> bool {
+        self.coverage == "sampled"
+            && self.mm3 == Some(0.)
+            && self.contacts == 0
+            && self.unresolved == 0
     }
 }
 
@@ -156,6 +167,8 @@ pub fn measure(
                     contacts: 0,
                     peak: None,
                     high: Vec::new(),
+                    angular_degree_sum: 0.,
+                    angular_peak_deg: 0.,
                 },
                 count,
             )
@@ -210,6 +223,9 @@ pub fn measure(
                     row.unresolved += 1;
                 } else if e.axial_extent_mm.is_some() {
                     row.contacts += 1;
+                    let degrees = e.max_angle_rad.to_degrees();
+                    row.angular_degree_sum += degrees;
+                    row.angular_peak_deg = row.angular_peak_deg.max(degrees);
                     if let Some(width) = e.ae_mm {
                         let hit = Hit {
                             index: i,

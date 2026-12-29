@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 #[derive(Serialize, Debug)]
 pub struct Event {
     op: usize,
-    category: &'static str,
+    pub(super) category: &'static str,
     first: usize,
     last: usize,
     start: f64,
@@ -66,7 +66,7 @@ pub fn events(rows: &[Row], ops: &[Operation]) -> Vec<Event> {
         if r.coverage != "sampled" {
             return None;
         }
-        if r.mm3 == Some(0.) && r.contacts == 0 && r.unresolved == 0 {
+        if r.empty_cut() {
             return Some("empty");
         }
         if let Some(area) = reference.get(&(r.op?, r.tool?))

@@ -322,6 +322,7 @@ fn playback_on(shape: StockShape, moves: Vec<JointMove>) -> Playback {
         volume_key: None,
         inspection: Some(Source::Blank(shape)),
         inspection_deflection_mm: None,
+        inspection_complete: true,
     }
 }
 
@@ -784,4 +785,185 @@ fn disjoint_plane_has_no_stock_but_still_samples_the_target() {
         panic!("the neighboring interior plane still needs stock replay");
     };
     assert!(finding.detail.as_deref().unwrap().contains("sweep budget"));
+}
+
+#[test]
+fn region_distinguishes_an_off_centre_web_from_joint_clearance() {
+    // Both sides of the rectangle and its centre are inside cuts, even
+    // when a 1 µm positive-width strip survives between them.
+    let read = |gap: f64, reverse: bool| {
+        let mut rows = [-1., 1.].map(|sign| {
+            let x = 0.137311 + sign * (0.5 + gap / 2.);
+            pass(0, [x, -2.], [x, 2.])
+        });
+        if reverse {
+            rows.reverse();
+        }
+        let play = playback(rows.to_vec());
+        play.inspect_region(
+            [-0.4, -0.25, -0.125],
+            [0.4, 0.25, -0.125],
+            2.,
+            &NEVER_CANCELED,
+        )
+        .unwrap()
+    };
+    for reverse in [false, true] {
+        assert_eq!(read(-0.05, reverse), StockRegion::Covered);
+        let StockRegion::InteriorPoint([x, y, z]) = read(0.001, reverse) else {
+            panic!("missed thin strip")
+        };
+        assert!((x - 0.137311).abs() < 0.0005 && y.abs() <= 0.25 && z == -0.125);
+        assert!(matches!(read(0., reverse), StockRegion::Unresolved(_)));
+    }
+}
+
+#[test]
+fn region_uses_active_motion_and_rechecks_after_replacement_and_cancel() {
+    let original = pass(0, [-2., 0.], [2., 0.]);
+    let mut play = playback(vec![original]);
+    let lo = [0.20, -0.02, -0.14];
+    let hi = [0.25, 0.02, -0.11];
+    let at = |play: &Playback, clock| play.inspect_region(lo, hi, clock, &NEVER_CANCELED).unwrap();
+    assert!(matches!(at(&play, 0.4), StockRegion::InteriorPoint(_)));
+    assert_eq!(at(&play, 0.5), StockRegion::Covered);
+    assert!(matches!(
+        play.inspect_region(lo, hi, 0.5, &AtomicBool::new(true)),
+        Err(ReplayError::Canceled)
+    ));
+    play.motion.moves[0] = pass(1, [-2., 0.], [2., 0.]);
+    assert!(matches!(at(&play, 0.5), StockRegion::InteriorPoint(_)));
+    play.motion.moves[0] = original;
+    assert_eq!(at(&play, 0.5), at(&playback(vec![original]), 0.5));
+    let mut rapid = original;
+    rapid.kind = MoveKind::Rapid;
+    play.motion.moves[0] = rapid;
+    assert_eq!(
+        at(&play, 1.),
+        StockRegion::Unresolved(RegionUncertainty::Motion)
+    );
+}
+
+#[test]
+fn region_preserves_the_arc_and_the_inset_on_the_floor() {
+    let mut arc = pass(1, [0.5, -0.5], [-0.5, -0.5]);
+    arc.kind = MoveKind::Arc {
+        center: [0., -0.5, -0.1875],
+        normal: [0., 0., 1.],
+        sweep: PI,
+    };
+    let play = playback(vec![arc]);
+    let read = |y, z, t| {
+        play.inspect_region(
+            [-0.01, y - 0.01, z],
+            [0.01, y + 0.01, z],
+            t,
+            &NEVER_CANCELED,
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        read(0., -0.125, 0.1),
+        StockRegion::InteriorPoint(_)
+    ));
+    assert_eq!(read(0., -0.125, 0.5), StockRegion::Covered);
+    assert!(matches!(
+        read(-0.5, -0.125, 1.),
+        StockRegion::InteriorPoint(_)
+    ));
+    assert!(matches!(read(0., -0.1875, 1.), StockRegion::Unresolved(_)));
+}
+
+#[test]
+fn region_uses_the_original_stock_and_prior_cuts_on_a_remount() {
+    let previous = Arc::new(playback(vec![pass(0, [-2., 0.], [2., 0.])]));
+    let mut play = playback(vec![pass(1, [3., 3.], [4., 4.])]);
+    // Old Z = new X - 2. Old X = -new Z.
+    play.inspection = Source::remount(
+        &previous,
+        [
+            0., 0., -1., 0., 0., 1., 0., 0., 1., 0., 0., -2., 0., 0., 0., 1.,
+        ],
+    );
+    play.transferred = true;
+    let read = |x| {
+        play.inspect_region([x, -0.1, -0.1], [x, 0.1, 0.1], 0., &NEVER_CANCELED)
+            .unwrap()
+    };
+    assert_eq!(read(1.875), StockRegion::Covered);
+    assert!(matches!(read(1.6), StockRegion::InteriorPoint(_)));
+    assert_eq!(read(2.1), StockRegion::OutsideBlank);
+    drop(previous);
+    assert_eq!(
+        read(1.875),
+        StockRegion::Unresolved(RegionUncertainty::History)
+    );
+}
+
+#[test]
+fn region_refuses_missing_motion_and_exhausted_work_without_polluting_a_retry() {
+    let mut play = playback(vec![pass(0, [-2., 0.], [2., 0.])]);
+    let read = |play: &Playback, t| {
+        play.inspect_region([-0.1, -0.1, -0.125], [0.1, 0.1, -0.125], t, &NEVER_CANCELED)
+            .unwrap()
+    };
+    play.inspection_complete = false;
+    assert_eq!(
+        read(&play, 1.),
+        StockRegion::Unresolved(RegionUncertainty::History)
+    );
+    play.inspection_complete = true;
+    play.motion.moves.resize(16_385, play.motion.moves[0]);
+    assert_eq!(
+        read(&play, 16_385.),
+        StockRegion::Unresolved(RegionUncertainty::Budget)
+    );
+    assert_eq!(read(&play, 1.), StockRegion::Covered);
+    assert!(
+        play.inspect_region(CENTER, CENTER, 1., &NEVER_CANCELED)
+            .is_err()
+    );
+    assert!(
+        play.inspect_region([f64::NAN, 0., 0.], [1.; 3], 1., &NEVER_CANCELED)
+            .is_err()
+    );
+}
+
+#[test]
+fn region_resolves_a_diagonal_seam_after_an_unrelated_stroke() {
+    // Transverse coordinate is (-3x + 4y)/5. Both strips span the entire
+    // square longitudinally. Their common width is 0.0002 mm.
+    let rows = [-0.4999, 0.4999].map(|offset| {
+        let at = |t| [0.8 * t - 0.6 * offset, 0.6 * t + 0.8 * offset];
+        pass(0, at(-2.), at(2.))
+    });
+    let play = playback(vec![rows[0], rows[1], pass(1, [2., 3.], [3., 2.])]);
+    let read = |t| {
+        play.inspect_region([-0.5, -0.5, -0.125], [0.5, 0.5, -0.125], t, &NEVER_CANCELED)
+            .unwrap()
+    };
+    assert!(matches!(read(1.), StockRegion::InteriorPoint(_)));
+    assert_eq!(read(2.), StockRegion::Covered);
+    assert_eq!(read(3.), StockRegion::Covered);
+}
+
+#[test]
+fn region_checks_the_actual_bar_and_keeps_boundary_contact_distinct() {
+    let shape = StockShape::Cylinder {
+        start: [0., 0., -0.5],
+        end: [0., 0., 0.5],
+        radius: 0.5,
+    };
+    let play = playback_on(shape, vec![pass(1, [2., 3.], [3., 2.])]);
+    let read = |x, y| {
+        play.inspect_region([x, y, -0.1], [x, y + 0.01, 0.1], 1., &NEVER_CANCELED)
+            .unwrap()
+    };
+    // Outside the round stock but everywhere inside its bounding box.
+    assert_eq!(read(0.45, 0.45), StockRegion::OutsideBlank);
+    assert_eq!(
+        read(0.5, 0.),
+        StockRegion::Unresolved(RegionUncertainty::Boundary)
+    );
+    assert!(matches!(read(0.49, 0.), StockRegion::InteriorPoint(_)));
 }

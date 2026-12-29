@@ -114,6 +114,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/sim/volume", get(simulation_volume))
         .route("/api/jobs/{id}/sim/loads", get(simulation_loads))
         .route("/api/jobs/{id}/sim/section", get(simulation_section))
+        .route("/api/jobs/{id}/sim/region", get(simulation_region))
         .route("/api/jobs/{id}/sim/surface", get(simulation_surface))
         .route(
             "/api/jobs/{id}/verify/problems/{problem}/accept",
@@ -2031,6 +2032,72 @@ async fn simulation_section(
     )
     .await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(section)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegionQuery {
+    rev: u64,
+    setup: String,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+    clock: f64,
+}
+
+async fn simulation_region(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(request): Query<RegionQuery>,
+) -> Result<Response, ApiError> {
+    use chipwise::replay::{RegionUncertainty, StockRegion};
+
+    let job = app.find_job(&id).await?;
+    let query = SimulationQuery {
+        rev: Some(request.rev),
+        setup: Some(request.setup),
+        resolution: None,
+        built: None,
+    };
+    let min = [request.min_x, request.min_y, request.min_z];
+    let max = [request.max_x, request.max_y, request.max_z];
+    let result = with_playback(
+        &app,
+        job,
+        query,
+        move |rev, setup, playback, _, _, _, canceled| {
+            let result = playback
+                .native
+                .inspect_region(min, max, request.clock, canceled)
+                .map_err(|error| crate::simulation::SimulationError::from(error).to_string())?;
+            let (status, reason, witness) = match result {
+                StockRegion::OutsideBlank => ("clear", "outsideBlank", None),
+                StockRegion::Covered => ("clear", "covered", None),
+                StockRegion::InteriorPoint(p) => ("material", "interiorPoint", Some(p)),
+                StockRegion::Unresolved(why) => (
+                    "unresolved",
+                    match why {
+                        RegionUncertainty::History => "history",
+                        RegionUncertainty::Motion => "motion",
+                        RegionUncertainty::Boundary => "boundary",
+                        RegionUncertainty::Budget => "budget",
+                    },
+                    None,
+                ),
+            };
+            Ok(json!({
+                "rev": rev, "setup": setup, "source": "planned",
+                "min": min, "max": max, "clock": request.clock,
+                "status": status, "reason": reason, "witness": witness,
+            }))
+        },
+        false,
+    )
+    .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
 #[derive(Deserialize)]

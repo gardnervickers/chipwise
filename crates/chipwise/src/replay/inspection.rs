@@ -478,5 +478,8 @@ impl Playback {
     }
 }
 
+mod region;
+pub use region::{RegionUncertainty, StockRegion};
+
 #[cfg(test)]
 mod tests;

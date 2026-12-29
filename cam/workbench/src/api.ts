@@ -1,6 +1,6 @@
 // Transport. Every route the workbench calls is named here and nowhere else.
 import type { Job } from './types.ts';
-import type { SurfaceQuery } from './lib/stockSection.ts';
+import type { RegionQuery, SurfaceQuery } from './lib/stockSection.ts';
 
 const base = new URL(globalThis.document?.querySelector<HTMLMetaElement>('meta[name="chipwise-api"]')?.content ||
   globalThis.location?.origin || 'http://127.0.0.1/');
@@ -189,6 +189,8 @@ export const api = {
     request(query(job(id, '/sim/section'), {rev, setup, plane, x, y, z, span, clock, op}), {signal}),
   stockSurface: ({job:id, rev, setup, point:[x,y,z], normal:[nx,ny,nz], reach, clock}: SurfaceQuery, signal: AbortSignal) =>
     request(query(job(id, '/sim/surface'), {rev, setup, x, y, z, nx, ny, nz, reach, clock}), {signal}),
+  stockRegion: ({job:id, rev, setup, clock, min:[minX,minY,minZ], max:[maxX,maxY,maxZ]}: RegionQuery, signal: AbortSignal) =>
+    request(query(job(id, '/sim/region'), {rev, setup, clock, minX, minY, minZ, maxX, maxY, maxZ}), {signal}),
   simUrl: (id: Id, rev: number, setup: string, resolution?: number) => url(query(job(id, '/sim'), {rev, setup, resolution})),
   settings: (id: Id, body: any) => request(job(id, '/settings'), {method: 'PATCH', body}),
   fixtures: (id: Id, body: any) => request(job(id, '/fixtures'), {method: 'PUT', body}),

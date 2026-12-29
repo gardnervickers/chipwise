@@ -80,6 +80,33 @@ async fn a_section_samples_its_own_clock_without_changing_the_job_grid() {
     let cut = get(&probe(last)).await;
     assert_eq!(cut["state"], "none_detected", "{cut}");
     assert!(cut["thicknessMm"].is_null());
+    // An explicit closed section rectangle shares the planned scrub
+    // clock. It makes no use of highlighted pixels or the coarse volume.
+    let z = model_top + (top - model_top) * 0.5;
+    let region = |t: usize| {
+        job.path(&format!(
+        "/sim/region?rev=1&setup={setup}&minX={}&minY={}&minZ={z}&maxX={}&maxY={}&maxZ={z}&clock={t}",
+        mid(0)-0.005,mid(1)-0.005,mid(0)+0.005,mid(1)+0.005,
+    ))
+    };
+    let start_region = get(&region(0)).await;
+    assert_eq!(start_region["status"], "material", "{start_region}");
+    assert_eq!(start_region["reason"], "interiorPoint");
+    assert_eq!(start_region["witness"][2], start_region["min"][2]);
+    let end_region = get(&region(last)).await;
+    assert_eq!(end_region["source"], "planned");
+    assert_eq!(end_region["setup"], setup);
+    assert_eq!(end_region["status"], "clear", "{end_region}");
+    assert_eq!(end_region["reason"], "covered");
+    assert!(end_region["witness"].is_null());
+    json_request(
+        "GET",
+        &region(last + 1),
+        Value::Null,
+        None,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     let highlighted = get(&format!("{}&op={id}", section(last))).await;
     assert_eq!(highlighted["op"], id);
     assert!(highlighted["wholeCutMm3"].as_f64().unwrap() > 0.);
@@ -108,6 +135,7 @@ async fn a_section_samples_its_own_clock_without_changing_the_job_grid() {
         .await;
     json_request("GET", &section(0), Value::Null, None, StatusCode::CONFLICT).await;
     json_request("GET", &probe(0), Value::Null, None, StatusCode::CONFLICT).await;
+    json_request("GET", &region(0), Value::Null, None, StatusCode::CONFLICT).await;
 }
 
 #[tokio::test]

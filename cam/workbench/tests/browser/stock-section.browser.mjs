@@ -176,3 +176,115 @@ test('a picked surface follows the same spot through a facing pass and back to s
     assert.equal((await (await page.request.get(job)).json()).rev, original.rev);
   });
 });
+
+test('region checks are explicit, follow the section axes, and discard a pending result after a plane change', options, async () => {
+  await withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, edit, requests}) => {
+    page.setDefaultTimeout(12000);
+    await edit([{action:'add', body:{kind:'facing', setup:'top', toolId:'em6'}}]);
+    await page.reload();
+    await page.waitForFunction(() => window.__workbench.S.sims.get('top')?.timeline.verified);
+    const slider = page.getByRole('slider', {name:'Position in the job'});
+    await slider.press('End');
+    await page.getByRole('button', {name:'Inspect stock', exact:true}).click();
+    const inspector = page.getByRole('region', {name:'Stock inspection'});
+    const button = name => inspector.getByRole('button', {name, exact:true});
+    const check = button('Check selected region');
+    const canvas = inspector.locator('canvas');
+    const result = inspector.getByLabel('Stock region result');
+    const section = () => new URL(requests.filter(u => u.includes('/sim/section?')).at(-1)).searchParams;
+    const regions = () => requests.filter(u => u.includes('/sim/region?')).map(u => new URL(u).searchParams);
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    let finish;
+    const attempted = new Promise(resolve => { finish = resolve; });
+    await page.route('**/sim/region?**', async route => {
+      const q = new URL(route.request().url()).searchParams;
+      const reply = {
+        rev:+q.get('rev'), setup:q.get('setup'), clock:+q.get('clock'), source:'planned',
+        min:[...'XYZ'].map(axis => +q.get('min' + axis)),
+        max:[...'XYZ'].map(axis => +q.get('max' + axis)),
+        status:'clear', reason:'covered', witness:null,
+      };
+      if (reply.min[1] === reply.max[1]) {
+        await held;
+        // This request may have been aborted by the time the server replies.
+        try {
+          await route.fulfill({json:{...reply, status:'material', reason:'interiorPoint', witness:reply.min}});
+        } catch { /* aborted request */ }
+        finally { finish(); }
+      } else {
+        await route.fulfill({json:reply});
+      }
+    });
+    try {
+      await canvas.waitFor();
+      const xz = section();
+      assert.equal(xz.get('plane'), 'XZ');
+      await button('Check region').click();
+      assert.ok(await check.isDisabled());
+      await canvas.scrollIntoViewIfNeeded();
+      const box = await canvas.boundingBox();
+      await page.mouse.move(box.x + box.width / 4, box.y + box.height / 4);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * .75, box.y + box.height * .75, {steps:3});
+      await page.mouse.up();
+      assert.equal(regions().length, 0);
+      const untouched = inspector.getByRole('textbox', {name:'Z max (mm)'});
+      const exactZ = Number((await untouched.getAttribute('title')).split(' ')[0]);
+      assert.equal(await untouched.inputValue(), String(Number(exactZ.toFixed(4))));
+      const manualX = String(+xz.get('x') - .175123456789);
+      const edited = inspector.getByRole('textbox', {name:'X min (mm)'});
+      await edited.fill(manualX);
+      assert.equal(await edited.inputValue(), manualX);
+      await Promise.all([page.waitForRequest(r => r.url().includes('/sim/region?')), check.click()]);
+      await button('Cancel check').waitFor();
+      const first = regions().at(-1);
+      assert.equal(first.get('minY'), xz.get('y'));
+      assert.equal(first.get('maxY'), xz.get('y'));
+      assert.equal(first.get('clock'), xz.get('clock'));
+      assert.equal(first.get('minX'), manualX);
+      assert.equal(first.get('maxZ'), String(exactZ));
+      assert.ok(+first.get('minX') < +xz.get('x') && +first.get('maxX') > +xz.get('x'));
+      assert.ok(+first.get('minZ') < +xz.get('z') && +first.get('maxZ') > +xz.get('z'));
+
+      await button('YZ').click();
+      await canvas.waitFor();
+      const yz = section();
+      assert.equal(yz.get('plane'), 'YZ');
+      assert.ok(await check.isDisabled());
+      assert.equal(await result.textContent(), '');
+      await page.setViewportSize({width:740,height:720});
+      const coords = {};
+      for (const axis of ['Y','Z']) {
+        const c = +yz.get(axis.toLowerCase());
+        for (const [direction, bound] of [['min', c - 1], ['max', c + 1]]) {
+          coords[direction + axis] = String(bound);
+          await inspector.getByRole('textbox', {name:`${axis} ${direction} (mm)`}).fill(String(bound));
+        }
+      }
+      await check.focus();
+      await check.press('Enter');
+      await result.getByText('Modeled clear').waitFor();
+      assert.equal(await check.evaluate(el => document.activeElement === el), true);
+      assert.equal(await result.evaluate(el => {
+        const bounds = el.getBoundingClientRect();
+        const panel = el.closest('.stock-section').getBoundingClientRect();
+        return bounds.top >= panel.top - 1 && bounds.bottom <= panel.bottom + 1 && bounds.bottom <= innerHeight + 1;
+      }), true);
+      const second = regions().at(-1);
+      assert.equal(second.get('minX'), yz.get('x'));
+      assert.equal(second.get('maxX'), yz.get('x'));
+      for (const [name,value] of Object.entries(coords)) assert.equal(second.get(name), value);
+      release();
+      await attempted;
+      assert.match(await result.textContent(), /Modeled clear/);
+
+      await slider.press('Home');
+      await canvas.waitFor();
+      assert.equal(+section().get('clock'), 0);
+      assert.equal(await result.textContent(), '');
+      assert.ok(await check.isDisabled());
+      assert.equal(regions().length, 2);
+    } finally { release(); }
+  });
+});

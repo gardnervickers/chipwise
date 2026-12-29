@@ -142,6 +142,47 @@ stock and model masks. The grid is anchored to the blank with about 64 cells
 across the window. Actual XYZ pitches are returned. The sample count alone tells
 you little about resolved detail.
 
+For a stronger answer, pause **Inspect stock → Section**, choose **Check
+region** and mark a rectangle or enter its two coordinate ranges. The third
+coordinate is the current section plane. The check answers for that exact
+closed rectangle. It does not use the screen pixels, the highlighted
+operation, the target mesh or an inferred thickness. Section and Surface
+remain available as sampled estimates.
+
+[`Playback::inspect_region`](../crates/chipwise/src/replay/inspection/region.rs)
+accepts ordered lower and upper setup XYZ corners in mm, the same planned
+clock and a cancellation flag. At least two dimensions must be positive.
+Each coordinate is finite and within ±10⁷ mm. With three positive dimensions
+the query is a closed box. For example, to investigate a face at Z25, give
+its X and Y ranges and a Z range above 25 up to the original stock surface.
+An allowance belongs in the chosen limits. Including the cut plane may leave
+a boundary unresolved.
+
+| Result | Meaning for this selection at this clock |
+| --- | --- |
+| Clear | The whole region misses the original blank or the preceding cuts cover every part of the region that could contain stock. |
+| Material | The returned setup XYZ point is strictly inside the original blank and excluded from every possible removal. It may be on the edge of the selected rectangle. This gives no thickness or volume estimate. |
+| Unresolved | The blank or a prior setup is unavailable, motion is incomplete, the conservative bounds overlap, or the work budget was exhausted. Testing a smaller region away from a surface can separate the bounds. |
+
+Use `GET /api/jobs/{id}/sim/region` with `rev`, `setup`, `clock` and
+`minX`, `minY`, `minZ`, `maxX`, `maxY`, `maxZ`. Discard results unless
+revision, setup, planned source, clock and both corners still match. The
+reply carries `status`, `reason`, and a `witness` only for material.
+Canceling the library call returns an error and publishes no evidence.
+
+The [inspection kernel](../crates/chipwise-dexel/src/stock/region.rs)
+works from the original analytic blank, completed earlier setups and only
+the active move's executed fraction, including its starting pose. A flip or
+axis swap maps each preceding stage into the selected setup frame.
+Conservative tool envelopes include the errors from the motion chord,
+tool rotation, profile and remount. Cutting portions can supply interior
+proofs. Non-cutting contacts can prevent a material witness.
+A cell needs one convex cutting witness for its entire hull, or proofs
+covering both children. A contributing stroke can suggest a different
+split direction. The enlarged enclosure must still pass the same test.
+No computed result changes job stock, verification, motion or permission
+to post. See the [union experiments](research/stock-union/README.md).
+
 For **Inspect stock → Surface**, `Playback::inspect_surface` takes a point
 on the target mesh, its triangle normal in setup coordinates, a reach of
 0.1–100 mm and the same clock and cancellation flag. It checks which side
@@ -167,10 +208,10 @@ original blank. The inspector replays each earlier setup to completion on the
 fine window and transfers those intervals into the next setup. It stores only
 weak references to prior playbacks. Evicting one makes inspection unavailable.
 
-This view is approximate. It cannot change planning stock, verification,
+The sampled view is approximate. It cannot change planning stock, verification,
 collision reports or permission to post. It cannot inspect mesh stock,
 tilted boxes or oblique remounts. Excessive sweep work or subdivision
-returns an error. A host must discard a response after a revision, setup,
+returns an error for sampled queries or an unresolved region. A host must discard a response after a revision, setup,
 playhead or window change. See the [workbench client](../cam/workbench/src/ui/StockInspection.tsx)
 and [replay comparisons](research/local-refinement/README.md).
 

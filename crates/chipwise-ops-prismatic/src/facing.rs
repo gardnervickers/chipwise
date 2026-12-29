@@ -12,6 +12,7 @@
 //! keep-out, whose entry column the boundary pass has cleared.
 
 use chipwise_camcore::{
+    chart::StandardChart,
     link::LinkOptions,
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
@@ -287,6 +288,30 @@ impl Pattern for Facing<'_> {
                     .truncate()
             })
             .collect();
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let coverage = match ctx.chart.standard() {
+            Some(StandardChart::Plane(proof_frame))
+                if ctx.region.is_none() && self.keep_outs.is_empty() && seeds.is_empty() =>
+            {
+                // Use the actual cutter plane. Reconstructing the axes from
+                // lifted points can tilt the projection at a large origin.
+                let support = |axis| stock.material_extent_in(&proof_frame, axis).ok().flatten();
+                let across = Unit3::new(tangent.perp().extend(0.0)).and_then(support);
+                across.and_then(|across| {
+                    let along = if frame == proof_frame {
+                        Some(along)
+                    } else {
+                        support(row)
+                    };
+                    along.map(|along| CoverageSupport {
+                        frame: proof_frame,
+                        along,
+                        across,
+                    })
+                })
+            }
+            _ => None,
+        };
         for points in obstacles.iter().filter(|_| seeds.is_empty()) {
             if let Some((high, projection)) = above_plane(*points, params.floor + tolerance)
                 && projection.intersects(&floor_bounds)
@@ -340,6 +365,7 @@ impl Pattern for Facing<'_> {
                 },
                 tangent,
                 stock_along: along,
+                coverage,
                 obstacles: &level_obstacles,
                 guard: guard.as_ref(),
                 seeds: &seeds,
@@ -483,6 +509,15 @@ fn above_plane(points: [Point3; 3], floor: f64) -> Option<(Point3, Aabb2)> {
     Some((high, bounds))
 }
 
+type ResolvedRow = (Point2, Point2, Vec<PoseSample>);
+
+#[derive(Clone, Copy)]
+struct CoverageSupport {
+    frame: PlaneFrame,
+    along: [f64; 2],
+    across: [f64; 2],
+}
+
 struct LevelRows<'a, 'ctx> {
     ctx: &'a PatternCtx<'ctx>,
     params: FacingParams,
@@ -491,6 +526,7 @@ struct LevelRows<'a, 'ctx> {
     feed_mm_min: f64,
     tangent: Vec2,
     stock_along: [f64; 2],
+    coverage: Option<CoverageSupport>,
     obstacles: &'a [Aabb2],
     guard: Option<&'a Region2>,
     seeds: &'a [Point2],
@@ -584,8 +620,9 @@ impl LevelRows<'_, '_> {
                 "The facing operation generates too many rows.".into(),
             ));
         }
-        let mut rows: Vec<(Point2, Point2, Vec<PoseSample>)> = Vec::new();
+        let mut rows = Vec::new();
         for pass in clipped {
+            self.ctx.cancellation.check(self.ctx.op, Stage::Pattern)?;
             let Pass::Chart { path, .. } = pass else {
                 return Err(geom_error(
                     "Facing needs chart rows from the parallel pattern.".into(),
@@ -635,6 +672,9 @@ impl LevelRows<'_, '_> {
             };
             rows.push((start, end, vec![self.sample(start)?, self.sample(end)?]));
         }
+        if let Some(keep) = self.covered_prefix(&rows)? {
+            rows.truncate(keep);
+        }
         let mut boundaries = Vec::new();
         if let Some(guard) = guard.filter(|_| self.ctx.region.is_none()) {
             let guard_ends: Vec<_> = rows
@@ -670,6 +710,83 @@ impl LevelRows<'_, '_> {
             self.push(passes, start, end, samples)?;
         }
         Ok(())
+    }
+
+    /// Shortest prefix whose swept cutter covers a rectangle enclosing all
+    /// incoming material, with the requested stock offset on both sides.
+    /// Each strip must span the rectangle's length using its actual lifted
+    /// endpoints. Keep the full raster if the support or any join is uncertain.
+    fn covered_prefix(&self, rows: &[ResolvedRow]) -> Result<Option<usize>, PlanError> {
+        let Some(CoverageSupport {
+            frame,
+            along: [along_min, along_max],
+            across: [across_min, across_max],
+        }) = self.coverage
+        else {
+            return Ok(None);
+        };
+        if rows.len() < 2
+            || self.guard.is_some()
+            || !self.obstacles.is_empty()
+            || (self.params.finish_depth.is_some() && self.depth == self.params.floor)
+        {
+            return Ok(None);
+        }
+        let required = [
+            across_min - self.params.overhang,
+            across_max + self.params.overhang,
+        ];
+        if ![along_min, along_max, required[0], required[1]]
+            .into_iter()
+            .all(f64::is_finite)
+            || along_min >= along_max
+            || required[0] >= required[1]
+        {
+            return Ok(None);
+        }
+        let inverse = frame.inverse();
+        let origin = frame.apply_point(PointIn::new(Point3::ZERO)).into_inner();
+        let tangent = self.tangent.normalize();
+        let across = tangent.perp();
+        let mut covered_to = required[0];
+        for (index, (_, _, samples)) in rows[..rows.len() - 1].iter().enumerate() {
+            self.ctx.cancellation.check(self.ctx.op, Stage::Pattern)?;
+            let [start, end] = samples.as_slice() else {
+                return Ok(None);
+            };
+            let scale = start
+                .tip
+                .abs()
+                .max(end.tip.abs())
+                .max(origin.abs())
+                .max_element()
+                .max(along_min.abs())
+                .max(along_max.abs())
+                .max(required[0].abs())
+                .max(required[1].abs())
+                .max(self.radius);
+            let margin = self.ctx.tolerance.total() + 128.0 * f64::EPSILON * scale;
+            let radius = self.radius - margin;
+            let [a, b] = [start.tip, end.tip]
+                .map(|p| inverse.apply_point(PointIn::new(p)).into_inner().truncate());
+            let [u, v] = [tangent.dot(a), tangent.dot(b)];
+            if !(radius > 0.0 && u.min(v) < along_min - margin && u.max(v) > along_max + margin) {
+                return Ok(None);
+            }
+            let [u, v] = [across.dot(a), across.dot(b)];
+            // At every longitudinal station the centre is between u and v.
+            // Shrinking both strips leaves positive overlap at each join.
+            let low = u.max(v) - radius;
+            let high = u.min(v) + radius;
+            if !(low < covered_to && high > low) {
+                return Ok(None);
+            }
+            covered_to = covered_to.max(high);
+            if covered_to > required[1] {
+                return Ok(Some(index + 1));
+            }
+        }
+        Ok(None)
     }
 
     fn sample(&self, q: Point2) -> Result<PoseSample, PlanError> {

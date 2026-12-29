@@ -1,0 +1,13 @@
+[package]
+name = "camlib-facing-stock-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+camlib = { path = "camlib" }
+serde_json = "1"
+
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16

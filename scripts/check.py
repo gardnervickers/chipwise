@@ -121,6 +121,7 @@ CHECK_CAM_FAST = acceptance_command()
 
 
 CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
+CAM_QUALITY_STEP = "Advisory posted toolpath quality comparison"
 
 
 # Report Rust build time separately from the suite budget.
@@ -153,6 +154,7 @@ def full_plan(metadata):
         Step("Workbench unit tests", workbench_command(), lane="node"),
         Step("Workbench typecheck", WORKBENCH_TYPECHECK, lane="node"),
         Step(CAM_FAST_STEP, CHECK_CAM_FAST, lane="cam"),
+        Step(CAM_QUALITY_STEP, ("python", "scripts/quality_bench.py", "check"), lane="cam"),
     ]
 
 

@@ -1179,6 +1179,37 @@ impl JointMove {
         )
     }
 
+    /// Bound the displacement of every point of a tool of this reach
+    /// from a tip chord with its axis frozen at the start of the interval.
+    /// A curved tip contributes its second derivative remainder and any
+    /// endpoint mismatch. A rotating tool contributes at most its reach
+    /// times the angular travel, capped by the diameter.
+    pub fn inspection_chord_error(
+        &self,
+        machine: &dyn Kinematics,
+        reach: f64,
+        [start, end]: [f64; 2],
+    ) -> Option<f64> {
+        if !machine.follows_rigid_chain()
+            || !(0. <= start && start <= end && end <= 1. && reach.is_finite() && reach >= 0.)
+        {
+            return None;
+        }
+        if start == end || self.is_constant_axis_linear() {
+            return Some(0.);
+        }
+        let arc = self.arc();
+        let (_, curvature, angular) =
+            self.motion_bounds(machine, arc, self.table_rotation(machine), start, end);
+        let width = end - start;
+        let pad = self.endpoint_pad(arc);
+        let error = curvature * width * width / 8.
+            + reach * (angular * width).min(2.)
+            + if start == 0. { pad[0] } else { 0. }
+            + if end == 1. { pad[1] } else { 0. };
+        (angular.is_finite() && error.is_finite() && error >= 0.).then_some(error)
+    }
+
     /// Carry the rigid chain's interpolant error through the per-ray
     /// removal and contact bounds. Other maps use sampled poses.
     pub(crate) fn sampled_layer_error(

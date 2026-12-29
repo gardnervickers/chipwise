@@ -1,0 +1,34 @@
+{
+  "schema_version": 2,
+  "step": {
+    "filename": "bracket.step",
+    "sha256": "118a654a7f4e7d6e785a3ad91130f636d32a9db59b8e359142c476f12139bbaf"
+  },
+  "units": "mm",
+  "material": "aluminum",
+  "machine": "xyza-table",
+  "postprocessor": "linuxcnc",
+  "post_options": {"program_number": 3030, "g28": true, "pathMode": "off", "comments": true},
+  "stock": {"kind": "relative", "xMin": 0, "xMax": 0, "yMin": 0, "yMax": 0.8, "zMin": 0, "zMax": 0.8},
+  "workholding": "none",
+  "prefs": {"keepOperationOrder": true},
+  "setups": [
+    {
+      "id": "top", "fixture": "none", "origin": {"reference": "part", "xy": "center", "z": "top"}
+    }
+  ],
+  "operations": [
+    {
+      "id": "d45dfca9-82d8-4eb2-bae9-b243db89560a", "name": "Face top", "setup": "top",
+      "kind": "facing", "order": 0, "orientation": {"kind": "rotary", "a": 0},
+      "geometry": {"floor_z": 0},
+      "overrides": {"tool": "fm25", "stepover_mm": 12.5, "spindle_rpm": 5100}
+    },
+    {
+      "id": "b7f5b086-518c-4b59-b878-f82a52f6c098", "name": "Face back", "setup": "top",
+      "kind": "facing", "order": 1, "orientation": {"kind": "rotary", "a": 90},
+      "geometry": {"floor_z": 40},
+      "overrides": {"tool": "fm25", "stepover_mm": 12.5, "spindle_rpm": 5100}
+    }
+  ]
+}
