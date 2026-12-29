@@ -459,13 +459,47 @@ impl Locator<'_> {
             what: "Directional locate bounds",
             location: Some(query.guide),
         };
+        // On a short transverse cast the two endpoints need nearly the
+        // same candidates. Share one ordered list for the start test and
+        // the moving query. Keep long packet searches and the original
+        // precision checks on poorly scaled inputs.
+        let mesh_bounds = self.bvh.mesh().bounds();
+        let span = (mesh_bounds.min - pose.tip)
+            .abs()
+            .max((mesh_bounds.max - pose.tip).abs())
+            .max_element();
+        let rounded = self.axial_ball.filter(|_| {
+            d.z == 0.0
+                && query.t_max - query.t_min <= bound.r_max
+                && 16.0 * roundoff(span.max(scale)) < self.tolerance
+        });
+        if let Some((center, radius)) = rounded {
+            let nose = center * axis;
+            let core = Aabb3 {
+                min: start.min(end) + nose.min(top),
+                max: start.max(end) + nose.max(top),
+            };
+            scratch.space = None;
+            self.bvh
+                .triangles_near_box_in_aabb(
+                    &core,
+                    radius.max(bound.r_max) + self.tolerance,
+                    &sweep.expanded(self.tolerance),
+                    &mut scratch.indices,
+                )
+                .map_err(|_| invalid())?;
+        }
         if self
             .bvh
             .any_triangle_in_aabb(&start_box)
             .map_err(|_| invalid())?
         {
-            let stationary =
-                self.locate_axial_with(&LocateQuery::axial(start, query.axis, 0.0, 0.0), axial)?;
+            let stationary = self.locate_axial_candidates(
+                &LocateQuery::axial(start, query.axis, 0.0, 0.0),
+                axial,
+                rounded.map(|_| scratch.indices.as_slice()),
+                None,
+            )?;
             if stationary.touched {
                 return Ok(Contact {
                     t: query.t_max,
@@ -508,7 +542,11 @@ impl Locator<'_> {
                         <= space.reuse_radius * space.reuse_radius
             })
         {
-            let reuse_radius = if reuse { bound.r_max * 0.45 } else { 0.0 };
+            let reuse_radius = if reuse && rounded.is_none() {
+                bound.r_max * 0.45
+            } else {
+                0.0
+            };
             let diagonal = (start - end).abs();
             let narrow = diagonal.min_element().max(
                 (diagonal.element_sum() - diagonal.max_element() - diagonal.min_element()).max(0.0),
@@ -527,7 +565,7 @@ impl Locator<'_> {
                         scratch.simd,
                     )
                     .map_err(|_| invalid())?;
-            } else {
+            } else if rounded.is_none() {
                 let margin = reuse_radius + 3.0 * pad;
                 self.bvh
                     .triangles_in_aabb_with_simd(
@@ -1720,6 +1758,81 @@ mod tests {
     use chipwise_cutter::{Cutter, CutterShape};
 
     use super::*;
+
+    #[test]
+    fn short_ball_casts_match_cylinder_search_at_the_nose_and_flank() {
+        use chipwise_geom::{
+            Bvh, FaceId, FaceInfo, SurfaceHint, TriMesh, Unit3, tolerance::ToleranceBudget,
+        };
+        let tool = Cutter::new(CutterShape::Ball { diameter: 2.0 }, 6.0).unwrap();
+        let budget = ToleranceBudget::finishing();
+        for axis in [Unit3::Z, Unit3::new(Vec3::new(0.0, 3.0, 4.0)).unwrap()] {
+            let point = |x: f64, y: f64, z: f64| {
+                Vec3::new(127.0, -26.0, 9.0)
+                    + x * Vec3::X
+                    + y * axis.get().cross(Vec3::X)
+                    + z * axis.get()
+            };
+            // A horizontal edge ends at the equator of the rounded tip.
+            // The second face can only be hit by the cylindrical shank.
+            let mesh = TriMesh::new(
+                vec![
+                    point(0., -1., 0.),
+                    point(0., 1., 0.),
+                    point(1., 0., 0.),
+                    point(-2.5, -1., 3.),
+                    point(-2.5, 1., 3.),
+                    point(-2.5, 0., 4.),
+                ],
+                vec![[0, 1, 2], [3, 4, 5]],
+                vec![FaceId(1); 2],
+                vec![FaceInfo {
+                    id: FaceId(1),
+                    hint: SurfaceHint::Freeform,
+                }],
+                Default::default(),
+            )
+            .unwrap();
+            let bvh = Bvh::new(&mesh);
+            for leave in [0.0, 0.05] {
+                let locator = Locator::new(&bvh, &tool, leave, &budget).unwrap();
+                assert!(locator.axial_ball.is_some());
+                let mut reference = Locator::new(&bvh, &tool, leave, &budget).unwrap();
+                reference.axial_ball = None;
+                let mut queries = Vec::new();
+                for x in [-1.5, -1.2, -1.0, -0.8, -0.5] {
+                    for z in [-1.0, -0.4, -1e-7, 0.0, 1e-7] {
+                        for along in [Unit3::X, Unit3::new(-Vec3::X).unwrap()] {
+                            queries.push(LocateQuery {
+                                guide: point(x, 0., z),
+                                axis,
+                                direction: along,
+                                t_min: -0.2,
+                                t_max: 0.2,
+                            });
+                        }
+                    }
+                }
+                let expected = reference.locate_batch(&queries);
+                assert!(
+                    expected
+                        .iter()
+                        .any(|r| matches!(r, Err(ContactError::StartInCollision { .. })))
+                );
+                assert!(
+                    expected
+                        .iter()
+                        .any(|r| r.as_ref().is_ok_and(|hit| hit.touched))
+                );
+                assert!(
+                    expected
+                        .iter()
+                        .any(|r| r.as_ref().is_ok_and(|hit| !hit.touched))
+                );
+                assert_eq!(locator.locate_batch(&queries), expected);
+            }
+        }
+    }
 
     #[test]
     fn inner_arc_lower_certificate_uses_the_interior_radial_minimum() {

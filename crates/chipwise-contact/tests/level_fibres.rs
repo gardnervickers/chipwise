@@ -806,3 +806,78 @@ fn periodic_level_stack_is_thread_stable() {
         previous = Some(bytes);
     }
 }
+
+#[test]
+fn stopped_planar_casts_never_return_a_partial_level() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mesh = box_mesh(Point3::splat(-1.0), Point3::splat(1.0));
+    let bvh = Bvh::new(&mesh);
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 1.0 }, 4.0).unwrap();
+    let budget = ToleranceBudget::finishing();
+    let contact = LevelContact::new(&bvh, &cutter, 0.0, &budget).unwrap();
+    let stop = AtomicBool::new(false);
+    let make = || PlanarLevel::new(&contact, frame(), 0.5).unwrap();
+    let level = make().with_stop(&stop);
+    let cast =
+        |level: &PlanarLevel<'_, '_>| level.fibres(FibreDirection::X, &[0.0, 0.5], [-2.0, 2.0]);
+    let before = cast(&level).unwrap();
+    assert!(!before[0].blocked.is_empty());
+    stop.store(true, Ordering::Relaxed);
+    assert!(matches!(cast(&level), Err(ContactError::Stopped { .. })));
+    assert!(matches!(
+        level.linear_fibre(Point2::ZERO, Point2::X),
+        Err(ContactError::Stopped { .. })
+    ));
+    let bounds = Aabb2::from_points([Point2::splat(-2.0), Point2::splat(2.0)]);
+    assert!(matches!(
+        build_level(&level, bounds, &LevelOptions::default(), &budget),
+        Err(ContactError::Stopped { .. })
+    ));
+    assert_eq!(cast(&make()).unwrap(), before);
+}
+
+#[test]
+fn tilted_ball_packet_covers_the_next_guide_and_the_upper_flank() {
+    let tool = Cutter::new(CutterShape::Ball { diameter: 2.0 }, 5.0).unwrap();
+    let budget = ToleranceBudget::finishing();
+    for tilt in [0.0, 0.68] {
+        let turn = DQuat::from_rotation_x(tilt);
+        let world = |p| Vec3::new(127.0, -61.0, 930.0) + turn * p;
+        // The first small ledge lies below the equator. The second can
+        // only touch the cylindrical part of the tool above the sphere.
+        let local = boxes(&[
+            (Point3::new(-0.1, -0.2, -0.1), Point3::new(0.1, 0.0, 0.0)),
+            (Point3::new(3.0, -0.2, 3.0), Point3::new(3.2, 0.0, 3.1)),
+        ]);
+        let work = mesh(
+            local.vertices().iter().copied().map(world).collect(),
+            local.triangles().to_vec(),
+        );
+        let bvh = Bvh::new(&work);
+        let contact = LevelContact::new(&bvh, &tool, 0.0, &budget).unwrap();
+        let guides = [0.35, 0.10].map(|y| world(Point3::new(0.0, y, -0.01)));
+        let cast = |guides: &[Point3]| {
+            contact
+                .blocked_fibres(guides, turn * Vec3::Z, Vec3::X, [-1.0, 5.0])
+                .unwrap()
+        };
+        let together = cast(&guides);
+        assert_eq!(together[0].blocked.len(), 1);
+        assert_eq!(together[1].blocked.len(), 2);
+        for (&guide, fibre) in guides.iter().zip(&together) {
+            assert_eq!(cast(&[guide]), [fibre.clone()]);
+            assert!(fibre.unresolved.is_empty());
+        }
+        let near = 0.1 + (1.0 - 0.99_f64.powi(2) - 0.1_f64.powi(2)).sqrt();
+        let flank = (1.0 - 0.1_f64.powi(2)).sqrt();
+        for (actual, expected) in together[1]
+            .blocked
+            .iter()
+            .zip([[-near, near], [3.0 - flank, 3.2 + flank]])
+        {
+            for (a, b) in actual.iter().zip(expected) {
+                assert!((a - b).abs() < contact.numerical_tolerance(), "{actual:?}");
+            }
+        }
+    }
+}

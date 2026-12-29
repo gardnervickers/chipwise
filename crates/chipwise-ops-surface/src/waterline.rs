@@ -280,12 +280,15 @@ impl Waterline<'_> {
             .map_err(|error| contact_error(ctx, None, error))?;
         let mut passes = Vec::new();
         let pass_limit = fixed.and_then(|fixed| fixed.pass_limit);
-        // Check cancellation between small batches, retaining level order.
+        // Bound work in flight. Each chart also polls during refinement.
         for batch in schedule.chunks(8) {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let charts = batch
                 .iter()
-                .map(|level| PlanarLevel::new(&contact, frame.chart_to_part, level.height))
+                .map(|level| {
+                    PlanarLevel::new(&contact, frame.chart_to_part, level.height)
+                        .map(|chart| chart.with_stop(ctx.cancellation.flag()))
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| contact_error(ctx, None, error))?;
             for (level, result) in

@@ -560,6 +560,21 @@ impl Solid {
         (arc.center.x == 0.0).then_some(Point3::Z * arc.center.y)
     }
 
+    /// A first band that runs from the axis to the equator is contained
+    /// in the ball. At the equator it covers the full adjacent shoulder
+    /// whenever that shoulder can be omitted by the cylinder scan.
+    pub(super) fn ball_nose(&self) -> Option<(Point3, f64)> {
+        let edge = self.edges.first()?;
+        let arc = edge.arc()?;
+        let first = self.cylinders.first()?;
+        (arc.center.x == 0.0
+            && edge.start.x == 0.0
+            && edge.end.y == arc.center.y
+            && first.z_low == edge.start.y
+            && first.z_high == edge.end.y)
+            .then_some((Point3::Z * arc.center.y, arc.radius))
+    }
+
     /// Conservative radius of the tool material in an axial slab.
     pub(super) fn slab_radius(&self, lo: f64, hi: f64) -> f64 {
         self.edges.iter().fold(0.0_f64, |radius, edge| {

@@ -1,0 +1,81 @@
+--- a/crates/chipwise/examples/geometric_scallop_probe.rs
++++ b/crates/chipwise/examples/geometric_scallop_probe.rs
+@@ -234,6 +234,7 @@
+         None => Part::from_step(case.design.bytes())?,
+     };
+     let import_ms = started_import.elapsed().as_secs_f64() * 1000.;
++    eprintln!("IMPORT_READY {} {import_ms:.1} ms", case.name);
+     let tool = match mode {
+         Mode::Flat => "em4",
+         Mode::Bull => "bull6r1",
+@@ -287,8 +288,22 @@
+     let document = Document::new(part, job);
+     let engine = Engine::new(EngineOptions::default());
+     let start = Instant::now();
+-    let plan = engine.plan(&document, &PlanControl::default())?;
++    let mut control = PlanControl::default();
++    control.progress = Some(std::sync::Arc::new(move |event| {
++        eprintln!("PLAN_OPERATION {} pass {} {:.1} ms", event.operation,
++            event.pass, start.elapsed().as_secs_f64() * 1000.);
++    }));
++    control.draft_geometry = Some(std::sync::Arc::new(move |event| {
++        eprintln!("DRAFT_GEOMETRY attempt {} pieces {} {:.1} ms", event.attempt,
++            event.pieces.len(), start.elapsed().as_secs_f64() * 1000.);
++    }));
++    control.preview = Some(std::sync::Arc::new(move |event| {
++        eprintln!("LINKED_PREVIEW path {} {:.1} ms", event.path.is_some(),
++            start.elapsed().as_secs_f64() * 1000.);
++    }));
++    let plan = engine.plan(&document, &control)?;
+     let plan_ms = start.elapsed().as_secs_f64() * 1000.;
++    eprintln!("PLAN_READY {} {plan_ms:.1} ms", case.name);
+     let moves: Vec<_> = plan
+         .toolpaths("top")
+         .iter()
+@@ -319,9 +334,15 @@
+     if moves.is_empty() {
+         return Ok(outcome);
+     }
++    let verify_started = Instant::now();
+     let verified = engine.verify(&document, &plan, &Default::default())?;
++    eprintln!("REPLAY_READY {} {:.1} ms", case.name,
++        verify_started.elapsed().as_secs_f64() * 1000.);
+     let setup = verified.setups().first().ok_or("no replay setup")?;
++    let post_started = Instant::now();
+     let post = engine.evaluate_post(&document, &plan, &verified, &Default::default())?;
++    eprintln!("POST_READY {} {:.1} ms", case.name,
++        post_started.elapsed().as_secs_f64() * 1000.);
+     outcome["verify"] = json!({
+         "replay_posted":setup.posted(), "stock_chain_complete":setup.stock_chain_complete(),
+         "released_files":post.files.len(),
+@@ -351,6 +372,30 @@
+             }));
+         }
+         outcome["measurement"] = json!(resolutions);
++    }
++    if let Some(dir) = std::env::var_os("CHIPWISE_PROBE_ARCHIVE") {
++        let dir = std::path::PathBuf::from(dir);
++        std::fs::create_dir_all(&dir)?;
++        std::fs::write(dir.join("input.step"), case.design.bytes())?;
++        std::fs::write(dir.join("job.json"), serde_json::to_vec_pretty(document.job())?)?;
++        std::fs::write(dir.join("import-mesh.json"), serde_json::to_vec(&document.part().inner().mesh)?)?;
++        for file in &post.files {
++            std::fs::write(dir.join(&file.name), &file.text)?;
++        }
++        use std::io::Write;
++        let mut decoded = std::io::BufWriter::new(std::fs::File::create(dir.join("decoded-motion.txt"))?);
++        for movement in &setup.motion().moves {
++            writeln!(decoded, "{movement:?}")?;
++        }
++        decoded.flush()?;
++        outcome["replay_detail"] = json!({
++            "program": setup.replay().program,
++            "move_count": setup.motion().moves.len(),
++            "summary": setup.stock().summary,
++            "collision_count": setup.stock().collisions.len(),
++            "region_count": setup.stock().regions.len(),
++            "holds": post.held.iter().flat_map(|held| held.lines()).collect::<Vec<_>>(),
++        });
+     }
+     Ok(outcome)
+ }

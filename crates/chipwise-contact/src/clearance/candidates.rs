@@ -116,7 +116,24 @@ pub(super) fn visit(
         if !band_bounds.min.cmple(band_bounds.max).all() {
             continue;
         }
-        if box_only {
+        if index == 0
+            && let Some((center, r)) = solid.ball_nose()
+        {
+            // Every nearer point is within the nose radius plus the
+            // positive distance to beat. Keep the full ball on penetration.
+            // Other bands retain their own searches, even on the same tool.
+            let center = placed.part(center);
+            let core = Aabb3 {
+                min: center,
+                max: center,
+            };
+            bvh.triangles_near_box_in_aabb(
+                &core,
+                r + pad + 8.0 * guard,
+                &band_bounds,
+                &mut band_indices,
+            )
+        } else if box_only {
             bvh.triangles_in_aabb_with_simd(&band_bounds, &mut band_indices, simd)
         } else if simd {
             bvh.triangles_near_segment_in_aabb(

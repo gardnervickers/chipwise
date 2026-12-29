@@ -208,3 +208,61 @@ fn candidate_sort_matches_standard_sort_for_dense_and_sparse_ids() {
         }
     }
 }
+
+#[test]
+fn rounded_boxes_keep_contacts_and_prune_corners_across_scales() {
+    let mut rng = Rng(0xf6f1_ab14_0d92_191b);
+    let mut hits = Vec::new();
+    for scale in [1e-9_f64, 1.0, 1e6, 1e100] {
+        let mesh = mesh(&mut rng, scale);
+        let bvh = Bvh::with_leaf_size(&mesh, 7).unwrap();
+        for i in 0..80 {
+            let origin = rng.point(scale);
+            let end = if i % 2 == 0 { origin } else { rng.point(scale) };
+            let core = Aabb3::from_points([origin, end]);
+            let radius = scale * (0.2 + rng.unit());
+            let clip = Aabb3::from_points([rng.point(scale), rng.point(scale)]);
+            bvh.triangles_near_box_in_aabb(&core, radius, &clip, &mut hits)
+                .unwrap();
+            // Direct triangle scan. The closest coordinate of each box
+            // is obtained by successive clamping on that axis.
+            let expected: Vec<_> = (0..mesh.triangles().len() as u32)
+                .filter(|&id| {
+                    let tri = Aabb3::from_points(mesh.triangle(id).unwrap());
+                    let p = core.min.clamp(tri.min, tri.max);
+                    let q = p.clamp(core.min, core.max);
+                    clip.intersects(&tri) && p.distance(q) <= radius
+                })
+                .collect();
+            assert_eq!(hits, expected, "scale {scale}, query {i}");
+        }
+    }
+}
+
+#[test]
+fn rounded_box_keeps_a_translated_diagonal_touch_and_rejects_invalid_inputs() {
+    let mesh = mesh(&mut Rng(71), 1.0);
+    let bvh = Bvh::new(&mesh);
+    let clip = mesh.bounds();
+    // The first triangle spans [-1,1] on every axis. Distance to its
+    // box is exactly five, even though this point lies outside the crop.
+    let core = Aabb3::from_points([Point3::new(4.0, 5.0, 0.0)]);
+    let mut hits = Vec::new();
+    for radius in [5.0, 5.0_f64.next_up(), f64::MAX] {
+        bvh.triangles_near_box_in_aabb(&core, radius, &clip, &mut hits)
+            .unwrap();
+        assert_eq!(hits.first(), Some(&0));
+    }
+    bvh.triangles_near_box_in_aabb(&core, 4.99, &clip, &mut hits)
+        .unwrap();
+    assert!(!hits.contains(&0));
+    bvh.triangles_near_box_in_aabb(&Aabb3::empty(), 1.0, &clip, &mut hits)
+        .unwrap();
+    assert!(hits.is_empty());
+    for radius in [-1.0, f64::INFINITY] {
+        assert!(
+            bvh.triangles_near_box_in_aabb(&core, radius, &clip, &mut hits)
+                .is_err()
+        );
+    }
+}

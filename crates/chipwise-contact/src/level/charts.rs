@@ -1,5 +1,8 @@
 use std::f64::consts::TAU;
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use chipwise_geom::{
     Aabb2, Chart, ChartGeometry, Part, Point2, Point3, PointIn, Rigid, StandardChart, Unit3,
@@ -23,6 +26,7 @@ pub struct PlanarLevel<'c, 'm> {
     frame: Rigid<Chart, Part>,
     height: f64,
     axes: [Unit3; 3],
+    stop: Option<&'c AtomicBool>,
 }
 
 impl<'c, 'm> PlanarLevel<'c, 'm> {
@@ -39,9 +43,24 @@ impl<'c, 'm> PlanarLevel<'c, 'm> {
             frame,
             height,
             axes,
+            stop: None,
         };
         level.pose(Point2::ZERO)?;
         Ok(level)
+    }
+
+    /// Poll a request's stop flag during planar casts. A stopped cast
+    /// returns [ContactError::Stopped] and supplies no partial fibre.
+    pub fn with_stop(mut self, stop: &'c AtomicBool) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    fn check_stop(&self, location: Point3) -> Result<(), ContactError> {
+        if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(ContactError::Stopped { location });
+        }
+        Ok(())
     }
 
     /// Use the frame of a standard plane. The tool axis follows its normal.
@@ -71,6 +90,7 @@ impl LevelChart for PlanarLevel<'_, '_> {
         if !tip.is_finite() {
             return Err(finite_error("Planar level tip", None));
         }
+        self.check_stop(tip)?;
         Ok(ToolPose {
             tip,
             axis: self.axes[2],
@@ -91,8 +111,14 @@ impl LevelChart for PlanarLevel<'_, '_> {
             .iter()
             .map(|&cross| self.pose(coordinate * cross).map(|pose| pose.tip))
             .collect();
-        self.contact
-            .blocked_fibres(&guides?, self.axes[2].get(), along.get(), limits)
+        let guides = guides?;
+        let result =
+            self.contact
+                .blocked_fibres(&guides, self.axes[2].get(), along.get(), limits)?;
+        if let Some(&guide) = guides.first() {
+            self.check_stop(guide)?;
+        }
+        Ok(result)
     }
 
     fn linear_fibre(&self, from: Point2, to: Point2) -> Result<Option<Fibre>, ContactError> {
@@ -106,9 +132,11 @@ impl LevelChart for PlanarLevel<'_, '_> {
         let basis = self
             .contact
             .basis(guide, self.axes[2].get(), direction, [0.0, length])?;
-        self.contact
-            .fibre(guide, basis, [0.0, length], &mut Default::default(), false)
-            .map(Some)
+        let fibre =
+            self.contact
+                .fibre(guide, basis, [0.0, length], &mut Default::default(), false)?;
+        self.check_stop(guide)?;
+        Ok(Some(fibre))
     }
 
     fn blocked(&self, point: Point2) -> Result<bool, ContactError> {

@@ -146,7 +146,7 @@ impl<'m> LevelContact<'m> {
                 packet.anchor = None;
                 guides
                     .iter()
-                    .map(|&guide| self.fibre(guide, basis, limits, packet, true))
+                    .map(|&guide| self.fibre(guide, basis, limits, packet, guides.len() > 1))
                     .collect()
             })
             .collect();
@@ -516,13 +516,30 @@ impl<'m> LevelContact<'m> {
             min: a.min(b) - extents,
             max: a.max(b) + extents,
         };
-        self.bvh
-            .triangles_in_aabb_with_simd(
+        if let Some((center, radius)) = self.narrow.nose_ball() {
+            // Enclose the nose and the entire upper profile by thickening
+            // the swept axis from the ball centre to the top. Include the
+            // displacement to every guide allowed to share this packet.
+            let a = tip + center * axis;
+            let along = d.abs() * half;
+            let core = Aabb3 {
+                min: a.min(b) - along,
+                max: a.max(b) + along,
+            };
+            self.bvh.triangles_near_box_in_aabb(
+                &core,
+                self.radius.max(radius) + reuse + 8.0 * eps,
+                &bounds,
+                &mut packet.indices,
+            )
+        } else {
+            self.bvh.triangles_in_aabb_with_simd(
                 &bounds,
                 &mut packet.indices,
                 self.bvh.simd_candidates_enabled(),
             )
-            .map_err(|_| super::finite_error("Level fibre candidate bounds", Some(tip)))
+        }
+        .map_err(|_| super::finite_error("Level fibre candidate bounds", Some(tip)))
     }
 }
 

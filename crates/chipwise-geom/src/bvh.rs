@@ -611,6 +611,52 @@ impl<'mesh> Bvh<'mesh> {
         Ok(())
     }
 
+    /// Replace `out` with ascending indices of triangle boxes intersecting
+    /// `bounds` and potentially within Euclidean `radius` of `core`.
+    /// The two tests are independent and include touching. A point core
+    /// queries a sphere. Empty boxes return no candidates.
+    pub fn triangles_near_box_in_aabb(
+        &self,
+        core: &Aabb3,
+        radius: f64,
+        bounds: &Aabb3,
+        out: &mut Vec<u32>,
+    ) -> Result<(), GeomError> {
+        out.clear();
+        checked_range("BVH box radius", radius, 0.0, f64::MAX)?;
+        if [core, bounds]
+            .iter()
+            .any(|b| !b.min.is_finite() || !b.max.is_finite())
+        {
+            return Err(GeomError::NonFinite {
+                what: "BVH query box",
+            });
+        }
+        if core.is_empty() || bounds.is_empty() {
+            return Ok(());
+        }
+        // A gap uses one subtraction, a square and at most two additions.
+        // Widen outward for those roundings and the radius square. At the
+        // limits of squared arithmetic retain the whole clipped set.
+        let limit = radius * radius;
+        if !limit.is_normal() {
+            return self.triangles_in_aabb(bounds, out);
+        }
+        let limit = limit * (1.0 + 16.0 * f64::EPSILON);
+        self.visit_candidates(
+            |b| {
+                if !packet::overlaps_nonempty(bounds, b) {
+                    return false;
+                }
+                let gap = (core.min - b.max).max(b.min - core.max).max(Point3::ZERO);
+                gap.length_squared() <= limit
+            },
+            |index| out.push(index),
+        );
+        packet::sort_candidates(out);
+        Ok(())
+    }
+
     /// Swept candidates restricted to triangle boxes that also intersect `bounds`.
     ///
     /// This equals filtering the sorted swept candidates by box intersection.
