@@ -386,6 +386,85 @@ mod tests {
     }
 
     #[test]
+    fn both_arms_must_leave_their_slots_before_crossing_the_hall() {
+        // The centre can leave each narrow slot straight ahead. The hall
+        // between them has just 0.08 radii of width left after both travel
+        // margins. Moving the far wall in closes it to guarded travel.
+        for (radius, offset) in [(1., 0.578), (1.5, 0.625)] {
+            let point = |x: f64, y: f64| {
+                if radius == 1. {
+                    [x, y]
+                } else {
+                    [-radius * y, radius * x]
+                }
+            };
+            for (width, stock) in [(0.4, false), (0.31, false), (0.4, true)] {
+                // A fleck at the left rim of the outgoing cut. Both ends
+                // of the extended chord are clear, but it cannot cross
+                // this stock unloaded or take a right-sided bite there.
+                let material = if stock {
+                    [(0.142, 0.992), (0.152, 0.992), (0.152, 1.01), (0.142, 1.01)]
+                } else {
+                    [(2., 2.), (3., 2.), (3., 3.), (2., 3.)]
+                };
+                let input = Input {
+                    radius,
+                    width_of_cut: 0.25 * radius,
+                    domain: vec![vec![
+                        point(-0.3, 0.055),
+                        point(offset, 0.055),
+                        point(offset, 0.4),
+                        point(offset + width, 0.4),
+                        point(offset + width, -4.4),
+                        point(offset, -4.4),
+                        point(offset, -4.055),
+                        point(-0.3, -4.055),
+                        point(-0.3, -3.945),
+                        point(offset, -3.945),
+                        point(offset, -0.055),
+                        point(-0.3, -0.055),
+                    ]],
+                    material: vec![material.map(|(x, y)| point(x, y)).to_vec()],
+                    cell: Some(0.01 * radius),
+                    min_clearing_width: None,
+                    link_clearance: Some(0.16 * radius),
+                };
+                let mut planner = prepare(&input, window(&input).unwrap(), 0.);
+                let from = point(0., 0.);
+                let to = point(0., -4.);
+                if stock {
+                    let landing = point(offset + width / 2., 0.);
+                    assert!(planner.available(&[from, from], 0.));
+                    assert!(planner.available(&[landing, landing], planner.guard()));
+                    assert!(!planner.available(&[from, landing], 0.));
+                }
+                planner.emit_continuous(motion(Kind::Cut, vec![point(-0.2, 0.), from]));
+                let head = [to, point(-0.2, -4.)];
+                let mut trial = Trial::new(&planner.material);
+                let dm = planner.distance_to_domain();
+                let control = Control {
+                    cancelled: &|| false,
+                    seconds: &|path, _| guide::length(path, false),
+                };
+                let join = planner
+                    .bridge(&head, &dm, 0., &mut trial, &control)
+                    .unwrap();
+                if width < 0.32 || stock {
+                    assert!(join.is_none());
+                    continue;
+                }
+                let join = join.expect("both slots open into a guarded crossing");
+                let (i, j) = join.travel.unwrap();
+                assert_eq!(join.path.first(), Some(&from));
+                assert_eq!(join.path.last(), Some(&to));
+                assert!(planner.available(&join.path, 0.));
+                assert!(planner.available(&join.path[i..=j], planner.guard()));
+                assert!(worst_turn(&join.path) >= CUT_COSINE);
+            }
+        }
+    }
+
+    #[test]
     fn short_approaches_check_the_full_chord_for_subcell_islands() {
         // Neither endpoint nor the midpoint touches this 0.05 mm island
         // between grid nodes. Check the air approach at both feed rates.

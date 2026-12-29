@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Which milling jobs need a new capability?](toolpath-capabilities/README.md) (Dec 29 2026) | All 23 offered methods, their limits and options, comparisons with other CAM systems and tests for proposed additions. |
 | [Chipwise and CAMlib on the same parts](kernel-comparison/README.md) (Dec 29 2026) | Which facing passes add coverage, why pocket cut length can mislead and how a finishing boundary changes edge stock. |
 | [Stock between passes](stock-bounds/README.md) and [coverage by several cuts](stock-union/README.md) (Dec 29 2026) | What CAMlib's enclosing intervals can tell us, where several Chipwise strokes prove a region clear and when a thin web must remain unresolved. |
 | [What drives long returns and rough-wall stock?](crossings/posted.md) (Dec 20 2026) | Checked approaches, chain ordering, placed STEP projection, circular entry and narrow cuts between engagement samples. |

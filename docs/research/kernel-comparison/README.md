@@ -224,6 +224,29 @@ first attempt. Changing the stay-down limit or price cannot recover
 those routes. A different exit might work, but it would need the same
 clearance and stock checks. Keep the transfer policy unchanged.
 
+#### Follow-up on 2026-12-29
+
+With `7ac903396` as the control, we changed how Adaptive finds a missing
+exit or approach. It probes straight ahead and along the tangents of a
+short turn for up to one cutter radius. Each new arm needs an unloaded
+sweep inside the cutting domain and a landing with travel clearance.
+
+Passes 87 and 88 stayed down in the released program. Same-level lifts
+fell from six to four, sharp joins from 24 to 18 and the time proxy from
+371.00 to 369.36 s. The domain blocked the sampled starts at 79. Stock
+blocked the first steps at 180 and prevented a guarded exit at 181.
+At 89 the planner now proposed a 31.81 mm return. The host applied the
+20 mm cap before pricing it. Both plain pockets and the sensor bracket
+retained byte-identical NC.
+
+On [Switchback](../../trials/channel-trials.md#switchback), uncapped
+**Stay low** took a 43.85 mm floor route around an island, removing four
+sharp turns but adding 4.04 modeled seconds. Automatic and Stay low with
+a 20 mm cap both lifted 2.4 mm. Replay found no collisions or gouge.
+Sampled coverage held, including the same 0.49 mm² of boss-pocket
+interior stock at Z8.2 on the 0.05 mm grid. Machine performance remains
+unmeasured.
+
 ## Parallel finishing
 
 Use the built-in [ball finish job](../../../crates/chipwise/tests/ball_finish.rs)

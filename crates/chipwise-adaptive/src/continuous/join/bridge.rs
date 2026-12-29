@@ -106,6 +106,66 @@ impl Planner {
         arms
     }
 
+    /// A short turn can finish inside the travel margin even though its
+    /// tangent leads into air. Look for the first guarded landing along
+    /// each tangent, including straight ahead. Keep both the turn and the
+    /// extension unloaded so this fallback cannot change the cutting front.
+    fn extend_release(
+        &self,
+        p: P,
+        outward: P,
+        control: &Control<'_>,
+    ) -> Result<Vec<Vec<P>>, String> {
+        let mut arms = Vec::new();
+        // Spend at most a radius per arm, probing at the guide pitch
+        // (at most 32 probes even when the caller refines the stock grid).
+        let step = self.cg.max(self.r / 32.);
+        let guard = self.guard();
+        let normal = [-outward[1], outward[0]];
+        for side in [1., -1.] {
+            let mut turn = vec![p];
+            // One guide step per 30 degree bend, up to a half turn.
+            for i in 0..=6 {
+                if i == 0 && side < 0. {
+                    continue;
+                }
+                control.check()?;
+                let (sin, cos) = chipwise_trig::sin_cos(i as f64 * std::f64::consts::PI / 6.);
+                let direction = offset([outward[0] * cos, outward[1] * cos], normal, side * sin);
+                let start = *turn.last().unwrap();
+                let next = offset(start, direction, step);
+                if !self.available(&[start, next], 0.) {
+                    if i == 0 {
+                        continue;
+                    }
+                    break;
+                }
+                let remaining = self.r - (turn.len() - 1) as f64 * step;
+                for j in 1..=32 {
+                    let distance = j as f64 * step;
+                    if distance > remaining {
+                        break;
+                    }
+                    let q = offset(start, direction, distance);
+                    if self.available(&[q, q], guard) {
+                        // Check the whole proposed chord. A blocked prefix
+                        // rules out every longer extension on this ray.
+                        if j == 1 || self.available(&[start, q], 0.) {
+                            let mut path = turn.clone();
+                            path.push(q);
+                            arms.push(path);
+                        }
+                        break;
+                    }
+                }
+                if i != 0 {
+                    turn.push(next);
+                }
+            }
+        }
+        Ok(arms)
+    }
+
     // Round a tight travel bend. Keep the end chords that attach this
     // proposal to the previous and next cuts unchanged.
     fn round_bends(&self, path: &[P]) -> Vec<P> {
@@ -178,8 +238,18 @@ impl Planner {
         let p = tail[tail.len() - 1];
         let prev = tail[tail.len() - 2];
         let q = points[0];
-        let exits = self.releases(p, unit(sub(p, prev)), Arm::Exit, trial);
-        let entries = self.releases(q, unit(sub(points[1], q)), Arm::Entry, trial);
+        let u = unit(sub(p, prev));
+        let mut exits = self.releases(p, u, Arm::Exit, trial);
+        if exits.is_empty() {
+            exits = self.extend_release(p, u, control)?;
+            if exits.is_empty() {
+                return Ok(None);
+            }
+        }
+        let mut entries = self.releases(q, unit(sub(points[1], q)), Arm::Entry, trial);
+        if entries.is_empty() {
+            entries = self.extend_release(q, unit(sub(q, points[1])), control)?;
+        }
         let (Some(a), Some(b)) = (exits.first(), entries.first()) else {
             return Ok(None);
         };
