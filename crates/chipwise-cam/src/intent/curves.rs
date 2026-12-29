@@ -146,7 +146,7 @@ pub struct ChamferIntent {
     pub mesh_reserve_mm: f64,
 }
 
-/// Planar engraving at tip depth, with independent, ordered strokes.
+/// Fixed-axis engraving at tip depth, with independent, ordered strokes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceIntent {
     pub frame: OperationFrame,
@@ -179,6 +179,15 @@ pub enum TraceDepth {
     },
     StockTop {
         stock_top_z: f64,
+        depth_mm: f64,
+    },
+    /// Receiver heights paired with the XY guide in the operation chart.
+    /// The tip runs depth_mm below them along minus the fixed tool axis.
+    Surface {
+        faces: Vec<u32>,
+        surface_z: Vec<f64>,
+        /// Extra stand-off from protected triangles, independent of the datum.
+        mesh_reserve_mm: f64,
         depth_mm: f64,
     },
     /// A part-space pick overrides a relative depth.

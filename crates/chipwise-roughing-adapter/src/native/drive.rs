@@ -688,6 +688,38 @@ pub(super) fn clear_above(
     above
 }
 
+/// Offer the descent, unloaded lateral approach and complete first pass as
+/// one unit. The judge can reject any leg without committing the approach.
+pub(super) fn enter(
+    site: Point,
+    level: &Level,
+    heights: Heights,
+    cut: &[Point],
+    mut offer: impl FnMut(&[PathPoint]) -> Result<(), usize>,
+) -> Result<PathPoint, &'static str> {
+    let depth = level.depth;
+    let choice = choose(None, site, depth, level, heights, None);
+    let mut why = "The assembly could not descend here.";
+    for way in choice.order(heights.rates) {
+        let mut path = choice.candidate(way).to_vec();
+        let descent = path.len();
+        if site != cut[0] {
+            path.push(at(cut[0], depth, MoveKind::Crossing));
+        }
+        let arrival = path.len();
+        path.extend(cut[1..].iter().map(|&p| at(p, depth, MoveKind::Cut)));
+        match offer(&path) {
+            Ok(()) => return Ok(*path.last().unwrap()),
+            Err(i) if i >= arrival => {
+                return Err("The first cutting pass failed the assembly or stock check.");
+            }
+            Err(i) if i >= descent => why = "The assembly could not reach the first cut at depth.",
+            Err(_) => {}
+        }
+    }
+    Err(why)
+}
+
 /// `clear_above` gives the lowest depth with a proven empty column up to
 /// the top of the range, or that top if the proof fails.
 /// `read_footprint` reads the judge's stock at the level for outside-only
@@ -706,6 +738,7 @@ pub(super) fn level<J: ?Sized>(
     tail: &mut Option<PathPoint>,
     heights: Heights,
     first_pass: usize,
+    first_accepted: bool,
     offer: &mut Offer<'_, J>,
 ) -> Result<Driven, String> {
     // A stopped judge has no answer. Leave the whole schedule unaccepted.
@@ -724,7 +757,7 @@ pub(super) fn level<J: ?Sized>(
     };
     let depth = level.depth;
     let mut entries = entries.into_iter().peekable();
-    let mut accepted = 0;
+    let mut accepted = usize::from(first_accepted);
     let mut missed = Vec::new();
     let mut skipped_orbits: Vec<Vec<Point>> = Vec::new();
     // Engagement assumes every earlier sweep. After a refusal
@@ -738,7 +771,7 @@ pub(super) fn level<J: ?Sized>(
     };
     // Whether the tool stands where the planner's own route to the next
     // pass begins.
-    let mut on_plan = false;
+    let mut on_plan = first_accepted;
     // Outside only, the stock's footprint on the level, read at the first
     // descent: the stock only shrinks after, so it stays conservative.
     let mut level_footprint: Option<Option<Region2>> = None;
@@ -746,6 +779,11 @@ pub(super) fn level<J: ?Sized>(
     // A terminal entry can follow the last pass.
     for (index, cut) in passes.into_iter().map(Some).chain([None]).enumerate() {
         check()?;
+        if first_accepted && index == 0 {
+            // The opening and this complete pass were accepted together.
+            debug_assert!(cut.is_some() && entries.peek().is_none_or(|e| e.before_pass > 0));
+            continue;
+        }
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
             check()?;
             on_plan = false;
@@ -1049,6 +1087,7 @@ mod tests {
             &mut tail,
             heights(),
             0,
+            false,
             &mut |_, _, path, _| {
                 let cut = path.iter().position(|p| p.kind == MoveKind::Cut).unwrap();
                 offers.push(path[cut..].iter().map(|p| p.xy()).collect::<Vec<_>>());
@@ -1084,6 +1123,7 @@ mod tests {
             &mut None,
             heights(),
             0,
+            false,
             &mut |_, _, path, pass| {
                 if pass == 0 {
                     return Ok(());
@@ -1181,6 +1221,7 @@ mod tests {
                 &mut None,
                 heights(),
                 0,
+                false,
                 &mut |_, _, _, _| {
                     calls.set(calls.get() + 1);
                     if calls.get() >= stop_at {
@@ -1583,6 +1624,7 @@ mod tests {
                 &mut None,
                 heights,
                 0,
+                false,
                 &mut |_, _, path, pass| {
                     if pass == 1 {
                         let floor = path.iter().all(|point| point.z_chart_depth == -5.0);
@@ -1640,6 +1682,7 @@ mod tests {
                 &mut None,
                 heights(),
                 0,
+                false,
                 &mut |_, _, path, _| {
                     let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) else {
                         return Ok(());
@@ -1741,6 +1784,7 @@ mod tests {
                 &mut None,
                 heights(),
                 0,
+                false,
                 &mut |_, _, path, _| {
                     if let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) {
                         if refuse_low && path[ramp - 1].z_chart_depth < top - 1e-6 {
@@ -1832,6 +1876,7 @@ mod tests {
             &mut None,
             heights,
             0,
+            false,
             &mut |stock, from, path, _| {
                 if cancelled {
                     return Err(0);
@@ -2070,6 +2115,7 @@ mod tests {
                 &mut None,
                 heights(),
                 0,
+                false,
                 &mut |_, from, path, _| {
                     let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) else {
                         return Ok(());

@@ -284,6 +284,11 @@ pub(crate) fn geometry(
         operation
     };
     if let Some(targets) = &operation.targets {
+        if !targets.trace_guide.is_empty() && operation.kind != OpKind::Trace {
+            return Err(
+                "An XY trace guide requires Trace. Remove the guide or change the method.".into(),
+            );
+        }
         if targets.empty {
             return Err("Select geometry for this toolpath.".into());
         }
@@ -332,6 +337,14 @@ pub(crate) fn geometry(
     {
         if !spec::targets::face_contours(operation.kind) {
             return Err(format!("{} does not accept Face Contours.", operation.kind));
+        }
+        if operation.kind == OpKind::Trace
+            && crate::spec::params::TRACE_DEPTH_FROM
+                .get(&operation.overrides)
+                .and_then(Value::as_str)
+                == Some("surface")
+        {
+            return Err("Remove Face Contours. Pick the receiving faces and guide edges separately for Project onto faces.".into());
         }
         if !targets.chains.is_empty()
             || targets.chain_source.is_some()

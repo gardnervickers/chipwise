@@ -217,6 +217,8 @@ setting pitch
 setting pitch_mm
 setting plunge
 setting plunge_mm_min
+setting preparedStart
+setting prepared_start
 setting profileStart
 setting ra
 setting radialEngagementPct
@@ -234,6 +236,8 @@ setting referenceDiameter
 setting reference_allowance_mm
 setting reference_corner_radius_mm
 setting reference_diameter_mm
+setting requirePreparedStart
+setting require_prepared_start
 setting reserveHoles
 setting reserve_holes
 setting restOverlap

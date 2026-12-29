@@ -15,7 +15,7 @@ mod plan;
 mod pocket;
 
 pub(crate) use arrival_gap::uncut_gaps;
-pub(crate) use plan::plan;
+pub(crate) use plan::{plan, plan_from};
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
 const WALL_MARGIN: f64 = 4.0 * SAG;

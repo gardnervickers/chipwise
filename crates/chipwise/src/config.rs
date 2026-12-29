@@ -2335,6 +2335,9 @@ pub fn has_explicit_targets(targets: &Value) -> bool {
         || targets["axial"].is_object()
         || targets["swarf"].is_object()
         || targets["faceContours"].is_object()
+        || targets["traceGuide"]
+            .as_array()
+            .is_some_and(|points| !points.is_empty())
         || targets["chainSource"].is_string()
         || [
             "faces",
@@ -2508,6 +2511,9 @@ fn seed_holding_tabs(op: &Operation, edit: &mut OpEdit) -> bool {
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     if fields::by_client(key).is_some_and(edits::holding_tab) {
         seed_holding_tabs(op, edit);
+    }
+    if key == fields::PREPARED_START.client {
+        reset_op_param(op, edit, fields::REQUIRE_PREPARED_START.client);
     }
     let contour_bottom = op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client;
     let companion = companion_key(key);

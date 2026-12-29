@@ -48,6 +48,7 @@ enum GeometryPurpose {
     RotaryFinish,
     Flank,
     WrappedFloor,
+    TraceGuide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -242,6 +243,7 @@ const WRAPPED_TRACE: GeometryRole = GeometryRole {
 };
 
 const TRACE: GeometryRole = GeometryRole {
+    purpose: Some(GeometryPurpose::TraceGuide),
     inputs: &[Chain, Faces, FaceContours],
     chain_extensions: true,
     ..WRAPPED_TRACE

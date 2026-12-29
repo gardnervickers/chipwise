@@ -1,5 +1,7 @@
 //! Authored tool-tip guide in the resolved operation chart.
 
+mod receiver;
+
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection};
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Point2, Point3, PointIn, Polyline2};
@@ -54,6 +56,24 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let invalid = |message: String| super::input_error(operation, message);
+        if input.geometry["projected"] == true {
+            if !input.geometry["target_faces"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+            {
+                return Err(invalid(
+                    "Pick the receiving faces for Project onto faces.".into(),
+                ));
+            }
+            if !input.geometry["trace_chains"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+            {
+                return Err(invalid(
+                    "Add a trace guide by picking edges or drawing at least two XY points.".into(),
+                ));
+            }
+        }
         let resolved = input.frame.clone().map_err(invalid)?;
         let tool = input.require_tool_id("Select a cutter for this trace")?;
         let calculated = operation.calculated();
@@ -120,6 +140,11 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        let projected =
+            TRACE_DEPTH_FROM.decode(parameter(operation, &TRACE_DEPTH_FROM)) == Some("surface");
+        if projected != (input.geometry["projected"] == true) {
+            return Err(invalid("Project onto faces needs receiving faces and a directed trace guide. Check the geometry.".into()));
+        }
         let strokes = if input.geometry.get("points").is_some() {
             // Authored chart points from a template.
             let points: Vec<[f64; 2]> = serde_json::from_value(input.geometry["points"].clone())
@@ -139,19 +164,27 @@ impl NextPlanner for Planner {
             let from = match parameter(operation, &TRACE_DEPTH_FROM) {
                 None => "edge",
                 value => TRACE_DEPTH_FROM.decode(value).ok_or_else(|| {
-                    invalid("Trace depth must be from the picked edge or the stock top".into())
+                    invalid(
+                        "Choose a picked edge, stock top or surface projection for Trace depth"
+                            .into(),
+                    )
                 })?,
             };
-            let depth = match parameter(operation, &TRACE_DEPTH) {
-                None => match from {
-                    "stock_top" => DEFAULT_STOCK_TOP_DEPTH_MM,
-                    _ => 0.0,
-                },
-                value => TRACE_DEPTH
-                    .decode(value)
-                    .filter(|depth| *depth >= 0.0)
-                    .ok_or_else(|| invalid("Trace depth must not be negative".into()))?,
-            };
+            let depth =
+                match parameter(operation, &TRACE_DEPTH) {
+                    None => match from {
+                        "stock_top" => DEFAULT_STOCK_TOP_DEPTH_MM,
+                        "surface" => return Err(invalid(
+                            "Set the trace depth below the receiving faces along the tool axis."
+                                .into(),
+                        )),
+                        _ => 0.0,
+                    },
+                    value => TRACE_DEPTH
+                        .decode(value)
+                        .filter(|depth| *depth >= 0.0)
+                        .ok_or_else(|| invalid("Trace depth must not be negative".into()))?,
+                };
             let stock_top = input.operation_setup["stock"]["max"][2]
                 .as_f64()
                 .ok_or_else(|| invalid("The setup stock has no top height".into()))?;
@@ -163,6 +196,12 @@ impl NextPlanner for Planner {
                         .ok_or_else(|| invalid("The picked trace depth needs X, Y and Z".into()))?,
                 ),
             };
+            if projected && depth_to.is_some() {
+                return Err(invalid(
+                    "Clear the picked depth and set a numeric axial depth for Project onto faces."
+                        .into(),
+                ));
+            }
             let to_chart = resolved.frame.inverse();
             let chains = resolved_strokes(input.geometry, |point| {
                 to_chart.apply_point(PointIn::new(point)).into_inner()
@@ -177,6 +216,7 @@ impl NextPlanner for Planner {
                 let high = points.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
                 let reference = match from {
                     "stock_top" => stock_top,
+                    "surface" => low,
                     "edge" => {
                         if high - low > EDGE_LEVEL_TOLERANCE_MM {
                             return Err(invalid(format!(
@@ -188,7 +228,8 @@ impl NextPlanner for Planner {
                     }
                     _ => {
                         return Err(invalid(
-                            "Trace depth must be from the picked edge or the stock top".into(),
+                            "Choose a picked edge, stock top or surface projection for Trace depth"
+                                .into(),
                         ));
                     }
                 };
@@ -200,6 +241,19 @@ impl NextPlanner for Planner {
                             .into_inner()
                             .z,
                         TraceDepth::Point { part_point },
+                    ),
+                    None if projected => (
+                        low - depth,
+                        TraceDepth::Surface {
+                            faces: serde_json::from_value(input.geometry["target_faces"].clone())
+                                .map_err(|_| invalid("Re-pick the receiving faces.".into()))?,
+                            surface_z: points.iter().map(|p| p.z).collect(),
+                            mesh_reserve_mm: input.part.mesh["deflection_mm"]
+                                .as_f64()
+                                .filter(|mm| mm.is_finite() && *mm >= 0.)
+                                .unwrap_or(0.),
+                            depth_mm: depth,
+                        },
                     ),
                     None if from == "stock_top" => (
                         reference - depth,
@@ -255,7 +309,7 @@ impl NextPlanner for Planner {
                 .map(|stroke| stroke.cut_z)
                 .reduce(f64::min)
                 .expect("nonempty trace");
-            let pattern = Engraving(
+            let engraving = Engraving(
                 target
                     .strokes
                     .iter()
@@ -263,7 +317,16 @@ impl NextPlanner for Planner {
                         // Picked edges prepare their own entry inside the authorized groove unless leads are specified.
                         let enter = !leads_set && !matches!(stroke.depth, TraceDepth::Floor);
                         Trace {
-                            path: TracePath::Continuous(stroke.guide.clone()),
+                            path: match &stroke.depth {
+                                TraceDepth::Surface { surface_z, .. } => {
+                                    let low = surface_z.iter().copied().fold(f64::INFINITY, f64::min);
+                                    TracePath::Projected {
+                                        guide: stroke.guide.clone(),
+                                        rises: surface_z.iter().map(|z| z - low).collect(),
+                                    }
+                                }
+                                _ => TracePath::Continuous(stroke.guide.clone()),
+                            },
                             start_level: stroke.start_z,
                             final_level: stroke.cut_z,
                             stepdown,
@@ -274,6 +337,20 @@ impl NextPlanner for Planner {
                     })
                     .collect(),
             );
+            let guarded;
+            let pattern: &dyn chipwise_camcore::pattern::Pattern =
+                if let TraceDepth::Surface { faces, mesh_reserve_mm, .. } = &target.strokes[0].depth {
+                    guarded = receiver::OnFaces {
+                        engraving,
+                        mesh: input.part_mesh().map_err(invalid)?,
+                        faces,
+                        mesh_reserve: *mesh_reserve_mm,
+                        axis: target.frame.axis,
+                    };
+                    &guarded
+                } else {
+                    &engraving
+                };
             let mut links = link_options();
             links.transfers.full_retract_between_pieces = target.separate_chains;
             let lead_record = leads_set.then(|| {
@@ -288,7 +365,7 @@ impl NextPlanner for Planner {
                     tool: ToolId(tool.into()),
                     chart: &target.frame.chart(),
                     region: None,
-                    pattern: &pattern,
+                    pattern,
                     policy: &target.frame.policy(),
                     // The tip runs the guide exactly; the groove is authorized.
                     projection: Projection::CheckOnly,
@@ -310,6 +387,9 @@ impl NextPlanner for Planner {
                 },
                 links,
             )?;
+            if projected && !planned.fixture_leftovers.is_empty() {
+                return Err(invalid("A fixture obstructs part of the projected mark. Move the guide or change the setup.".into()));
+            }
             planned.spindle_rpm = Some(rpm);
             planned
                 .record

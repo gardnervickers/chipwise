@@ -360,6 +360,22 @@ const COMMON: &[(&Setting, Card)] = &[
     (&BOUNDARY_CONTAINMENT, BOUNDARY_TOOL_HELP),
     (&BOUNDARY_OFFSET, BOUNDARY_OFFSET_HELP),
     (
+        &PREPARED_START,
+        Card(
+            "Prepared start",
+            "",
+            "Pick the centre of a drilled or milled opening, or enter its part coordinates. Adaptive follows the tool axis to the first cutting level. The point sets the lateral position. If the approach is blocked, Adaptive reports why and uses automatic entry.",
+        ),
+    ),
+    (
+        &REQUIRE_PREPARED_START,
+        Card(
+            "Require this start",
+            "",
+            "Refuse the operation unless the cutter, shank and holder can enter here and reach the first cut. Prepare the opening first and allow for the drill point. Later entries stay automatic.",
+        ),
+    ),
+    (
         &OUTSIDE_ONLY,
         Card(
             "Outside entry only",
@@ -653,7 +669,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Trace depth reference",
             "traceDatum",
-            "Picked edge follows the height of the guide. Stock top uses a common level. Depth is measured down from the chosen reference.",
+            "Picked edge uses the guide height. Stock top uses a common level. Project onto faces follows the selected surfaces, looking down the tool axis. Set the axial tip depth in Heights. Line width can vary with slope. Projected ramps descend relative to the surface profile. Downhill travel increases the actual Z slope.",
         ),
     ),
     (

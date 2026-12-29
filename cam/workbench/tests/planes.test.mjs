@@ -207,3 +207,12 @@ test('a partial path explains the actual first refusal in the setup frame even w
   assert.deepEqual(firstCutGap({...omitted,xyzPart:[3,NaN,2]}, flipped), {reason, location:''});
   assert.equal(firstCutGap({tracesPart:[{tips:[[4,2,1]]}]}, flipped), null);
 });
+
+test('only a fallback explains the missed opening on the toolpath row', () => {
+  const site = [12, -4, -2.5];
+  assert.deepEqual(pathNotes({roughingStart:{site, fallbackReason:null}}), []);
+  const fallbackReason = 'Check the depth of the opening.';
+  const [note] = pathNotes({roughingStart:{site, fallbackReason}});
+  assert.equal(note.title, 'Automatic entry used');
+  assert.match(note.detail, /Z-2.5.*Check the depth/);
+});

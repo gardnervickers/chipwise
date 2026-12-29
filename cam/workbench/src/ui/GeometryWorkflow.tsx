@@ -20,6 +20,7 @@ import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
 import { AxialGeometry } from './AxialGeometry.tsx';
 import { GroupAllowances } from './GeometryGroups.tsx';
+import { TraceGuide } from './TraceGuide.tsx';
 import { SwarfGuides } from './SwarfGeometry.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { ResetButton, type FieldCtx } from './fields/Fields.tsx';
@@ -75,8 +76,8 @@ const roleIcon = {
   limit:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M7 7h10v10H7z',
 };
 
-function GeometryRoleCard({op, role, title, summary, defaultOpen = false, picking = false, children}: {
-  op: any, role: keyof typeof roleIcon, title: string, summary: string, defaultOpen?: boolean, picking?: boolean, children: ComponentChildren,
+function GeometryRoleCard({op, role, title, summary, compact, defaultOpen = false, picking = false, children}: {
+  op: any, role: keyof typeof roleIcon, title: string, summary: string, compact?: string, defaultOpen?: boolean, picking?: boolean, children: ComponentChildren,
 }) {
   const id = useId();
   const [open, setOpen] = useState(defaultOpen);
@@ -90,7 +91,8 @@ function GeometryRoleCard({op, role, title, summary, defaultOpen = false, pickin
       aria-label={title} aria-describedby={`${id}-summary`} onClick={toggle}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={roleIcon[role]} /></svg>
       <strong>{title}</strong>
-      <span class="geometry-role-value" id={`${id}-summary`} title={summary}>{summary}</span>
+      <span class="geometry-role-value" id={`${id}-summary`} title={summary}
+        style={compact ? {whiteSpace:'normal', textAlign:'right', overflowWrap:'anywhere'} : undefined}>{compact || summary}</span>
       <span class="geometry-role-glyph" aria-hidden="true">{open ? '−' : '+'}</span>
     </button>
     <div id={id} class="geometry-role-body" hidden={!open}>{children}</div>
@@ -115,7 +117,12 @@ function Selection({op, role, showMethods, setShowMethods, children}: {
   const {scope, whole} = selectionScope(op);
   const area = scope.id === 'setup-model' && geometryWorkflow(op).stockOutline;
   const {heading, band} = selectionMeaning(role, op.params);
-  const help = role.purpose === 'surface' ? {
+  const help = role.purpose === 'traceGuide' ? {
+    title:heading!,
+    text:stateOf(op.params?.depthFrom).value === 'surface'
+      ? 'Pick the receiving faces. Use a chain or draw a guide. Projection stops at openings, folds and hidden faces. Split the guide or change the tool axis to resolve these.'
+      : 'Edges follow a directed chain. Faces and Face Contours follow their borders. Choose Project onto faces to engrave a separate guide on a curved surface.',
+  } : role.purpose === 'surface' ? {
     title:heading!, figure:'surfaceSelection',
     text:'Pick faces for cutter contact. The tip can travel beyond a tilted face. Use Edges to keep the cutter inside a closed outline. Use Face Contours to replace previous picks with projected borders.',
   } : role.purpose === 'floor' ? {
@@ -170,15 +177,16 @@ function ItemChoices({op, role, disabled, section}: {op: any, role: GeometryRole
   const targets = targetsOf(op);
   const busy = Boolean(disabled || draft || geometrySaving(op));
   const linked = typeof targets.chainSource === 'string';
-  const allowed = addChoices(role);
+  const projected = role.purpose === 'traceGuide' && stateOf(op.params?.depthFrom).value === 'surface';
+  const allowed = addChoices(role).filter(k => !projected || k !== 'faceContours');
   const choices = (['faces', 'chain', 'faceContours'] as const)
     .filter(kind => allowed.includes(kind) && (!section || (section === 'faces') === (kind === 'faces')));
   return <>{choices.map((kind) =>
-    <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && linked}
+    <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && (linked || Boolean(targets.traceGuide?.length))}
       aria-describedby={role.inputs.includes('faceContours') ? `selection-${op.id}` : undefined}
       title={kind === 'chain' && !role.inputs.includes('faceContours') && role.chainKinds?.length === 1 ? `Pick edges to form ${role.chainKinds[0] === 'closed' ? 'a closed contour' : 'an open chain'}` : undefined}
       onClick={() => choosePicking(op, kind)}>
-      {itemLabel(role, kind)}
+      {projected ? kind === 'faces' ? 'Receiving faces' : 'Guide edges' : itemLabel(role, kind)}
     </button>)}</>;
 }
 
@@ -187,7 +195,7 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
   const known = geometryKnown(op);
   const sets = draft && draft.kind !== 'chain' ? faceSources(S.job?.setups ?? [], op.id, known.faces) : [];
   return <GeometryEditor boundary={boundaryOf(op)} faceSources={sets} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={known}
-    sources={chainRoles ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} onWallRun={(run) => chooseWallRun(op.id, run)}
+    sources={chainRoles || targetsOf(op).traceGuide?.length ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} onWallRun={(run) => chooseWallRun(op.id, run)}
     onWallPicking={canPickWallRun(op) ? (enabled) => setWallPicking(op, enabled) : undefined}
     meaning={selectionMeaning(geometryWorkflow(op).primary, op.params)} faceDetail={(ids) => geometryFaceDetail(op, ids)}
     saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
@@ -377,10 +385,14 @@ function PrimarySelection({op, w}: EditorProps) {
   const featureSummary = featureChips.length === 1 && !faceSets.length && !chains.length ? featureChips[0].name : '';
   const draft = geometryEditor(op).draft;
   const choosing = featuresLive(op) || geometryLive(op);
+  const projected = role.purpose === 'traceGuide' && stateOf(op.params?.depthFrom).value === 'surface';
+  const linkedChains = projected ? chains.length : 0;
+  const compact = projected && !draft && !featureSummary
+    ? geometryWords(targets, {compact:true, linkedChains}) : undefined;
   const summary = whole && !showMethods ? scope.label : draft ? 'Selection pending'
-    : featureSummary || geometryWords(targets) || (Array.isArray(targets.filter) ? targets.filter.join(', ') : targets.filter)
+    : featureSummary || geometryWords(targets, {linkedChains}) || (Array.isArray(targets.filter) ? targets.filter.join(', ') : targets.filter)
       || 'Pick on model';
-  return <GeometryRoleCard op={op} role="area" title={meaning.heading ?? role.label} summary={summary} defaultOpen picking={choosing}>
+  return <GeometryRoleCard op={op} role="area" title={meaning.heading ?? role.label} summary={summary} compact={compact} defaultOpen picking={choosing}>
     <Selection op={op} role={role} showMethods={showMethods} setShowMethods={setShowMethods}>
       {modes.length > 0 && <SelectChoice op={op} label={modes.length === 1 && modes[0] === 'pockets' ? modeLabel(modes[0]) : 'Select'} pressed={featuresLive(op) || !drafting(op) && Boolean(targets.features?.length || targets.edges?.length)} />}
       <ItemChoices op={op} role={role} section={split ? 'faces' : undefined} disabled={guideInUse && !w.wallsWithGuides} />
@@ -404,6 +416,7 @@ function PrimarySelection({op, w}: EditorProps) {
         onClick={() => choosePicking(op, 'chain')}>Pick {guides[chains.length].toLowerCase()}</button>
     </div>}
     <Items op={op} chainRoles={guides.length ? guides : undefined} chainTitle={w.rotaryBoundary?.label} />
+    {role.purpose === 'traceGuide' && <TraceGuide key={op.id} op={op} disabled={busy} />}
     {guides.length > 0 && <SwarfGuides key={op.id} op={op} disabled={busy} />}
   </GeometryRoleCard>;
 }

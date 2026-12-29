@@ -7,7 +7,9 @@ mod guide;
 mod link;
 
 use bitmap::Bitmap;
-pub use continuous::{TransitCost, continuous_width, plan_continuous, plan_with_entry_error};
+pub use continuous::{
+    TransitCost, continuous_width, plan_continuous, plan_from_opening, plan_with_entry_error,
+};
 pub use field::P;
 use field::{Domain, Field, distance};
 use guide::Guide;

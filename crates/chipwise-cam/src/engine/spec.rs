@@ -833,6 +833,8 @@ static SPECS: &[StrategySpec] = &[
                     &BOUNDARY_CONTAINMENT,
                     &BOUNDARY_OFFSET,
                     &RESERVE_HOLES,
+                    &PREPARED_START,
+                    &REQUIRE_PREPARED_START,
                     &OUTSIDE_ONLY,
                     &RAMP_ANGLE,
                     &ADAPTIVE_TRAVERSAL,

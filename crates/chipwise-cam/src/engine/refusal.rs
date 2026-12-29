@@ -122,6 +122,11 @@ impl NextPlanError {
                             }) => format!(
                                 "Incoming stock stands {height:.1} mm above the tool tip at this entry point."
                             ),
+                            // Patterns can refuse an authored entry before the
+                            // general linker runs. Preserve their operator advice.
+                            None if source.stage == chipwise_camcore::pipeline::Stage::Pattern => {
+                                message.to_owned()
+                            }
                             _ => String::new(),
                         };
                         ("entry_blocked", detail)

@@ -597,6 +597,12 @@ impl PlannedOperation {
         self
     }
 
+    /// Publish only the branch retained by the prepared motion judge.
+    pub fn with_roughing_start(mut self, used: spec::adaptive::StartUse) -> Self {
+        self.execution_mut().readouts["roughingStart"] = serde_json::json!(used);
+        self
+    }
+
     /// Report the orders used by this path without replacing the requested order.
     pub fn with_roughing_order(mut self, used: spec::adaptive::TraversalUse) -> Self {
         self.execution_mut().readouts["roughingOrder"] = serde_json::json!(used);

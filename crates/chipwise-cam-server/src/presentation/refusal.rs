@@ -38,6 +38,12 @@ fn checked_contact(diagnostic: &Value, obstacle: &str, location: &str) -> Option
     ))
 }
 
+/// The pattern can reject an authored entry before any linking attempt.
+/// Preserve its operator-facing detail in both the pane and the issue list.
+pub(crate) fn pattern_entry_advice(diagnostic: &Value) -> bool {
+    diagnostic["stage"] == "Pattern" && diagnostic["detail"].as_str().is_some_and(|s| !s.is_empty())
+}
+
 /// Explain a known entry blocker and any measured stock height.
 pub(crate) fn entry_detail(
     block: Option<&str>,
@@ -109,6 +115,14 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             };
             actions.push(json!({"label":label,"patch":{"reset":keys}}));
             "Invalid saved selection"
+        }
+        "entry_blocked" if pattern_entry_advice(diagnostic) => {
+            if kind == chipwise_cam::spec::adaptive::KIND {
+                use chipwise_cam::spec::settings::{OUTSIDE_ONLY, PREPARED_START};
+                actions.push(field("Review prepared start…", PREPARED_START.client));
+                actions.push(field("Review outside entry…", OUTSIDE_ONLY.client));
+            }
+            "No clear approach to the cut"
         }
         "entry_blocked" => {
             let stock = diagnostic["stockAboveTipMm"]
@@ -698,6 +712,18 @@ mod tests {
         ] {
             let info = refusal(&json!({"status":"refused","reason":reason}), "x", &labels);
             assert_eq!(info["title"], title, "{reason}");
+        }
+    }
+
+    #[test]
+    fn pattern_entry_advice_survives_with_or_without_a_location() {
+        let advice = "The selected entry rule leaves no approach. Review the entry rule.";
+        let labels = DiagnosticLabels::new(None, None);
+        for at in [Value::Null, json!({"frame":"setup","xyz":[1.,2.,3.]})] {
+            let outcome = json!({"diagnostic":{"code":"entry_blocked","stage":"Pattern","detail":advice,"at":at}});
+            let info = refusal(&outcome, chipwise_cam::spec::adaptive::KIND, &labels);
+            assert_eq!(info["detail"], advice);
+            assert_eq!(info["at"], at);
         }
     }
 

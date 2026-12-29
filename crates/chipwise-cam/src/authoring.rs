@@ -777,6 +777,9 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
             if unresolved.face_contours.is_some() {
                 entry.face_contours = unresolved.face_contours;
             }
+            if !unresolved.trace_guide.is_empty() {
+                entry.trace_guide = unresolved.trace_guide;
+            }
             if unresolved.swarf.is_some() {
                 entry.swarf = unresolved.swarf;
             }
@@ -834,6 +837,11 @@ fn split_targets(
         &mut moved
     };
     contour_target.face_contours = targets.face_contours;
+    if kind == Some(spec::OpKind::Trace) {
+        kept.trace_guide = targets.trace_guide;
+    } else {
+        moved.trace_guide = targets.trace_guide;
+    }
     if kind == Some(spec::OpKind::SwarfFinish) {
         kept.swarf = targets.swarf;
     } else {

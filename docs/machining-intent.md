@@ -127,7 +127,7 @@ and projection types.
 | Tap and thread mill | Pilot, major diameter, pitch, hand, full form and lead travel | Synchronized motion, radial infeed and spring laps |
 | 2D Contour | Directed guides and cutter side, local wall intervals or profile heights, starting stock, final offset, floor clearance, direction, compensation, spring passes and holding tabs where applicable | Radial and axial subdivision, seams, lead trials and reachable spans |
 | Facing, flat finish and slot | Top, selected plane or slot endpoints, boundaries, end conditions, retained wall and floor stock | Coverage, row ordering, passes, entry and island navigation |
-| Chamfer and trace | Contours, side, edge section or stroke depth, depth reference and stock offsets | Compensation, pass subdivision, approach and collision trimming |
+| Chamfer and trace | Contours, side, edge section or stroke depth, depth reference, projected guide and receiving faces, stock offsets | Compensation, pass subdivision, approach and collision trimming |
 | Parallel, waterline, steep and shallow, scallop and swarf | Contact surfaces, containment, slope and depth band, normal or flank offset and quality objective | Contact sampling, step adaptation, guide construction, tilt and joins |
 | Roughing | Depth-dependent removal footprint and stops, protected surfaces, keep-outs, retained stock and access constraints | Continuous front propagation, traversal, successive level stock, reachability and revisits |
 | Rest roughing, rest finishing and pencil | Selected domain, reference cutter or stock basis, residual thresholds and final allowance | Which uncut regions qualify at each stage, contact and engagement |

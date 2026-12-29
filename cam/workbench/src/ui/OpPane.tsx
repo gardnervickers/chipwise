@@ -26,7 +26,7 @@ import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, isGeometrySwitch, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
-import { partScene, surfaceGroupRole, wrappedEndPicks } from '../app/geometry.ts';
+import { geometryWorkflow, partScene, surfaceGroupRole, wrappedEndPicks } from '../app/geometry.ts';
 import { wrappedExtent } from '../lib/geometryEdit.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
@@ -324,6 +324,12 @@ export function OpPane({op: raw}: {op: any}) {
   const currentPath = current && op.status === 'generated';
   const gaps = current && inspectCutGaps(op);
   if (currentPath) {
+    const opening = op.readouts?.roughingStart;
+    if (opening && !opening.fallbackReason && values.preparedStart) {
+      const [x, y, z] = opening.site;
+      const resultLine = `Entered at operation X${num(x, 3)} Y${num(y, 3)} Z${num(z, 3)} mm.`;
+      values.preparedStart = {...values.preparedStart, resultLine};
+    }
     const order = values.traversal;
     if (order && op.readouts?.roughingOrder) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
     // Keep the outcome beside both inputs. The bottom reference can be on
@@ -396,9 +402,12 @@ export function OpPane({op: raw}: {op: any}) {
       const surfaceSettings = surfaceGroupRole(op)?.membership === 'modelFaces'
         ? rest.filter(f => f.family === 'geometry') : [];
       const switches = rest.filter(f => !surfaceSettings.includes(f) && isGeometrySwitch(f));
-      const otherFields = rest.filter(f => !switches.includes(f) && !surfaceSettings.includes(f));
+      const datum = geometryWorkflow(op).primary?.purpose === 'traceGuide'
+        ? rest.filter(f => f.family === 'geometry' && !switches.includes(f)) : [];
+      const otherFields = rest.filter(f => !switches.includes(f) && !surfaceSettings.includes(f) && !datum.includes(f));
       body = <>
         {tilts && <Direction op={op} />}
+        {datum.length > 0 && <div class="sec">{fields(datum)}</div>}
         <GeometryWorkflow key={op.kind} op={op}
           switches={switches.map(field => ({field, state:stateOf(values[field.key]), onEdit}))}
           surfaceSettings={surfaceSettings.length > 0 && <div class="sec">{fields(surfaceSettings)}</div>} />

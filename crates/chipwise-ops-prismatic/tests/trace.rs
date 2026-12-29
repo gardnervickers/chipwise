@@ -498,3 +498,96 @@ fn trace_rejects_ascending_levels_with_a_location() {
     assert_eq!(error.kind, PlanErrorKind::InvalidInput);
     assert_eq!(error.location, Some(Point3::new(-LINE_END, 0.0, DATUM)));
 }
+
+/// Only the requested guide and cutter set the permission. Challenge it
+/// with separate swept motions, without ever generating a pass.
+#[test]
+fn projected_trace_does_not_authorize_a_shifted_or_deeper_chord() {
+    use chipwise_camcore::pattern::{Pattern, PatternCtx};
+    use chipwise_contact::{LinearMove, SweepOptions, SweepStatus, ToolPose, swept_gouge};
+    use chipwise_geom::{Polyline2, Unit3};
+    use chipwise_ops_prismatic::trace::{Engraving, TracePath};
+
+    let case = Shape::Line.case("");
+    let tool = case.tools[0].assembly().unwrap();
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let guide = Polyline2::new(vec![
+        Point2::new(-LINE_END, 0.75),
+        Point2::new(LINE_END, 0.75),
+    ])
+    .unwrap();
+    let request = Engraving(vec![Trace {
+        path: TracePath::Projected {
+            guide,
+            rises: vec![0., 0.2],
+        },
+        start_level: 0.,
+        final_level: -0.4,
+        ..Shape::Line.trace()
+    }]);
+    let permission = |cutter: &chipwise_cutter::Cutter| {
+        request
+            .authorized_removal(&PatternCtx {
+                op: &OpId(OP.into()),
+                chart: &chart,
+                region: None,
+                cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: -0.4,
+                cancellation: &Default::default(),
+            })
+            .unwrap()
+    };
+    // A cylindrical maximum-radius permission would miss both of
+    // these violations at the narrow end of a profiled cutter.
+    use chipwise_cutter::{Cutter, CutterShape};
+    for shape in [
+        CutterShape::Chamfer {
+            diameter: 2.5,
+            tip_diameter: 0.2,
+            half_angle: std::f64::consts::FRAC_PI_4,
+        },
+        CutterShape::Bull {
+            diameter: 2.5,
+            corner_radius: 0.8,
+        },
+    ] {
+        let cutter = Cutter::new(shape, 2.).unwrap();
+        let allowed = permission(&cutter);
+        assert!(!allowed.contains(Point3::new(0., 1.8, -0.28)));
+        for x in [-LINE_END, 0., LINE_END] {
+            let tip = -0.3 + x * 0.1 / LINE_END;
+            for z in [0., 0.02, 0.5, 1.2] {
+                let radius = cutter.profile().radius_at(z).unwrap();
+                for i in 0..36 {
+                    let (sn, cs) = (i as f64 * TAU / 36.).sin_cos();
+                    let p = Point3::new(x + radius * cs, 0.75 + radius * sn, tip + z);
+                    assert!(allowed.contains(p), "{p:?}");
+                }
+            }
+        }
+    }
+    let volumes = permission(tool.cutter());
+    let mut scene = ClearanceScene::new();
+    scene.add_part("plate", &case.part, 0., 0.).unwrap();
+    scene.set_authorized_removal(volumes);
+    let allowed = |y, dz| {
+        let pose = |x, z| ToolPose {
+            tip: Point3::new(x, y, z),
+            axis: Unit3::Z,
+        };
+        let chord =
+            LinearMove::new(pose(-LINE_END, -0.4 + dz), pose(LINE_END, -0.2 + dz), &tool).unwrap();
+        matches!(
+            swept_gouge(&scene, &tool, &chord, SweepOptions::default())
+                .unwrap()
+                .status,
+            SweepStatus::Clear
+        )
+    };
+    assert!(allowed(0.75, 0.));
+    assert!(!allowed(0.75, -0.2));
+    assert!(!allowed(0.30, 0.));
+}

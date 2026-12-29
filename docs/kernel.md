@@ -371,6 +371,20 @@ lower peak contact with more short moves, longer planning time and a little
 more material left. Compare at the same allowances and depth. A lower
 contact peak alone cannot predict the cycle time.
 
+**Linking → Prepared start** lets you pick a pilot hole or milled opening.
+Pick a hole centre, a point on the part, or type part X, Y, Z in mm.
+The tool axis through that point sets the location. The first cutting
+level sets entry depth. Adaptive checks the incoming stock, cutter, shank
+and holder, then proposes a straight move at depth to the first cut.
+Leave room for stock sampling and the cone of a pointed drill.
+
+The pick is a preference. Linking reports the resolved position and
+explains any automatic fallback. **Require this start** blocks the operation
+if the approach cannot be proved. The opening can come from any preceding
+cut. Moving the preparation later can invalidate it. Later entries stay
+automatic. Clear the point to remove both settings. Turn off **Outside
+entry only** before selecting an opening.
+
 **Linking → No-engagement feed** sets the speed of a clear return at cutting
 depth. Leaving it blank follows the fastest of cutting, lead-in and lead-out.
 Adaptive rolls into and out of the cut at cutting feed, so the default follows

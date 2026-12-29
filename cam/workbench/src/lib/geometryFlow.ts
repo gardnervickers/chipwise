@@ -8,7 +8,7 @@ export interface GeometryRole {
   id: string;
   label: string;
   inputs: string[];
-  purpose?: 'surface' | 'floor' | 'profile' | 'rotaryBand' | 'rotaryFinish' | 'flank' | 'wrappedFloor';
+  purpose?: 'surface' | 'floor' | 'profile' | 'rotaryBand' | 'rotaryFinish' | 'flank' | 'wrappedFloor' | 'traceGuide';
   min: number;
   max?: number;
   maxFacesWithChains?: number;
@@ -50,6 +50,9 @@ export const addChoices = (role: GeometryRole | undefined): ItemKind[] =>
 // on the button, under the cursor, and once the selection has been saved.
 export function selectionMeaning(role: GeometryRole | undefined, params: any) {
   const purpose = role?.purpose;
+  if (purpose === 'traceGuide' && stateOf(params?.depthFrom).value === 'surface') {
+    return {purpose, name:'Receiver', heading:'Projected trace', action:'Receive the mark', boundary:'Trace the guide', band:false, boundaryProblem:null};
+  }
   const clips = purpose === 'rotaryFinish' && stateOf(params?.rotaryLayout).value === 'along'
     && stateOf(params?.linking).value === 'zigzag';
   const band = purpose === 'rotaryBand' || purpose === 'rotaryFinish' && !clips;

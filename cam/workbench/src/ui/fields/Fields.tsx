@@ -89,6 +89,8 @@ function readoutOf(state: any) {
 
 export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}): VNode {
   const id = `f-${ctx.scope}-${field.key}`;
+  const [failedPoint, setFailedPoint] = useState<string | null>(null);
+  const pointError = failedPoint !== null && failedPoint === JSON.stringify(state.value ?? null);
   const [rejected, setRejected] = useState<{text: string, message: string, max: number} | null>(null);
   const bad = rejected?.max === state.max ? rejected : null;
   const value = state.value;
@@ -102,7 +104,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
     ctx.warningsBelow && state.valid !== false && state.warning && id + '-warning'].filter(Boolean).join(' ') || undefined;
   const label = <><label for={id} title={title}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>{help}</>;
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
-  const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
+  const wide = Boolean(field.wide || field.precisePoint || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
   const cls = cx('fld', wide && 'wide', override && 'override', (state.valid === false || bad) && 'invalid');
   // Keep the same input and label association while the first values load.
   if (state.awaitingInitialValue && (widget || !['choice', 'number', 'bool'].includes(field.type))) {
@@ -121,14 +123,28 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
     const name = field.label.toLowerCase();
     const action = active ? `Cancel picking ${name}` : `${point ? 'Replace' : 'Pick'} ${name}`;
     return <div class={cls}>{label}<div class="ctl">
-      <output id={id} class="ro" aria-describedby={description} title={text || undefined}>{text || 'Automatic'}</output>
+      {field.precisePoint ? <Input id={id} disabled={!editable} value={point?.join(', ') ?? ''}
+        title={text || 'Part X, Y, Z in mm'} aria-describedby={description} aria-invalid={pointError}
+        placeholder="Auto · part X, Y, Z (mm)" onCommit={(raw) => {
+          const parts = raw.trim().split(/\s*,\s*|\s+/);
+          const coords = parts.map(Number);
+          const invalid = !!raw.trim() && (parts.some(p => !p) || !finishPoint(coords));
+          setFailedPoint(invalid ? JSON.stringify(value ?? null) : null);
+          if (invalid) return false;
+          if (active) ctx.onValuePick?.(field, false);
+          if (raw.trim()) ctx.onEdit(field, {point:coords});
+          else if (point) ctx.onEdit(field, null, true);
+        }} /> : <output id={id} class="ro" aria-describedby={description} title={text || undefined}>{text || 'Automatic'}</output>}
       {editable && <PickButton field={field} ctx={ctx} action={action} />}
       {editable && point && <button type="button" class="reset" title={`Clear ${name}`} aria-label={`Clear ${name}`}
         onClick={() => {
           if (active) ctx.onValuePick?.(field, false);
           ctx.onEdit(field, null, true);
         }}>×</button>}
-    </div><Extras field={field} state={state} ctx={ctx} /></div>;
+    </div>
+      {field.precisePoint && (pointError ? <div class="msg" role="alert">Enter three part coordinates in mm, such as 12, 5, 0.</div>
+        : <div class="field-readout">Pick a hole centre or type part X, Y, Z in mm. Depth follows the first cutting level.</div>)}
+      <Extras field={field} state={state} ctx={ctx} /></div>;
   }
   if (widget && ctx.widgets?.[widget]) {
     // The heights read as their own rows under the tab of the same name.
@@ -193,7 +209,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
           setRejected(null);
           ctx.onEdit(field, next);
         }} />
-      {PICKS[field.pick] && editable && <PickButton field={field} ctx={ctx} />}{reset}</div>
+      {PICKS[field.pick] && editable && !(field.pick === 'depthBelow' && stateOf(ctx.values?.depthFrom).value === 'surface') &&
+        <PickButton field={field} ctx={ctx} />}{reset}</div>
       {bad ? <div class="msg" role="alert">{bad.message}</div> : <Extras field={field} state={state} ctx={ctx} />}
     </div>;
   }

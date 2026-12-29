@@ -36,6 +36,15 @@ pub fn default_stay_down_distance(
     policy.is_none().then_some(5.0 * diameter)
 }
 
+/// What happened at a selected opening, in operation coordinates (mm).
+/// An absent fallback reason means that both approach and cut were accepted.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartUse {
+    pub site: [f64; 3],
+    pub fallback_reason: Option<String>,
+}
+
 /// Order of roughing levels.
 pub const TRAVERSAL: &str = "traversal";
 

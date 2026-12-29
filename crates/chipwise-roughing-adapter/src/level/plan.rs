@@ -12,6 +12,17 @@ pub(crate) fn plan(
     cancelled: &dyn Fn() -> bool,
     seconds: &chipwise_adaptive::TransitCost<'_>,
 ) -> Result<LevelPlan, String> {
+    plan_from(level, wall, entry_error, None, cancelled, seconds)
+}
+
+pub(crate) fn plan_from(
+    level: &Level,
+    wall: bool,
+    entry_error: f64,
+    opening: Option<Point>,
+    cancelled: &dyn Fn() -> bool,
+    seconds: &chipwise_adaptive::TransitCost<'_>,
+) -> Result<LevelPlan, String> {
     level.validate()?;
     let cell = wall.then_some(level.tool_radius / 256.0);
     let started = std::time::Instant::now();
@@ -73,7 +84,8 @@ pub(crate) fn plan(
         let name = format!("kernel.{}.{:.3}.txt", level.level, level.depth);
         let _ = std::fs::write(std::path::Path::new(&dir).join(name), text);
     }
-    let out = chipwise_adaptive::plan_with_entry_error(&input, entry_error, cancelled, seconds)?;
+    let out =
+        chipwise_adaptive::plan_from_opening(&input, entry_error, opening, cancelled, seconds)?;
     let mut passes = Vec::new();
     let mut links = Vec::new();
     let mut pending = None;

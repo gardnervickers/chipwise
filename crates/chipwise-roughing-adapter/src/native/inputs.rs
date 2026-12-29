@@ -80,7 +80,7 @@ pub(super) struct Cutting<'a> {
     part: &'a chipwise_geom::TriMesh,
     projection: Option<(&'a chipwise_geom::TriMesh, f64)>,
     /// Non-cutting components as height above the tip and radius.
-    collars: Vec<(f64, f64)>,
+    pub(super) collars: Vec<(f64, f64)>,
 }
 
 pub(super) struct Recipe<'a> {
@@ -220,6 +220,38 @@ pub(super) fn resolve<'a>(
     use chipwise_cam::spec::adaptive::{LABEL, OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
     let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
     let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
+    use chipwise_cam::spec::settings::{PREPARED_START, REQUIRE_PREPARED_START};
+    let required = flag(
+        parameter(REQUIRE_PREPARED_START.native),
+        REQUIRE_PREPARED_START.label,
+    )?;
+    let prepared_start = input
+        .operation
+        .overrides()
+        .get(PREPARED_START.native)
+        .map(|value| {
+            let point = chipwise_cam::spec::part_point(value)
+                .ok_or("Pick a finite point for the prepared start.")?;
+            let at = frame
+                .frame
+                .inverse()
+                .apply_point(PointIn::new(Point3::from_array(point)))
+                .into_inner();
+            if !at.is_finite() {
+                return Err("The prepared start is outside the operation frame.");
+            }
+            Ok(chipwise_cam::intent::PreparedStart {
+                xy: at.truncate().to_array(),
+                required,
+            })
+        })
+        .transpose()?;
+    if required && prepared_start.is_none() {
+        return Err("Pick a prepared start in Linking or turn off Require this start.".into());
+    }
+    if prepared_start.is_some() && outside_only {
+        return Err("Clear the prepared start or turn off Outside entry only in Linking.".into());
+    }
     // The angle shapes the entry even when an explicit feed is stamped.
     let ramp_angle = ramp_angle_deg(input.operation)?.map_or(DEFAULT_RAMP_ANGLE, f64::to_radians);
     let traversal = Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
@@ -435,6 +467,7 @@ pub(super) fn resolve<'a>(
         frame,
         params,
         outside_only,
+        prepared_start,
         ramp_angle,
         traversal,
         floors,

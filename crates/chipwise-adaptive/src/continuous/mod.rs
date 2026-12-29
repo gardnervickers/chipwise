@@ -70,6 +70,24 @@ pub fn plan_with_entry_error(
     cancelled: &dyn Fn() -> bool,
     seconds: &TransitCost<'_>,
 ) -> Result<Output, String> {
+    plan_from_opening(input, entry_error, None, cancelled, seconds)
+}
+
+/// As [plan_with_entry_error], with an optional first descent site in chart
+/// millimetres. Choose the nearest front and require an unloaded straight
+/// approach from the site to its first pass. No provisional cell is removed
+/// by the approach. The caller still has to check the assembly in 3D, from
+/// above the stock through the first bite, before accepting the proposal.
+pub fn plan_from_opening(
+    input: &Input,
+    entry_error: f64,
+    opening: Option<P>,
+    cancelled: &dyn Fn() -> bool,
+    seconds: &TransitCost<'_>,
+) -> Result<Output, String> {
+    if opening.is_some_and(|xy| !xy.into_iter().all(f64::is_finite)) {
+        return Err("The opening must have finite coordinates.".into());
+    }
     if !(entry_error.is_finite() && entry_error >= 0.) {
         return Err("Invalid circular entry error budget.".into());
     }
@@ -114,13 +132,19 @@ pub fn plan_with_entry_error(
     let entry_width = guide_width.max(2. * MIN_ORBIT * input.radius);
     let mut planner = prepare(input, window, entry_width);
     control.check()?;
+    if let Some(site) = opening {
+        let [x, y] = planner.coarse(site);
+        if !(0. ..planner.cw as f64).contains(&x) || !(0. ..planner.ch as f64).contains(&y) {
+            return Err("The opening lies outside this level.".into());
+        }
+    }
     planner.label_components();
     // Once entry components are fixed, an advancing front needs only
     // legal chords, bounded engagement and the caller's width policy.
     if guide_width < entry_width {
         planner.domain.set_opening(0.5 * guide_width / planner.cg);
     }
-    planner.flow(&control, entry_error)?;
+    planner.flow(&control, entry_error, opening)?;
     control.check()?;
     planner.out.left_area = planner.material.count() as f64 * planner.c * planner.c;
     Ok(planner.out)
@@ -193,7 +217,13 @@ impl Planner {
     // Start on the longest front. Otherwise prefer the next revolution of
     // the cut in progress, then the closest legal start. Stable contour
     // order breaks equal distances.
-    fn next_front(&self, dm: &Field, front: &guide::Front, tip: Option<P>) -> Option<FrontChoice> {
+    fn next_front(
+        &self,
+        dm: &Field,
+        front: &guide::Front,
+        tip: Option<P>,
+        opening: Option<P>,
+    ) -> Option<FrontChoice> {
         let (cost, start, guide) = guide::contours(dm, front, |i, j| {
             self.guide_valid(i, j) && !self.blocked[j * self.cw + i]
         })
@@ -204,7 +234,7 @@ impl Planner {
                 return None;
             }
             let g = guide::smooth(&g, (self.r / 8.).max(self.cg * 2.) / self.cg);
-            let (start, d) = match tip {
+            let (start, d) = match tip.or(opening) {
                 None => (0, -len),
                 Some(p) if g.closed => {
                     let (start, d) = g
@@ -215,7 +245,7 @@ impl Planner {
                         .min_by(|a, b| a.1.total_cmp(&b.1))?;
                     (
                         start,
-                        if d < self.w + self.standoff + self.cg * 2. {
+                        if tip.is_some() && d < self.w + self.standoff + self.cg * 2. {
                             -1.
                         } else {
                             d
@@ -224,6 +254,14 @@ impl Planner {
                 }
                 Some(p) => (0, dist(p, self.world(g.points[0]))),
             };
+            // An opening grants no carry from a previous cut. Compare
+            // actual distances between fronts with an unloaded approach.
+            if tip.is_none()
+                && let Some(site) = opening
+                && !self.approach_clear(site, self.world(g.points[start]))
+            {
+                return None;
+            }
             Some((d, start, g))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))?;
@@ -233,6 +271,14 @@ impl Planner {
             start,
             carry,
         })
+    }
+
+    fn approach_clear(&self, site: P, first: P) -> bool {
+        // Air in a pilot can be outside the stock-constrained cut domain.
+        self.material
+            .contact(self.fine(site), self.fine(first), self.r / self.c)
+            .cells
+            == 0
     }
 
     fn open_front(
@@ -302,7 +348,12 @@ impl Planner {
         self.w / self.c
     }
 
-    fn flow(&mut self, control: &Control<'_>, entry_error: f64) -> Result<(), String> {
+    fn flow(
+        &mut self,
+        control: &Control<'_>,
+        entry_error: f64,
+        opening: Option<P>,
+    ) -> Result<(), String> {
         let level = ((self.r + self.standoff) / self.cg + 0.5) as f32 + 0.013_7;
         let free = ((self.r + self.standoff) / self.cg - 0.5) as f32;
         let reach = self.distance_to_domain();
@@ -328,8 +379,11 @@ impl Planner {
                 guide: g,
                 start,
                 carry,
-            }) = self.next_front(&dm, &front, tip)
+            }) = self.next_front(&dm, &front, tip, opening)
             else {
+                if tip.is_none() && opening.is_some() {
+                    return Err("No cutting front is open at the first level.".into());
+                }
                 let Some(opening) = self.entry_orbit(&dm, free) else {
                     return Ok(());
                 };
@@ -372,6 +426,14 @@ impl Planner {
             trial.discard(&self.material);
             if !g.closed {
                 self.roll_exit(&mut run, &mut trial)
+            }
+            // Advance can skip empty early stations. Prove travel to the
+            // actual start again before crediting any removal.
+            if tip.is_none()
+                && let Some(site) = opening
+                && !self.approach_clear(site, run.points[0])
+            {
+                return Err("The approach to the first cut crosses material.".into());
             }
             let motions = self.connect(&run, control, &dm, free, &mut trial)?;
             for motion in motions {
@@ -416,6 +478,42 @@ impl Planner {
             }
         }
     }
+}
+
+#[test]
+fn prepared_start_selects_the_open_front_and_cannot_ramp_into_solid() {
+    let square = |x: f64, r: f64| vec![[x - r, -r], [x + r, -r], [x + r, r], [x - r, r]];
+    let mut input = Input {
+        radius: 1.,
+        width_of_cut: 0.4,
+        cell: Some(0.025),
+        domain: vec![square(-6., 4.), square(6., 4.)],
+        material: vec![
+            square(-6., 5.),
+            square(6., 5.),
+            square(-6., 2.),
+            square(6., 2.),
+        ],
+        link_clearance: None,
+        min_clearing_width: None,
+    };
+    let plan =
+        |input: &Input, x| plan_from_opening(input, 0., Some([x, 0.]), &|| false, &|_, _| 0.);
+    for x in [-6., 6.] {
+        let out = plan(&input, x).unwrap();
+        let lead = &out.motions[0];
+        assert_eq!(lead.kind, Kind::Cut);
+        assert!(dist(lead.points[0], [x, 0.]) < 1.5);
+        assert!(
+            out.motions
+                .iter()
+                .any(|m| m.kind == Kind::Cut && m.points[0][0] * x < 0.)
+        );
+        assert!(out.load.iter().all(|load| *load <= 1.));
+    }
+    input.material.pop();
+    assert!(plan(&input, 6.).is_err());
+    assert!(plan(&input, f64::NAN).is_err());
 }
 
 #[test]

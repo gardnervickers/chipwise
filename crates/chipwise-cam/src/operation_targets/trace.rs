@@ -1,5 +1,7 @@
 //! Convert each kind of STEP trace pick to directed model-space strokes.
 
+mod projection;
+
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
@@ -32,7 +34,26 @@ pub(super) fn geometry(
         ..Default::default()
     };
     let faces = surface.faces(&face_picks, &OpKind::Trace.spec().targets)?;
-    let mut derived = feature_chains::face_wires(surface, &targets.faces)?;
+    let projected = crate::spec::params::TRACE_DEPTH_FROM
+        .get(&operation.overrides)
+        .and_then(Value::as_str)
+        == Some("surface");
+    if !projected && !targets.trace_guide.is_empty() {
+        return Err(
+            "An XY trace guide requires Project onto faces. Restore it or remove the guide.".into(),
+        );
+    }
+    if projected && (!targets.features.is_empty() || targets.filter.is_some()) {
+        return Err(
+            "For projection, pick the receiving faces with Faces and supply a separate stroke."
+                .into(),
+        );
+    }
+    let mut derived = if projected {
+        Vec::new()
+    } else {
+        feature_chains::face_wires(surface, &targets.faces)?
+    };
     for feature in &targets.features {
         let feature_picks = OperationTargets {
             features: vec![feature.clone()],
@@ -84,12 +105,15 @@ pub(super) fn geometry(
             .part
             .picked_edge_chains(&new_picks(&targets.edges, &mut used))?,
     );
+    let extension = tangential_extension(operation)?;
+    if projected {
+        return projection::geometry(surface, targets, &faces, &chains, extension);
+    }
     if chains.is_empty() {
         return Err("No edges picked.".into());
     }
 
     let transform = plan::setup_transform(surface.setup)?;
-    let extension = tangential_extension(operation)?;
     let mut floor = f64::INFINITY;
     let mut strokes = Vec::with_capacity(chains.len());
     for chain in &chains {

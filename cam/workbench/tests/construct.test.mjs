@@ -321,6 +321,21 @@ test('geometry reads as the picks were made', () => {
   assert.equal(geometryWords({}), '');
 });
 
+test('projected guides count face sets and visible vertices or picked strokes', () => {
+  const compact = {compact:true};
+  const faces = ['1', '2'];
+  assert.equal(geometryWords({faces, traceGuide:[[1,2]]}, compact), '1 set · 1 pt');
+  assert.equal(geometryWords({faces, traceGuide:[[1,2], [3,4]]}, compact), '1 set · 2 pts');
+  const closed = {faces, faceSetSizes:[1,1], traceGuide:[[1,2], [3,4], [0,4], [1,2]]};
+  assert.equal(geometryWords(closed, compact), '2 sets · 3 pts');
+  assert.equal(geometryWords(closed), '2 face sets · 3 guide points');
+  assert.equal(geometryWords({faces, chains:[{}]}, compact), '1 set · 1 chain');
+  assert.equal(geometryWords({faces, edges:['1','2']}, compact), '1 set · 2 edges');
+  const linked = {faces, chainSource:'donor'};
+  assert.equal(geometryWords(linked, {compact:true, linkedChains:2}), '1 set · 2 chains');
+  assert.equal(geometryWords(linked, {linkedChains:2}), '1 face set · 2 linked chains');
+});
+
 test('only a saved whole-feature filter carries, and a manual chain displaces it', () => {
   const kind = (id, filter) => ({id, name:id, nativeKind:id, schema:{fields:[tool],
     targets:{featureKinds:['hole'], geometry:geometry('Holes', ['chain'], {chainKinds:['closed'], scope:{id:filter,label:'All',filter}})}}});

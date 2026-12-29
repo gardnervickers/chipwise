@@ -29,7 +29,7 @@ mod diagnostics;
 mod machining_target;
 mod plan_warnings;
 mod refusal;
-pub(crate) use refusal::{ENTRY_ADVICE, entry_detail};
+pub(crate) use refusal::{ENTRY_ADVICE, entry_detail, pattern_entry_advice};
 mod row_trace;
 pub(crate) use chipwise::config::catalog::{
     display_kind, libraries, operation_display_name, rounded, rows, title, tool_description,

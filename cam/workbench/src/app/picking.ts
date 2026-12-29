@@ -1223,20 +1223,39 @@ function axialPointAt(detail: any) {
   const setup = S.job?.setups.find((record) => record.id === setupId);
   const frame = setup?.frame;
   if (!setup?.frame || !frame?.rotation) return {why:'Waiting for the operation frame'};
+  const {start, face} = snappedPartPoint(setupId, detail);
+  if (!start) return null;
+  const value = toWork(frame, toModel(setup.frame, start));
+  const text = value.map((coordinate, i) => `${'XYZ'[i]} ${num(coordinate, 3)}`).join(' · ');
+  return {value, face, text};
+}
+
+// Share the axial point editor’s hole centres, even through an open rim.
+// Earlier operation sites are snap candidates, never clearance evidence.
+function snappedPartPoint(setupId: string, detail: any, sites: any[] = []) {
   const hit = viewport.pick(detail.x, detail.y);
   const point: number[] | undefined = hit?.point.toArray();
   const ladder = detail.alt ? null : ladderOf(setupId);
   const opening = ladder?.openings.length ? ladder.openingAt(viewport.viewRay(detail.x, detail.y), point) : null;
-  const snaps = detail.alt ? [] : partSnapsNear(partSnaps(setupId), hit?.face ?? null);
+  const snaps = detail.alt ? [] : [...sites, ...partSnapsNear(partSnaps(setupId), hit?.face ?? null)];
   const rect = viewport.canvas.getBoundingClientRect();
   const cursor = {x:detail.x - rect.left, y:detail.y - rect.top};
   const index = snaps.length ? nearestSnap(snaps, viewport.projectAll(snaps.map((snap: any) => snap.point)), cursor) : null;
   const snap = index != null ? snaps[index] : null;
-  const start = opening?.opening.center ?? snap?.point ?? point;
-  if (!start) return null;
-  const value = toWork(frame, toModel(setup.frame, start));
-  const text = value.map((coordinate, i) => `${'XYZ'[i]} ${num(coordinate, 3)}`).join(' · ');
-  return {value, face:opening ?? faceAt(hit), text};
+  return {start:opening?.opening.center ?? snap?.point ?? point, face:opening ?? faceAt(hit)};
+}
+
+function priorSites(setup: any, op: any) {
+  const index = setup.ops.findIndex((row: any) => row.id === op.id);
+  return setup.ops.slice(0, Math.max(0, index)).flatMap((row: any) => {
+    const frame = row.orientation ? row.readouts?.selectionFrame : setup.frame;
+    if (!pointFrame(frame) || row.status !== 'generated') return [];
+    return (row.resolvedTargets?.axialSites ?? []).flatMap((site: any) => {
+      const point = [...site.center, site.topZ];
+      if (!point3(point)) return [];
+      return [{kind:'boxCentre', ref:'model', point:toWork(setup.frame, toModel(frame, point))}];
+    });
+  });
 }
 
 export function startPolylineStationPick(op: any, key: string, points: number[][], receive: (fraction: number) => void) {
@@ -1263,16 +1282,21 @@ function finishPointPicking(op: any) {
 }
 
 function finishPointAt(detail: any) {
-  if (!finishPointPicking(openOp())) return null;
+  const op = openOp();
+  const pick = finishPointPicking(op);
+  if (!pick) return null;
   const setup = S.job?.setups.find(item => item.id === viewport.active);
-  const hit = viewport.pick(detail.x, detail.y);
-  const work = hit?.point?.toArray();
-  if (!setup || !pointFrame(setup.frame) || !point3(work)) return null;
+  if (!setup || !pointFrame(setup.frame)) return null;
+  const precise = finishFields(op).some((f: any) => f.key === pick.key && f.precisePoint);
+  const hit = precise ? null : viewport.pick(detail.x, detail.y);
+  const snapped = precise && snappedPartPoint(setup.id, detail, priorSites(setup, op));
+  const work = snapped ? snapped.start : hit?.point?.toArray();
+  if (!point3(work)) return null;
   // The viewport has already undone the displayed index in its hit test.
   const point = finishPoint(toModel(setup.frame, work));
   if (!point) return null;
   const saved = point.map(v => Math.round(v * 1e4) / 1e4) as [number, number, number];
-  return {face:faceAt(hit), value:{point:saved}, text:pointText(saved)};
+  return {face:snapped ? snapped.face : faceAt(hit), value:{point:saved}, text:pointText(saved)};
 }
 
 function operationPointFrames(op: any) {
@@ -1418,6 +1442,9 @@ export function syncSnaps() {
         point:toWork(setup.frame, point), kind:start ? 'faceCentre' : 'edgeMid', ref:start ? 'model' : 'fixture',
       }] : [];
     });
+    if (setup && pointFrame(setup.frame) && fields.some((f: any) => f.precisePoint && S.valuePick?.key === f.key)) {
+      marks.push(...priorSites(setup, finishing));
+    }
     if (marks.length) { viewport.setSnaps(marks); return; }
   }
   if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }

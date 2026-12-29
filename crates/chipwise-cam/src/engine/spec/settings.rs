@@ -173,7 +173,9 @@ settings! {
     // spec::adaptive's RESERVE_HOLES and OUTSIDE_ONLY keys.
     RESERVE_HOLES = ("reserveHoles", "reserve_holes", "Reserve holes", None, ValueKind::Bool("Choose whether to leave recognized holes for their hole operations."), Some(Bool(false)), Standard, family = SettingFamily::Geometry);
     MACHINE_OVER_OPENINGS = ("machineOverOpenings", "machine_over_openings", "Machine over holes and pockets", None, ValueKind::Bool("Choose whether to machine over enclosed openings on selected surfaces."), Some(Bool(MACHINE_OVER_OPENINGS_DEFAULT)), Standard, family = SettingFamily::Geometry);
-    OUTSIDE_ONLY = ("outsideOnly", "outside_only", "Outside entry only", None, ValueKind::Bool("Choose whether every entry approaches from outside the stock."), Some(Bool(false)), Standard, family = SettingFamily::Links);
+    PREPARED_START = ("preparedStart", "prepared_start", "Prepared start", None, ValueKind::PartPoint, None, Standard, family = SettingFamily::Leads);
+    REQUIRE_PREPARED_START = ("requirePreparedStart", "require_prepared_start", "Require this start", None, ValueKind::Bool("Choose whether Adaptive may use another entry."), Some(Bool(false)), Standard, family = SettingFamily::Leads, visible_when = Some(VisibleWhen::AuthoredOr(&VisibleWhen::Truthy { key: PREPARED_START.client })));
+    OUTSIDE_ONLY = ("outsideOnly", "outside_only", "Outside entry only", None, ValueKind::Bool("Choose whether every entry approaches from outside the stock."), Some(Bool(false)), Standard, family = SettingFamily::Leads);
     ADAPTIVE_TRAVERSAL = (TRAVERSAL, TRAVERSAL, "Roughing order", None,
         Choice(&[Traversal::LevelFirst.as_str(), Traversal::DepthFirst.as_str(), Traversal::Compare.as_str()]),
         Some(Text(Traversal::LevelFirst.as_str())), Standard,
@@ -186,7 +188,7 @@ settings! {
     TANGENT_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
     TANGENT_END_DIFFERENT = ("tangentialEndDifferent", "tangential_end_different", "Separate end extension", None, ValueKind::Bool("Choose whether the end of the chain is extended by its own distance."), Some(Bool(false)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
     TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&TANGENT_END_VISIBLE)));
-    TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
+    TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top", "surface"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top", "surface" => "Project onto faces"), family = SettingFamily::Geometry);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     // The trace depth down to a point picked on the part, kept linked (#83).
     TRACE_DEPTH_TO = ("traceDepthTo", "trace_depth_to", "Depth down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Heights);
@@ -386,7 +388,13 @@ pub const LINKED_MEASUREMENTS: [(&Setting, &Setting); 2] =
 
 /// Part references kept linked until the draft is prepared for planning.
 /// Only the measurement picks also constrain the tool's required reach.
-pub const PART_POINTS: &[&Setting] = &[&REACH_POINT, &TRACE_DEPTH_TO, &FINISH_START, &FINISH_END];
+pub const PART_POINTS: &[&Setting] = &[
+    &REACH_POINT,
+    &TRACE_DEPTH_TO,
+    &FINISH_START,
+    &FINISH_END,
+    &PREPARED_START,
+];
 
 pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT, &REACH_POINT];
 pub const REST_COMMON: &[&Setting] = &[

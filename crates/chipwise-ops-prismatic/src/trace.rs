@@ -1,5 +1,7 @@
 //! Tool-tip tracing at successive chart levels.
 
+mod envelope;
+
 use chipwise_camcore::{
     link::{LinkOptions, OrderingMode},
     pattern::{Pass, Pattern, PatternCtx, TraceCurve},
@@ -21,6 +23,15 @@ const VERTEX_SIDES: usize = 16;
 pub enum TracePath {
     /// Open or closed polyline with continuous coordinates. Preserves winding.
     Continuous(Polyline2),
+    /// Directed planar coordinates paired with an axial rise at every
+    /// vertex. Start and final levels are measured at the lowest station.
+    /// Linear interpolation between stations applies to cuts and entries.
+    Projected {
+        /// XY stations in travel order.
+        guide: Polyline2,
+        /// Nonnegative height above the lowest station in mm.
+        rises: Vec<f64>,
+    },
     /// Vertices measured modulo the chart period. Each edge takes the nearest
     /// branch; an edge intentionally spanning more than half a period requires
     /// [`Self::Continuous`].
@@ -57,8 +68,10 @@ pub struct Trace {
     /// With an entry feed, descend to each level along the guide at this
     /// angle in radians instead of plunging: forward along the guide,
     /// turning back at its ends, then back to its start at the level. The
-    /// ramp is exact on planar charts only. A guide too short to ramp along
-    /// plunges.
+    /// ramp is exact on planar charts only. With a projected profile it
+    /// controls the change in axial offset per unit of XY travel. If the
+    /// requested ramp cannot be resolved, projected guides refuse and
+    /// other guides plunge.
     pub ramp_angle_rad: Option<f64>,
 }
 
@@ -113,6 +126,11 @@ impl Pattern for Engraving {
 /// through the trace's chart (a plane, or a bar's cylinder). Only a
 /// continuous guide has one.
 fn groove(ctx: &PatternCtx<'_>, trace: &Trace) -> Result<Vec<RemovalVolume>, PlanError> {
+    if let Some(rises) = trace.rises(ctx)?
+        && let TracePath::Projected { guide, .. } = &trace.path
+    {
+        return envelope::projected_groove(ctx, trace, guide.points(), rises);
+    }
     let TracePath::Continuous(path) = &trace.path else {
         return Ok(Vec::new());
     };
@@ -222,6 +240,7 @@ fn groove(ctx: &PatternCtx<'_>, trace: &Trace) -> Result<Vec<RemovalVolume>, Pla
 
 impl Pattern for Trace {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let rises = self.rises(ctx)?;
         let first = self.first_point();
         let location = ctx.chart.lift(first, 0.0).ok().map(|p| p.point);
         let invalid = |message| trace_error(ctx, location, PlanErrorKind::InvalidInput, message);
@@ -345,9 +364,15 @@ impl Pattern for Trace {
                 ));
             }
 
+            if rises.is_some_and(|r| r.len() != lifted.vertices.len()) {
+                return Err(invalid("The projected trace lost a surface station."));
+            }
             info.id = id;
             let mut samples: Vec<PoseSample> = Vec::with_capacity(lifted.vertices.len());
-            for (_, point) in lifted.vertices {
+            for (i, (_, mut point)) in lifted.vertices.into_iter().enumerate() {
+                if let Some(rises) = rises {
+                    point.point += point.normal.get() * rises[i];
+                }
                 ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                 if samples
                     .last()
@@ -371,13 +396,24 @@ impl Pattern for Trace {
                     "The trace must travel between at least two distinct positions.",
                 ));
             }
-            let ramp = self
+            let ramp_start = self
                 .ramp_angle_rad
                 .filter(|angle| *angle < std::f64::consts::FRAC_PI_2)
-                .zip(entry_level)
-                .and_then(|(angle, above)| {
-                    ramp_along(path.points(), above, depth, chipwise_trig::tan(angle))
-                });
+                .zip(entry_level);
+            let ramp = ramp_start.and_then(|(angle, above)| {
+                ramp_along(
+                    path.points(),
+                    rises,
+                    above,
+                    depth,
+                    chipwise_trig::tan(angle),
+                )
+            });
+            if rises.is_some() && ramp_start.is_some() && ramp.is_none() {
+                return Err(out_of_budget(
+                    "The projected entry ramp exceeds its point budget. Increase its angle or use a longer guide.",
+                ));
+            }
             if let (Some(feed), Some(ramp)) = (self.plunge_entry_mm_min, ramp) {
                 let axis = samples[0].axis;
                 let mut entry = Vec::with_capacity(ramp.len());
@@ -421,7 +457,7 @@ impl Pattern for Trace {
                 let first = &samples[0];
                 let start = ctx
                     .chart
-                    .lift(self.first_point(), above)
+                    .lift(self.first_point(), above + rises.map_or(0., |r| r[0]))
                     .map_err(|err| {
                         PlanError::new(
                             ctx.op,
@@ -453,9 +489,32 @@ impl Pattern for Trace {
 }
 
 impl Trace {
+    fn rises(&self, ctx: &PatternCtx<'_>) -> Result<Option<&[f64]>, PlanError> {
+        let TracePath::Projected { guide, rises } = &self.path else {
+            return Ok(None);
+        };
+        if !matches!(
+            ctx.chart.offset_model(),
+            Some(chipwise_camcore::chart::OffsetModel::Plane)
+        ) || rises.len() != guide.points().len()
+            || rises.iter().any(|v| !v.is_finite() || *v < 0.)
+            || !rises.contains(&0.)
+        {
+            return Err(trace_error(
+                ctx,
+                None,
+                PlanErrorKind::InvalidInput,
+                "A projected trace needs a fixed plane and one finite rise per point, starting at a minimum of zero.",
+            ));
+        }
+        Ok(Some(rises))
+    }
+
     fn first_point(&self) -> Point2 {
         match &self.path {
-            TracePath::Continuous(path) | TracePath::ShortestWrap(path) => path.points()[0],
+            TracePath::Continuous(path)
+            | TracePath::Projected { guide: path, .. }
+            | TracePath::ShortestWrap(path) => path.points()[0],
             TracePath::Contour(contour) => contour.segments()[0].from(),
         }
     }
@@ -468,7 +527,9 @@ impl Trace {
         budget: f64,
     ) -> Result<(TraceCurve, f64), PlanError> {
         let contour = match &self.path {
-            TracePath::Continuous(path) => return Ok((TraceCurve::new(path.clone(), depth), 0.0)),
+            TracePath::Continuous(path) | TracePath::Projected { guide: path, .. } => {
+                return Ok((TraceCurve::new(path.clone(), depth), 0.0));
+            }
             TracePath::ShortestWrap(path) => {
                 return Ok((TraceCurve::shortest_wrap(path.clone(), depth), 0.0));
             }
@@ -528,7 +589,13 @@ impl Trace {
 /// guide, falling `slope` per unit of guide length. It runs forward along
 /// the guide, turns back at either end, and on reaching the level returns
 /// along the guide to its start. `None` when the guide has no length.
-fn ramp_along(points: &[Point2], above: f64, depth: f64, slope: f64) -> Option<Vec<(Point2, f64)>> {
+fn ramp_along(
+    points: &[Point2],
+    rises: Option<&[f64]>,
+    above: f64,
+    depth: f64,
+    slope: f64,
+) -> Option<Vec<(Point2, f64)>> {
     let length: f64 = points
         .windows(2)
         .map(|pair| pair[0].distance(pair[1]))
@@ -536,22 +603,28 @@ fn ramp_along(points: &[Point2], above: f64, depth: f64, slope: f64) -> Option<V
     if points.len() < 2 || !(length > 1e-9) || !(slope > 0.0) || !slope.is_finite() {
         return None;
     }
-    let mut out = vec![(points[0], above)];
+    let rise = |i: usize| rises.map_or(0., |r| r[i]);
+    let mut out = vec![(points[0], above + rise(0))];
     let (mut at, mut here, mut level, mut forward) = (0, points[0], above, true);
     while level > depth {
         let next = if forward { at + 1 } else { at - 1 };
         let span = here.distance(points[next]);
         if level - span * slope <= depth {
-            here += (points[next] - here) * ((level - depth) / slope / span);
-            out.push((here, depth));
+            let fraction = (level - depth) / slope / span;
+            here += (points[next] - here) * fraction;
+            out.push((here, depth + rise(at) + (rise(next) - rise(at)) * fraction));
             // Back to the start along the guide, clearing the ramp's wedge.
             let back_from = if forward { at } else { next };
-            out.extend((0..=back_from).rev().map(|index| (points[index], depth)));
+            out.extend(
+                (0..=back_from)
+                    .rev()
+                    .map(|index| (points[index], depth + rise(index))),
+            );
             return Some(out);
         }
         level -= span * slope;
         (at, here) = (next, points[next]);
-        out.push((here, level));
+        out.push((here, level + rise(at)));
         if at + 1 == points.len() {
             forward = false;
         } else if at == 0 {
@@ -762,7 +835,7 @@ mod tests {
     fn ramp_turns_at_the_guide_end_and_returns_to_its_start() {
         let guide = [Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)];
         // 1 mm down at 0.05 mm per mm takes 20 mm: to the end and back again.
-        let ramp = ramp_along(&guide, 0.0, -1.0, 0.05).unwrap();
+        let ramp = ramp_along(&guide, None, 0.0, -1.0, 0.05).unwrap();
         let expected = [
             (Point2::new(0.0, 0.0), 0.0),
             (Point2::new(10.0, 0.0), -0.5),
@@ -774,7 +847,7 @@ mod tests {
             assert!(point.distance(want) < 1e-9 && (level - want_level).abs() < 1e-9);
         }
         // A short drop stops part way along and comes straight back.
-        let ramp = ramp_along(&guide, 0.0, -0.1, 0.05).unwrap();
+        let ramp = ramp_along(&guide, None, 0.0, -0.1, 0.05).unwrap();
         assert!(ramp[1].0.distance(Point2::new(2.0, 0.0)) < 1e-9);
         assert_eq!(ramp.last().unwrap(), &(Point2::new(0.0, 0.0), -0.1));
         // Every step falls no faster than the slope.
@@ -782,6 +855,23 @@ mod tests {
             let run = pair[0].0.distance(pair[1].0);
             assert!(pair[0].1 - pair[1].1 <= 0.05 * run + 1e-12);
         }
-        assert!(ramp_along(&[Point2::ZERO, Point2::ZERO], 0.0, -1.0, 0.05).is_none());
+        assert!(ramp_along(&[Point2::ZERO, Point2::ZERO], None, 0.0, -1.0, 0.05).is_none());
+    }
+
+    #[test]
+    fn projected_trace_ramp_changes_offset_relative_to_the_profile() {
+        let guide = [Point2::ZERO, Point2::new(4., 0.)];
+        // Down 1 mm on a 4 mm guide. A 1:4 ramp adds one further
+        // millimetre of descent on the outward leg, then rises on return.
+        let ramp = ramp_along(&guide, Some(&[1., 0.]), 0., -1.5, 0.25).unwrap();
+        assert_eq!(
+            ramp,
+            vec![
+                (Point2::ZERO, 1.),
+                (guide[1], -1.),
+                (Point2::new(2., 0.), -1.),
+                (Point2::ZERO, -0.5)
+            ]
+        );
     }
 }

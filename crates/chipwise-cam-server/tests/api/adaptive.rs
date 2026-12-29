@@ -48,6 +48,16 @@ async fn roughing_has_one_stable_adaptive_method() {
         .unwrap();
     assert_eq!(angle["default"], 3.0);
     assert_eq!(angle["step"], "linking");
+    use chipwise_cam::spec::settings::{PREPARED_START, REQUIRE_PREPARED_START};
+    for setting in [&PREPARED_START, &REQUIRE_PREPARED_START] {
+        let field = fields
+            .iter()
+            .find(|field| field["key"] == setting.client)
+            .unwrap();
+        assert_eq!(field["step"], "linking");
+        assert_eq!(field["editable"], true);
+        assert_ne!(field["tier"], "hidden");
+    }
     assert_eq!(angle["editable"], true);
     assert_ne!(angle["tier"], "hidden");
 }
@@ -373,4 +383,74 @@ async fn unsupported_roughing_choices_leave_the_saved_operation_unchanged() {
         before["engine"]["operations"]
     );
     assert_eq!(after["ops"], before["ops"]);
+}
+
+#[tokio::test]
+async fn prepared_start_fallback_refusal_reopen_and_clear() {
+    use chipwise_cam::spec::settings::{PREPARED_START, REQUIRE_PREPARED_START};
+    let key = PREPARED_START.client;
+    let require = REQUIRE_PREPARED_START.client;
+    let job = Job::upload_step("pocket.step", POCKET).await;
+    let initial = job.planned(1).await;
+    let id = roughing(&initial)["id"].as_str().unwrap();
+    let path = format!("/ops/{id}");
+    async fn motion(job: &Job, op: &Value) -> Value {
+        let paths = get(&job.path(&format!("/toolpaths?setup=top&ops={}", op["n"]))).await;
+        let path = &paths["ops"][0];
+        assert!(path["segments"].is_string());
+        json!([path["motions"], path["segments"]])
+    }
+    let automatic = motion(&job, roughing(&initial)).await;
+    let pick = json!({"point":[0., 0., 6.]});
+    let edit = job
+        .edit("PATCH", &path, json!({"params":{(key):pick}}), 1)
+        .await;
+    let preferred = job.planned(rev(&edit)).await;
+    let op = roughing(&preferred);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert!(motion(&job, op).await == automatic);
+    let why = &op["readouts"]["roughingStart"]["fallbackReason"];
+    assert!(
+        why.as_str().is_some_and(|s| s.contains("incoming stock")),
+        "{op}"
+    );
+    let edit = job
+        .edit(
+            "PATCH",
+            &path,
+            json!({"params":{(require):true}}),
+            rev(&edit),
+        )
+        .await;
+    let check_blocked = |job: &Value| {
+        let op = roughing(job);
+        assert_eq!(op["status"], "refused", "{op}");
+        assert_eq!(op["refusal"]["code"], "entry_blocked", "{op}");
+        assert_eq!(op["refusal"]["stage"], "Pattern");
+        let detail = op["refusal"]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("incoming stock") && detail.contains(" Z"),
+            "{op}"
+        );
+        assert!(op["refusal"]["at"]["xyz"].is_array(), "{op}");
+        assert_eq!(op["refusal"]["actions"][0]["field"], key);
+    };
+    check_blocked(&job.planned(rev(&edit)).await);
+    let file = get(&job.path("/file")).await;
+    assert_eq!(file["ops"][id]["params"][key], pick);
+    assert_eq!(file["ops"][id]["params"][require], true);
+    drop(job);
+    let reopened = Job::upload("pocket.step", POCKET, Some(file)).await;
+    let plan = reopened.planned(1).await;
+    check_blocked(&plan);
+    let reset = reopened
+        .edit("PATCH", &path, json!({"reset":[key]}), rev(&plan))
+        .await;
+    let restored = reopened.planned(rev(&reset)).await;
+    assert_eq!(roughing(&restored)["status"], "generated");
+    assert!(roughing(&restored)["readouts"]["roughingStart"].is_null());
+    assert!(motion(&reopened, roughing(&restored)).await == automatic);
+    let file = get(&reopened.path("/file")).await;
+    assert!(file["ops"][id]["params"][key].is_null());
+    assert!(file["ops"][id]["params"][require].is_null());
 }

@@ -572,7 +572,8 @@ fn explain(
         let refusal = op.map_or(&Value::Null, |op| &op.view["refusal"]);
         if row["code"] == "plan.entry_blocked"
             && refusal["code"] == "entry_blocked"
-            && refusal["entryAttempt"].is_object()
+            && (refusal["entryAttempt"].is_object()
+                || crate::presentation::pattern_entry_advice(refusal))
             && let Some(title) = refusal["title"].as_str()
         {
             return (title.to_owned(), refusal_detail(refusal, op_name));
@@ -1263,6 +1264,25 @@ mod tests {
             assert_eq!(detail.contains("4.25 mm"), stock.is_some());
             assert_ne!(issues[1]["title"], "No safe way into the cut");
         }
+    }
+
+    #[test]
+    fn a_pattern_entry_refusal_needs_no_linker_witness() {
+        let mut snapshot = snapshot();
+        let refusal = &mut snapshot["setups"][0]["ops"][2]["refusal"];
+        refusal["stage"] = json!("Pattern");
+        refusal["detail"] = json!("The selection requires an entry from outside the stock.");
+        let job = Job::new(&snapshot);
+        let issues = present(
+            &job,
+            vec![json!({
+                "severity":"warn", "source":"readiness", "code":"plan.entry_blocked",
+                "target":{"op":"op3"},"text":"No entry."
+            })],
+        );
+        let refusal = &snapshot["setups"][0]["ops"][2]["refusal"];
+        assert_eq!(issues[0]["title"], refusal["title"]);
+        assert_eq!(issues[0]["detail"], refusal["detail"]);
     }
 
     #[test]

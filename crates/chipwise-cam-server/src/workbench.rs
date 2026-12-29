@@ -749,6 +749,10 @@ fn with_operation_steps(mut kinds: Value) -> Value {
                 } else if key == START_POINT.client {
                     // A closed pass can start at a point picked on an edge.
                     field["pick"] = json!("startPoint");
+                } else if key == chipwise_cam::spec::settings::PREPARED_START.client {
+                    field["pick"] = json!("finishPoint");
+                    field["pointRole"] = json!("start");
+                    field["precisePoint"] = json!(true);
                 } else if key == FINISH_START.client || key == FINISH_END.client {
                     field["pick"] = json!("finishPoint");
                     field["pointRole"] = json!(if key == FINISH_START.client {
@@ -850,8 +854,8 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
         ALLOW_FINISH_RAMPS, ENTRY, FINISH_END, FINISH_LEADS, FINISH_START, FLOOR_ENTRY, LEADS,
-        LINK_ORDER, LINKING, NO_ENGAGEMENT_FEED, OUTSIDE_ONLY, PATTERN, RAMP, RAMP_ANGLE,
-        START_POINT, STAY_DOWN,
+        LINK_ORDER, LINKING, NO_ENGAGEMENT_FEED, OUTSIDE_ONLY, PATTERN, PREPARED_START, RAMP,
+        RAMP_ANGLE, REQUIRE_PREPARED_START, START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -864,6 +868,8 @@ fn linking_rows(fields: &mut Vec<Value>) {
                 &NO_ENGAGEMENT_FEED,
                 &ENTRY,
                 &FLOOR_ENTRY,
+                &PREPARED_START,
+                &REQUIRE_PREPARED_START,
                 &OUTSIDE_ONLY,
                 &RAMP_ANGLE,
                 &LINK_ORDER,
@@ -1663,7 +1669,8 @@ mod tests {
     fn linking_shows_supported_controls() {
         use chipwise_cam::spec::settings::{
             ALLOW_FINISH_RAMPS, ENTRY, FINISH_END, FINISH_LEADS, FINISH_START, FLOOR_ENTRY, LEADS,
-            LINK_ORDER, NO_ENGAGEMENT_FEED, OUTSIDE_ONLY, RAMP, RAMP_ANGLE, START_POINT, STAY_DOWN,
+            LINK_ORDER, NO_ENGAGEMENT_FEED, OUTSIDE_ONLY, PREPARED_START, RAMP, RAMP_ANGLE,
+            REQUIRE_PREPARED_START, START_POINT, STAY_DOWN,
         };
         let manifest = manifest();
         let mut seen = 0;
@@ -1683,6 +1690,8 @@ mod tests {
                         NO_ENGAGEMENT_FEED.client,
                         ENTRY.client,
                         FLOOR_ENTRY.client,
+                        PREPARED_START.client,
+                        REQUIRE_PREPARED_START.client,
                         OUTSIDE_ONLY.client,
                         RAMP_ANGLE.client,
                         LINK_ORDER.client,

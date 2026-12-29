@@ -308,6 +308,12 @@ export function cutGaps(omitted, frame) {
 // the change in depth between two unrelated sites describes a skipped cut.
 export function pathNotes(readouts) {
   const notes = [];
+  const opening = readouts?.roughingStart;
+  if (opening?.fallbackReason) {
+    const [x,y,z] = opening.site.map(level);
+    notes.push({title:'Automatic entry used',
+      detail:`Prepared start at operation X${x} Y${y} Z${z} mm unavailable. ${opening.fallbackReason}`});
+  }
   const omitted = readouts?.cutOmissions;
   if (omitted?.count > 0) {
     notes.push({title:`${omitted.count} cut ${omitted.count === 1 ? 'section' : 'sections'} omitted`,

@@ -411,6 +411,20 @@ levels with a depth-first proposal by the order actually used. The
 `depthFirst` and `levelFirst` counts both stay zero when there was no
 alternative to level-first cutting. The requested setting stays intact.
 
+To direct Adaptive's first approach, set
+`params.preparedStart` to `{"point":[10,0,2]}` in part millimetres.
+The planner projects that point along the tool axis to the first cutting
+level. It checks a clear descent through incoming stock and a straight
+approach at depth to the first cut. Either a drilled or milled opening
+can work. No preparation operation is implied. A generated path reports
+`readouts.roughingStart.site` as operation X, Y, Z in mm at that level.
+`fallbackReason` is null on success or explains why automatic entry was used.
+With `params.requirePreparedStart: true`, a blocked approach refuses
+the operation with `entry_blocked` instead. Clear both with
+`{"reset":["preparedStart"]}`. Omit the point for automatic entry.
+Outside-only entry conflicts with a selected opening. The native overrides
+are `prepared_start` (part XYZ array) and `require_prepared_start`.
+
 The operation's `targets` contains only authored inputs. Read `resolvedTargets` for the result of this planning revision. A generated contour or a matching hole is never a new selection seed. When duplicating an automatically generated cut the engine can retain its exact scope as `generatedScope`. If that population disappears the copy needs repair.
 
 Helical bore and counterbore operations accept `params.boreFinishAllowance` in
@@ -655,6 +669,56 @@ and optional `geometry.top_z`. A directly authored `outside_profile` takes
 `geometry.outer` or `geometry.holes` as closed planar loops with `[x,y,bulge]` rows
 and a `geometry.floor_z`; set `geometry.boundaries` to `holes` or `all` to
 include holes.
+
+**Projected Trace**
+
+To engrave across a crown, use `kind: "trace"` and choose **Project onto faces**
+in Geometry → Depth from. Choose Setup Z, a direction from the part or locked
+rotary angles. Pick **Receiving faces** and **Guide edges** separately. In this
+mode the selected faces receive the mark. Their borders do not add strokes.
+Use directed open or closed chains, including a linked guide, or draw one
+polyline with **Pick point** or **Add point**. The numbered sketch shows travel
+order. **Closed** adds the closing segment, **Open** removes it, and **Reverse**
+keeps the first point of a closed mark as its seam. Set a numeric **Depth**
+in Heights. Recheck the mark after changing the direction or the setup origin.
+
+For example, the following operation uses a 12° A index on a machine with that
+axis. The face IDs and XY guide must match the part and setup.
+
+```json
+{
+  "kind": "trace", "setup": "top", "toolId": "em2",
+  "orientation": {"kind": "rotary", "a": 12},
+  "targets": {"faces": [6], "traceGuide": [[-5,-3], [5,-3], [0,3], [-5,-3]]},
+  "params": {"depthFrom": "surface", "traceDepth": 0.25}
+}
+```
+
+- `targets.traceGuide` contains operation-chart XY pairs in mm from the setup
+  origin, like `geometry.points` above. Coordinates turn with the selected index.
+  Repeat the first point once to close a polygon of at least three vertices.
+  Omit this field when using `targets.chains` or `targets.edges`. Picks retain
+  their position on the model and project into the current chart. Trace uses
+  the directed XY stroke, including any open-end extensions. Supply a separate
+  receiver selection. Face Contours and feature shortcuts cannot supply it.
+- Projection looks from the spindle toward the part along **negative operation
+  Z**. Each final tip height is the local height of the tool-facing planning
+  mesh minus `traceDepth` in mm along that axis. In the workbench file, read settings from `ops[id].params`. In a native
+  job use operation overrides `depth_from: "surface"` and `trace_depth_mm`. Absolute
+  depth picks cannot define this offset. Multiple depths and the entry ramp
+  change the offset relative to the profile. Actual Z slope includes the
+  surface slope. The tool axis stays fixed throughout the mark.
+- Axial tip depth differs from normal depth. Line width also depends on the
+  tool profile and slope. A flat cutter can remove more material uphill.
+  Review STEP mesh accuracy for shallow marks. A coarse mesh or grazing angle
+  can give a larger depth error against the CAD surface than against the mesh.
+- Add every face supporting the groove at a seam. A gap, hidden patch,
+  conflicting tool-facing heights or a tool-axis collapse stops the entire
+  stroke. Split the mark into supported strokes, select the visible branch
+  or change direction. The groove must also clear unselected and back faces.
+  Reduce depth or use a smaller tool if a flank reaches a protected face.
+  A partial receiver or one point may be saved while editing. Neither can
+  produce a cut. Use **Wrapped engraving** separately for a rotating cylinder.
 
 An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, the lead block (`leadInRadius`, `leadInSweep`, `leadInLine`, `leadInPerpendicular`, `leadInVertical`, `leadOutDifferent` and the matching `leadOut…` fields), `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Adaptive Roughing accepts `radialEngagementPct` and `floorZ`. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
 

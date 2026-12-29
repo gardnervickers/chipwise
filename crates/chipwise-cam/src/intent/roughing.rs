@@ -42,12 +42,23 @@ pub struct RoughingIntent {
     pub keep_outs: Vec<RoughingKeepOut>,
     /// Restrict generated rest work to residual regions.
     pub rest: bool,
+    /// A column for the first descent. Its depth is the first cutting level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_start: Option<PreparedStart>,
     /// Use only outside entries.
     pub outside_only: bool,
     /// Maximum helix descent from the cutting plane, in radians.
     pub ramp_angle: f64,
     pub traversal: Traversal,
     pub fine_stepdown: Option<f64>,
+}
+
+/// The picked part point projected along the axis into the operation chart.
+/// Only a checked approach followed by a cut satisfies this request.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreparedStart {
+    pub xy: [f64; 2],
+    pub required: bool,
 }
 
 /// Programmed exterior stop in the operation chart, in millimetres. This

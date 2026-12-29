@@ -271,7 +271,7 @@ static COMMANDS: &[Command] = &[
                 "planar",
                 "Trace",
                 super::targets::TRACE.as_str(),
-                &["planar", "engrave", "line"],
+                &["planar", "engrave", "line", "project", "surface"],
             ),
             method(
                 "wrapped",

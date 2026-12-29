@@ -1,6 +1,7 @@
 //! Production bridge from live roughing inputs to the prepared connector audit.
 mod drive;
 mod inputs;
+mod opening;
 mod prepared;
 mod proposals;
 mod region;
@@ -151,7 +152,10 @@ impl NativeAdapter {
                     planned = planned.with_roughing_vise_limit();
                 }
                 match gaps {
-                    Some(GapReport::Generated { gaps, used, floor_note }) => {
+                    Some(GapReport::Generated { gaps, used, floor_note, opening }) => {
+                        if let Some(start) = opening {
+                            planned = planned.with_roughing_start(start);
+                        }
                         if let Some(note) = floor_note {
                             planned = planned.with_execution_note(note);
                         }
@@ -172,6 +176,7 @@ enum GapReport {
         gaps: Vec<AdaptiveGap>,
         used: TraversalUse,
         floor_note: Option<String>,
+        opening: Option<adaptive::StartUse>,
     },
     NoCuts(Vec<AdaptiveGap>),
 }
@@ -302,6 +307,7 @@ const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 #[derive(Clone, Default)]
 struct CutProgress {
     tail: Option<PathPoint>,
+    opening: Option<adaptive::StartUse>,
     passes: usize,
     withheld: usize,
     cut_depths: Vec<u64>,
@@ -634,6 +640,7 @@ impl LivePattern<'_> {
             gaps: prepared.gaps,
             used,
             floor_note,
+            opening: progress.opening,
         });
         Ok(prepared.stream)
     }
@@ -1296,17 +1303,90 @@ impl LivePattern<'_> {
             }
             _ => &[][..],
         };
-        let start = std::time::Instant::now();
-        let plan = work.proposals.plan(
-            ctx,
-            self.recipe,
-            &level,
-            wall,
-            heights,
-            scheduled,
-            following,
-        )?;
-        work.elapsed[3] += start.elapsed();
+        let started = std::time::Instant::now();
+        let start = self
+            .recipe
+            .goal
+            .prepared_start
+            .filter(|_| progress.passes == 0);
+        let mut standard = || {
+            work.proposals.plan(
+                ctx,
+                self.recipe,
+                &level,
+                wall,
+                heights,
+                scheduled,
+                following,
+            )
+        };
+        let mut first_accepted = false;
+        let plan = if let Some(start) = start {
+            let [x, y] = start.xy;
+            let depth = level.depth;
+            let site = [x, y, depth];
+            let result = self.open_level(
+                ctx,
+                judge,
+                &level,
+                wall,
+                heights,
+                model,
+                prepared,
+                axial_scope,
+                start,
+            );
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            match result {
+                Ok((plan, tail)) => {
+                    first_accepted = true;
+                    progress.tail = Some(tail);
+                    progress.opening = Some(adaptive::StartUse {
+                        site,
+                        fallback_reason: None,
+                    });
+                    plan
+                }
+                Err(reason) => {
+                    // Empty levels do not consume a pick. A failed speculative
+                    // group may be withdrawn without affecting another order.
+                    let plan = standard()?;
+                    if !plan.passes.is_empty() || !plan.entries.is_empty() {
+                        // Do not accept a speculative order which misses a
+                        // preferred site before trying the normal levels.
+                        if !matches!(admission, LevelAdmission::Standard(_)) {
+                            return Ok(false);
+                        }
+                        if start.required {
+                            let at = ctx
+                                .chart
+                                .lift(chipwise_geom::Point2::from_array(start.xy), depth)
+                                .ok()
+                                .map(|p| p.point);
+                            let message = format!(
+                                "Required prepared start blocked at operation X{x:.3} Y{y:.3} Z{depth:.3} mm. {reason}"
+                            );
+                            return Err(PlanError::new(
+                                ctx.op,
+                                Stage::Pattern,
+                                at,
+                                PlanErrorKind::NoAdmissibleEntry,
+                                message,
+                            )
+                            .into());
+                        }
+                        progress.opening = Some(adaptive::StartUse {
+                            site,
+                            fallback_reason: Some(reason),
+                        });
+                    }
+                    plan
+                }
+            }
+        } else {
+            standard()?
+        };
+        work.elapsed[3] += started.elapsed();
         let LevelPlan {
             passes,
             entries,
@@ -1332,6 +1412,7 @@ impl LivePattern<'_> {
                 prepared,
                 &mut progress.tail,
                 progress.passes,
+                first_accepted,
                 axial_scope,
             )
         })?;
@@ -1426,6 +1507,7 @@ impl LivePattern<'_> {
         prepared: &mut prepared::Schedule,
         tail: &mut Option<PathPoint>,
         first_pass: usize,
+        first_accepted: bool,
         axial_scope: Option<chipwise_geom::Aabb2>,
     ) -> Result<drive::Driven, String> {
         let frame = inputs::landing_frame(ctx, level.depth)?;
@@ -1471,6 +1553,7 @@ impl LivePattern<'_> {
             tail,
             heights,
             first_pass,
+            first_accepted,
             &mut |judge, from, path, pass| {
                 self.recipe.check_landing(ctx, judge, level, from, path)?;
                 prepared.offer(

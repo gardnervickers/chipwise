@@ -156,6 +156,10 @@ pub struct OperationTargets {
     /// Recompute closed chains from the selected STEP faces and loop filter.
     #[serde(rename = "faceContours", skip_serializing_if = "Option::is_none")]
     pub face_contours: Option<crate::FaceContours>,
+    /// One directed projected Trace guide in operation-chart XY millimetres.
+    /// Repeat the first point to close. Exclusive with picked source curves.
+    #[serde(rename = "traceGuide", skip_serializing_if = "Vec::is_empty")]
+    pub trace_guide: Vec<[f64; 2]>,
     /// Swarf correspondence for the ordered lower and upper chains.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swarf: Option<chipwise_ops_multiaxis::swarf::SwarfSynchronization>,
@@ -235,6 +239,7 @@ impl OperationTargets {
             edge_references,
             chains,
             face_contours,
+            trace_guide,
             swarf,
             chain_source,
             chain_uses,
@@ -254,6 +259,7 @@ impl OperationTargets {
             && edge_references.is_empty()
             && chains.is_empty()
             && face_contours.is_none()
+            && trace_guide.is_empty()
             && swarf.is_none()
             && chain_source.is_none()
             && chain_uses.is_empty()

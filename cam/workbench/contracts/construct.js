@@ -22,7 +22,7 @@ const schemaPart = (manifest, id, key) => manifest.kind(id)?.schema?.[key] ?? ma
 // Picks a person made, as the host counts them (has_explicit_targets).
 export function explicitTargets(targets) {
   const t = targets ?? {};
-  return Boolean(t.faceContours) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains', 'face_references', 'edge_references'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
+  return Boolean(t.faceContours) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains', 'traceGuide', 'face_references', 'edge_references'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
     || t.axial?.mode === 'all'
     || t.axial?.mode === 'diameterRange' && Number.isFinite(t.axial.range?.min) && Number.isFinite(t.axial.range?.max)
     || t.axial?.mode === 'points' && Boolean(t.axial.points?.length);
@@ -32,7 +32,7 @@ export function explicitTargets(targets) {
 // outline and hole-containment limits.
 function withoutSelection(targets) {
   const {faces, faceSetSizes, edges, features, face_references, edge_references, chains,
-    faceContours, chainSource, chainUses, openClosure, swarf, axial, filter, whole, empty, ...rest} = targets ?? {};
+    faceContours, traceGuide, chainSource, chainUses, openClosure, swarf, axial, filter, whole, empty, ...rest} = targets ?? {};
   if (axial?.containment?.length) rest.axial = {mode:'faces', containment:axial.containment};
   return rest;
 }
@@ -124,14 +124,22 @@ export const incomplete = (needs) => Boolean(needs.tool || needs.geometry);
 
 // The picks in targets, counted the way they were made: "2 features ·
 // 1 face set · 1 chain". Chains linked from another toolpath read as such.
-export function geometryWords(targets) {
+export function geometryWords(targets, {compact = false, linkedChains = 0} = {}) {
   const t = targets ?? {};
   const n = (k) => (Array.isArray(t[k]) ? t[k].length : 0);
   const sets = n('faces') ? faceSetsOf(t).length : 0;
+  // Closing a guide repeats its first point in storage. Count the
+  // numbered points in the editor, including a lone unfinished pick.
+  const guide = t.traceGuide;
+  const size = n('traceGuide');
+  const closed = size > 2 && guide[0][0] === guide[size-1][0] && guide[0][1] === guide[size-1][1];
+  const linked = typeof t.chainSource === 'string';
   return [
-    [n('features'), 'features'], [sets, 'face sets'], [n('edges'), 'edges'], [n('chains'), 'chains'],
+    [n('features'), 'features'], [sets, compact ? 'sets' : 'face sets'], [n('edges'), 'edges'],
+    [n('chains'), 'chains'], [size - Number(closed), compact ? 'pts' : 'guide points'],
+    [linked ? linkedChains : 0, compact ? 'chains' : 'linked chains'],
   ].filter(([k]) => k > 0).map(([k, w]) => `${k} ${k === 1 ? w.slice(0, -1) : w}`)
-    .concat(t.faceContours ? ['Face Contours'] : [], typeof t.chainSource === 'string' ? ['Linked chains'] : []).join(' · ');
+    .concat(t.faceContours ? ['Face Contours'] : [], linked && !linkedChains ? ['Linked chains'] : []).join(' · ');
 }
 
 // Whether a draft is planned follows its inputs, in the same edit that
