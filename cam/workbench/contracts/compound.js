@@ -5,7 +5,7 @@
 // A control draws sub-inputs marked `data-part`. When one changes, the
 // inspector gathers every part of that control and asks `read` for the new
 // value: {value}, {reset:true} to go back to the calculated value, {same:true}
-// when nothing changed, or {draft, error?} while the entry is incomplete.
+// when nothing changed, or {draft, error?, part?} while the entry is incomplete.
 import { geometryRole } from './geometry.js';
 import { heightSlots } from './planes.js';
 import { num } from '../src/lib/format.ts';
@@ -14,7 +14,7 @@ import { num } from '../src/lib/format.ts';
 // placement, so its empty choice is no limit, never a scope.
 const SOURCES = [['none','None'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop'],['parallelLimits','Between limits']];
 const CUTTER = [['inside','Tool inside boundary'],['center','Tool center on boundary'],['overhang','Tool outside boundary (overhang)'],['exterior_only','Exterior only'],['on','Trace the boundary']];
-const RECT = [['minX','Min X'],['maxX','Max X'],['minY','Min Y'],['maxY','Max Y']];
+export const RECT = [['minX','Min X'],['maxX','Max X'],['minY','Min Y'],['maxY','Max Y']];
 
 const number = (raw) => raw == null || String(raw).trim() === '' ? NaN : Number(String(raw).replace(',', '.'));
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -22,8 +22,13 @@ const shown = (v) => v == null || v === '' ? '' : Number.isFinite(Number(v)) ? n
 
 function rectangle(parts) {
   const r = Object.fromEntries(RECT.map(([k]) => [k, number(parts[k])]));
-  if (!Object.values(r).every(Number.isFinite)) return {incomplete:'Enter all four bounds.'};
-  if (!(r.minX < r.maxX && r.minY < r.maxY)) return {incomplete:'Each minimum must be below its maximum.'};
+  const invalid = Object.keys(r).filter(key => !Number.isFinite(r[key]));
+  if (invalid.length) {
+    // Keep a malformed coordinate visible even while another is blank.
+    const part = invalid.find(key => String(parts[key] ?? '').trim()) ?? invalid[0];
+    return {draft:parts, part, error:'Enter all four bounds.'};
+  }
+  if (!(r.minX < r.maxX && r.minY < r.maxY)) return {draft:parts, error:'Each minimum must be below its maximum.'};
   return {rect:r};
 }
 
@@ -49,12 +54,12 @@ const boundary = {
     const saved = state.value;
     if (parts.mode === 'none') return saved == null ? {same:true} : {reset:true};
     const offset = number(parts.offset);
-    if (!Number.isFinite(offset)) return {draft:parts, error:'Enter an offset, or 0.'};
+    if (!Number.isFinite(offset)) return {draft:parts, part:'offset', error:'Enter an offset, or 0.'};
     let source = {kind:parts.mode};
     if (parts.mode === 'rectangle') {
-      const {rect, incomplete} = rectangle(parts);
-      if (!rect) return {draft:parts, error:incomplete};
-      source = {...source, ...rect};
+      const result = rectangle(parts);
+      if (!result.rect) return result;
+      source = {...source, ...result.rect};
     } else if (parts.mode === 'edgeLoop') {
       if (!saved?.source?.edges?.length) return {draft:parts, error:'Pick the edges of one closed loop.'};
       source = saved.source;
@@ -99,6 +104,8 @@ const height = {
   },
 };
 
+const emptyRectangle = parts => RECT.every(([k]) => String(parts[k] ?? '').trim() === '');
+
 const containment = {
   editor:true,
   parts(state) {
@@ -106,9 +113,10 @@ const containment = {
   },
   read(parts, state) {
     if (parts.__op === 'clear') return state.value == null ? {same:true} : {reset:true};
-    if (RECT.every(([k]) => String(parts[k] ?? '').trim() === '')) return state.value == null ? {same:true} : {reset:true};
-    const {rect, incomplete} = rectangle(parts);
-    if (!rect) return {draft:parts, error:incomplete};
+    if (emptyRectangle(parts)) return state.value == null ? {same:true} : {reset:true};
+    const result = rectangle(parts);
+    const {rect} = result;
+    if (!rect) return result;
     return RECT.every(([key]) => rect[key] === state.value?.[key]) ? {same:true} : {value:rect};
   },
   // The operation measures the picked edges in its current chart.
@@ -184,8 +192,8 @@ const tabPositions = {
 // block. Every row shows a real level: the one a height the user set
 // resolved to, or the one the plan used for a height left automatic. A row
 // opens to change it, or to pick its level on the part.
-const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
-const SELECTION = 'selection';
+export const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
+export const SELECTION = 'selection';
 const RETRACTION = [['', 'Automatic'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
 
 // A set level that is not a single plane (hole-relative, chamfer), in words.
@@ -229,12 +237,12 @@ const heights = {
       if (from === slot.defaultFrom && (one.offset ?? 0) === (slot.defaultOffset ?? 0)) continue;
       if (CHAMFER.has(from)) {
         const size = number(parts[`${slot.key}.value`]);
-        if (!(size > 0)) return {draft:parts, error:'Enter the chamfer size in mm.'};
+        if (!(size > 0)) return {draft:parts, part:`${slot.key}.value`, error:'Enter the chamfer size in mm.'};
         one.value = size;
       }
       if (from === SELECTION) {
         const point = ctx.picked?.[slot.key] ?? state.value?.[slot.key]?.point;
-        if (!point) return {draft:parts, error:`Pick the point for the ${slot.label.toLowerCase()} on the part.`};
+        if (!point) return {draft:parts, part:`${slot.key}.point`, error:`Pick the point for the ${slot.label.toLowerCase()} on the part.`};
         one.point = point;
       }
       value[slot.key] = one;
@@ -282,5 +290,28 @@ const heights = {
     return this.read({...parts, ...this.referencePatch(parts, ctx, slot, from)}, state, ctx);
   },
 };
+
+// The same parts and active references that read() consumes. Empty limits,
+// automatic levels and inherited offsets are complete without a number.
+export function requiredParts(control, parts, state, ctx) {
+  const rows = [];
+  const add = (part, label, value = parts[part]) => rows.push({part, label, value});
+  if (control === boundary && parts.mode !== 'none') {
+    if (parts.mode === 'rectangle') RECT.forEach(([part, label]) => add(part, label));
+    add('offset', 'Additional offset');
+  } else if (control === containment && !emptyRectangle(parts)) {
+    RECT.forEach(([part, label]) => add(part, label));
+  } else if (control === heights) {
+    for (const {key, label} of heights.slots(ctx)) {
+      const from = parts[`${key}.from`];
+      if (CHAMFER.has(from)) add(`${key}.value`, `${label} size`);
+      if (from === SELECTION) add(`${key}.point`, `${label} point`, state.value?.[key]?.point);
+    }
+  } else if (control === tabPositions) {
+    if (!parts.rows.length) add('add', 'Tab position', null);
+    parts.rows.forEach((row, i) => ['X', 'Y'].forEach((axis, j) => add(`${i}.${j}`, `${axis} of tab ${i + 1}`, row[j])));
+  }
+  return rows;
+}
 
 export const compound = {boundary, height, containment, avoid, heights, tabPositions};

@@ -1,5 +1,5 @@
-//! The shop store: records the operator keeps across jobs. A saved tool is
-//! a cutter and its holder, ready to add to any job's tool library. A saved machine
+//! Inventory survives across jobs. Only complete native cutters can be
+//! copied to the job library. A saved machine
 //! is a library machine with the overrides a job can carry (spindle power,
 //! speed range, maximum feed, rigid tapping) and a name of its own. Using
 //! one for a job writes its base profile and overrides into the job's
@@ -16,7 +16,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, put},
 };
@@ -24,8 +24,16 @@ use serde_json::{Map, Value, json};
 
 use crate::{ApiError, JsonInput, presentation, sessions::App, write_atomic};
 
-/// Fields a saved tool keeps: what a job's tool library accepts for a cutter
-/// and its holder.
+#[path = "shop_tools.rs"]
+mod shop_tools;
+#[path = "tool_schema.rs"]
+mod tool_schema;
+
+pub(super) fn tool_inventory() -> Value {
+    tool_schema::manifest()
+}
+
+/// The subset the native job format accepts for cutters and holders.
 pub(crate) const TOOL_FIELDS: &[&str] = &[
     "name",
     "type",
@@ -34,6 +42,15 @@ pub(crate) const TOOL_FIELDS: &[&str] = &[
     "flute_length",
     "corner_radius",
     "point_angle",
+    "angle",
+    "tip_diameter",
+    "barrel",
+    "taper_angle",
+    "tool_material",
+    "thread_form",
+    "thread_hand",
+    "min_pitch_mm",
+    "max_pitch_mm",
     "pitch_mm",
     "lead_mm",
     "neck_length",
@@ -57,9 +74,10 @@ pub(crate) const MACHINE_OVERRIDES: &[&str] = &[
 ];
 
 pub(super) fn router() -> Router<Arc<App>> {
-    Router::new()
-        .route("/api/shop", get(list))
-        .route("/api/shop/{section}/{id}", put(save).delete(remove))
+    Router::new().route("/api/shop", get(list)).route(
+        "/api/shop/{section}/{id}",
+        put(save).post(create).delete(remove),
+    )
 }
 
 type Stores = Mutex<HashMap<Option<PathBuf>, Value>>;
@@ -116,27 +134,58 @@ fn with_store<T>(
     let store = stores
         .entry(workspace.map(FsPath::to_path_buf))
         .or_insert_with(|| load(workspace));
-    let before = store.clone();
-    let out = change(store)?;
-    if *store != before
+    let mut next = store.clone();
+    let out = change(&mut next)?;
+    if *store != next
         && let Some(path) = file(workspace)
     {
-        let bytes = serde_json::to_vec_pretty(store).map_err(ApiError::internal)?;
+        let bytes = serde_json::to_vec_pretty(&next).map_err(ApiError::internal)?;
         write_atomic(&path, &bytes).map_err(ApiError::internal)?;
     }
+    *store = next;
     Ok(out)
 }
 
 /// The tools kept in the shop, for a job that chooses from them alone.
 pub(crate) fn tools(app: &App) -> Vec<Value> {
     with_store(app, |store| {
-        Ok(store["tools"].as_array().cloned().unwrap_or_default())
+        Ok(store["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|record| shop_tools::projection(record).ok().flatten())
+            .collect())
     })
     .unwrap_or_default()
 }
 
 async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
     with_store(&app, |store| Ok(Json(view(store))))
+}
+
+async fn create(
+    State(app): State<Arc<App>>,
+    Path((section, id)): Path<(String, String)>,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(section.as_str(), "machines" | "tools") {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "This shop section does not accept creation",
+        ));
+    }
+    let record = validate(&section, &id, &body).map_err(ApiError::invalid)?;
+    with_store(&app, |store| {
+        let list = records(store, &section)?;
+        if list.iter().any(|r| r["id"] == id.as_str()) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "A saved record already uses this ID",
+            ));
+        }
+        list.push(record);
+        Ok(Json(view(store)))
+    })
 }
 
 async fn save(
@@ -148,19 +197,61 @@ async fn save(
     with_store(&app, |store| {
         let list = records(store, &section)?;
         match list.iter_mut().find(|r| r["id"] == id.as_str()) {
-            Some(existing) => *existing = record,
+            Some(existing) => {
+                if section == "machines" && existing["base"] != record["base"] {
+                    return Err(ApiError::invalid(
+                        "The base profile defines the machine geometry. Create another machine to use a different base.",
+                    ));
+                }
+                if section == "tools" && existing["type"] != record["type"] {
+                    return Err(ApiError::invalid("Create a new tool to change its type."));
+                }
+                check_version(existing, body["version"].as_str())?;
+                *existing = record;
+            }
+            None if section == "machines" => {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "This machine was removed from the shop",
+                ));
+            }
+            None if body.get("version").is_some() => {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "This tool was removed from the shop",
+                ));
+            }
             None => list.push(record),
         }
         Ok(Json(view(store)))
     })
 }
 
+fn check_version(record: &Value, expected: Option<&str>) -> Result<(), ApiError> {
+    if record["version"].as_str().unwrap_or("original") != expected.unwrap_or("original") {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This record has changed. Reopen the Shop before editing or removing it.",
+        ));
+    }
+    Ok(())
+}
+
 async fn remove(
     State(app): State<Arc<App>>,
     Path((section, id)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
+    if section == "machines" && is_library_machine(&id) {
+        return Err(ApiError::invalid(
+            "Library machine profiles cannot be deleted.",
+        ));
+    }
     with_store(&app, |store| {
         let list = records(store, &section)?;
+        if let Some(record) = list.iter().find(|r| r["id"] == id.as_str()) {
+            check_version(record, params.get("version").map(String::as_str))?;
+        }
         let before = list.len();
         list.retain(|r| r["id"] != id.as_str());
         if list.len() == before {
@@ -193,6 +284,45 @@ fn library_machine(id: &str) -> Option<&'static Value> {
         .find(|m| m["id"] == id)
 }
 
+fn is_library_machine(id: &str) -> bool {
+    library_machine(id).is_some() || chipwise_cam::cutting::machine_profile(id).is_ok()
+}
+
+/// The selected library profile and the overrides a job owns from this
+/// revision onward. The Shop is never consulted for planning or reopening.
+pub(crate) fn selected_machine(app: &App, id: &str) -> Result<(Value, Option<String>), ApiError> {
+    if library_machine(id).is_some() {
+        return Ok((machine_settings(id, &Value::Null), None));
+    }
+    with_store(app, |store| {
+        let record = store["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|machine| machine["id"] == id)
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "This machine was removed from the shop",
+                )
+            })?;
+        // Validate persisted records too. A removed base or invalid override
+        // cannot silently pick a different machine.
+        let record = validate_machine(id, record).map_err(ApiError::invalid)?;
+        let base = record["base"].as_str().expect("validated machine base");
+        let name = record["name"].as_str().expect("validated machine name");
+        Ok((machine_settings(base, &record), Some(name.to_owned())))
+    })
+}
+
+fn machine_settings(base: &str, record: &Value) -> Value {
+    let mut settings = json!({"profileId":base});
+    for &field in MACHINE_OVERRIDES {
+        settings[field] = record[field].clone();
+    }
+    settings
+}
+
 /// Saved records as the workbench shows them: a machine carries its base
 /// machine's fields under its own name and overrides.
 fn view(store: &Value) -> Value {
@@ -201,14 +331,18 @@ fn view(store: &Value) -> Value {
         .into_iter()
         .flatten()
         .filter_map(|record| {
-            let base = library_machine(record["base"].as_str()?)?;
-            let mut shown = base.clone();
+            let base = library_machine(record["base"].as_str()?);
+            let mut shown = base.cloned().unwrap_or_else(|| json!({}));
+            shown["baseAvailable"] = json!(base.is_some());
             for (key, value) in record.as_object()? {
                 shown[key] = value.clone();
             }
-            // Keep inheritance distinct from an explicit override even when
-            // the profile has a numeric tolerance.
-            shown["cornerBlendMm"] = record["cornerBlendMm"].clone();
+            shown["overrides"] = Value::Object(
+                MACHINE_OVERRIDES
+                    .iter()
+                    .filter_map(|&key| record.get(key).map(|value| (key.into(), value.clone())))
+                    .collect(),
+            );
             shown["mine"] = json!(true);
             Some(shown)
         })
@@ -217,52 +351,10 @@ fn view(store: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|tool| {
-            let mut shown = tool.clone();
-            if let Ok(recipe) = chipwise_cam::cutting::CutRecipe::for_tool(tool) {
-                shown["recipe"] = json!(recipe);
-            }
-            shown["mine"] = json!(true);
-            shown
-        })
+        .filter(|record| record.is_object())
+        .map(shop_tools::view)
         .collect();
     json!({"machines": machines, "tools": tools})
-}
-
-fn validate_tool(id: &str, body: &Value) -> Result<Value, String> {
-    let fields = body.as_object().ok_or("Send the tool as an object")?;
-    let mut record = Map::new();
-    record.insert("id".into(), json!(id));
-    for (key, value) in fields {
-        if matches!(key.as_str(), "id" | "mine") || value.is_null() {
-            continue;
-        }
-        if !TOOL_FIELDS.contains(&key.as_str()) {
-            return Err(format!("A saved tool cannot keep {key}"));
-        }
-        let ok = match key.as_str() {
-            "name" | "type" => value.as_str().is_some_and(|text| !text.trim().is_empty()),
-            "recipe" => {
-                let recipe: chipwise_cam::cutting::CutRecipe =
-                    serde_json::from_value(value.clone())
-                        .map_err(|e| format!("Invalid cutting recipe. {e}"))?;
-                recipe.validate()?;
-                true
-            }
-            "diameter" => value.as_f64().is_some_and(|n| n.is_finite() && n > 0.),
-            _ => value.as_f64().is_some_and(|n| n.is_finite() && n >= 0.),
-        };
-        if !ok {
-            return Err(format!("{key} is not a valid value"));
-        }
-        record.insert(key.clone(), value.clone());
-    }
-    for required in ["name", "type", "diameter"] {
-        if !record.contains_key(required) {
-            return Err(format!("A saved tool needs a {required}"));
-        }
-    }
-    Ok(Value::Object(record))
 }
 
 fn validate(section: &str, id: &str, body: &Value) -> Result<Value, String> {
@@ -276,13 +368,17 @@ fn validate(section: &str, id: &str, body: &Value) -> Result<Value, String> {
     }
     match section {
         "machines" => validate_machine(id, body),
-        "tools" => validate_tool(id, body),
+        "tools" => shop_tools::validate(id, body),
         _ => Err(format!("The shop keeps no {section}")),
     }
+    .map(|mut record| {
+        record["version"] = json!(uuid::Uuid::new_v4().to_string());
+        record
+    })
 }
 
 fn validate_machine(id: &str, body: &Value) -> Result<Value, String> {
-    if library_machine(id).is_some() {
+    if is_library_machine(id) {
         return Err(format!("{id} is a library machine. Save it under a new id"));
     }
     let fields = body.as_object().ok_or("Send the machine as an object")?;
@@ -292,6 +388,9 @@ fn validate_machine(id: &str, body: &Value) -> Result<Value, String> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .ok_or("Give the machine a name")?;
+    if name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err("Use a machine name of up to 120 characters".into());
+    }
     let base_id = fields
         .get("base")
         .and_then(Value::as_str)
@@ -302,7 +401,7 @@ fn validate_machine(id: &str, body: &Value) -> Result<Value, String> {
     record.insert("name".into(), json!(name));
     record.insert("base".into(), json!(base_id));
     for (key, value) in fields {
-        if matches!(key.as_str(), "id" | "name" | "base" | "mine") || value.is_null() {
+        if matches!(key.as_str(), "id" | "name" | "base" | "mine" | "version") || value.is_null() {
             continue;
         }
         if !MACHINE_OVERRIDES.contains(&key.as_str()) {
@@ -379,6 +478,40 @@ mod tests {
     }
 
     #[test]
+    fn failed_machine_write_keeps_the_previous_limits_in_memory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = App::open_with_registry(Some(workspace.path().to_owned()), None).unwrap();
+        let disk = file(app.workspace()).unwrap();
+        let original = validate(
+            "machines",
+            "my-mill",
+            &json!({"name":"Original","base":base(),"maxFeed":950}),
+        )
+        .unwrap();
+        with_store(&app, |store| {
+            records(store, "machines")?.push(original.clone());
+            Ok(())
+        })
+        .unwrap();
+        let stored = std::fs::read(&disk).unwrap();
+        let saved: Value = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(saved["machines"][0], original);
+
+        // An atomic rename cannot overwrite a directory.
+        let backup = disk.with_extension("saved");
+        std::fs::rename(&disk, &backup).unwrap();
+        std::fs::create_dir(&disk).unwrap();
+        let error = with_store(&app, |store| {
+            store["machines"][0]["maxFeed"] = json!(3100);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(selected_machine(&app, "my-mill").unwrap().0["maxFeed"], 950);
+        assert_eq!(std::fs::read(&backup).unwrap(), stored);
+    }
+
+    #[test]
     fn saved_machines_keep_only_job_overrides() {
         let record = validate(
             "machines",
@@ -403,7 +536,7 @@ mod tests {
             machine["cornerBlendMm"] = value.clone();
             let record = validate("machines", "mill", &machine).unwrap();
             assert_eq!(
-                view(&json!({"machines":[record]}))["machines"][0]["cornerBlendMm"],
+                view(&json!({"machines":[record]}))["machines"][0]["overrides"]["cornerBlendMm"],
                 value
             );
         }
@@ -418,7 +551,7 @@ mod tests {
         let tool = validate(
             "tools",
             "my-6mm",
-            &json!({"name":"6 mm flat","type":"end_mill","diameter":6,"stickout":24,"corner_radius":0}),
+            &json!({"name":"6 mm flat","type":"end_mill","diameter":6,"stickout":24,"corner_radius":0,"flutes":2,"flute_length":15,"shank_diameter":6,"overall_length":50,"holder_diameter":20,"holder_length":30}),
         )
         .unwrap();
         assert_eq!(tool["stickout"], 24);

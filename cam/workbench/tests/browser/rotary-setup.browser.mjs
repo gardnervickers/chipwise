@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { expectOk } from './preview.mjs';
+import { addSetupInWorkbench } from './blank.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -49,7 +50,7 @@ test('Distributor round stock starts still and converts to the chuck without cha
   {skip:!url, timeout:60000}, async () => {
     await withRotaryJob('rotary-distributor', distributorStock, async ({page, button, settled, snapshot}) => {
       const initial = await snapshot();
-      await button('Setup').click();
+      await addSetupInWorkbench(page);
       const still = await settled(initial.rev + 1);
       assert.equal(still.setups[0].workholding.value, 'vise');
       assert.equal(still.setups[0].threeAxis, true);
@@ -71,7 +72,7 @@ test('Distributor round stock starts still and converts to the chuck without cha
       assert.deepEqual(unchanged.settings.stock, still.settings.stock);
       // Adding a second setup does not change the first setup's chuck or
       // infer another rotary setup from the shared round blank.
-      await page.locator('select').filter({has:page.locator('option[value="bottom"]')}).selectOption('bottom');
+      await addSetupInWorkbench(page, 'bottom');
       const second = await settled(turned.rev + 1);
       assert.equal(second.setups.length, 2);
       assert.equal(second.setups[1].threeAxis, true);
@@ -85,7 +86,7 @@ test('round stock reports a rejected length while valid dimensions and placement
     const box = {mode:'offset', sides:2, top:1, bottom:1};
     await withRotaryJob('rotary-distributor', box, async ({page, button, settled, snapshot}) => {
       const initial = await snapshot();
-      await button('Setup').click();
+      await addSetupInWorkbench(page);
       const still = await settled(initial.rev + 1);
       await button('4th axis (A)').click();
       const turned = await settled(still.rev + 1);
@@ -156,7 +157,7 @@ test('an exact-length blank mounts on its end lands, with independent OD support
     const blank = {...distributorStock, height:76, axialPlacement:{anchor:'center', offset:0}};
     await withRotaryJob('rotary-distributor', blank, async ({page, button, settled, snapshot}) => {
       const initial = await snapshot();
-      await button('Setup').click();
+      await addSetupInWorkbench(page);
       const still = await settled(initial.rev + 1);
       await button('4th axis (A)').click();
       const turned = await settled(still.rev + 1);
@@ -192,7 +193,7 @@ test('choosing an existing grip releases only the automatic stock reserve across
   {skip:!url, timeout:60000}, async () => {
     await withRotaryJob('rotary-distributor', {mode:'offset', sides:2, top:1, bottom:1}, async ({page, button, settled, snapshot}) => {
       const initial = await snapshot();
-      await button('Setup').click();
+      await addSetupInWorkbench(page);
       const still = await settled(initial.rev + 1);
       await button('4th axis (A)').click();
       const turned = await settled(still.rev + 1);
@@ -256,7 +257,7 @@ test('Bridge retains its square stock and retries a transient geometry response 
         failed = true;
         await route.fulfill({status:425, json:{error:'The setup is still being planned'}});
       });
-      await button('Setup').click();
+      await addSetupInWorkbench(page);
       const before = await settled(initial.rev + 1);
       await page.waitForFunction(() => {
         const {S, viewport} = window.__workbench;

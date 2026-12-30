@@ -1927,45 +1927,150 @@ fn a_vise_grip_deeper_than_the_stock_allows_is_refused() {
     );
 }
 
-/// With only shop tools on, the job's library holds the shop's tools and
-/// its automatic choice takes from them alone; with an empty shop it says
-/// so instead of choosing from nothing.
-#[test]
-fn only_shop_tools_limits_the_library_to_the_shop() {
-    let part = chipwise_cam::analyse_step(include_bytes!(
-        "../../../../cam/fixtures/step-units/cube-mm.step"
-    ))
-    .unwrap();
-    let mut draft = Draft::new("cube.step", &part.sha256);
-    draft.settings["tools"]["shopOnly"] = json!(true);
-    let error = draft.prepare(&part).unwrap_err();
-    assert!(error.contains("shop keeps no tools"), "{error}");
-    draft.shop_tools = vec![json!({
-        "id":"my-em5", "name":"My 5 mm end mill", "type":"end_mill", "diameter":5.0,
+fn shop_mill(id: &str, diameter: f64) -> Value {
+    json!({
+        "id":id, "name":"Shop end mill", "type":"end_mill", "diameter":diameter,
         "flutes":3, "flute_length":15.0, "overall_length":50.0, "shank_diameter":6.0,
-        "stickout":20.0, "holder_diameter":20.0, "holder_length":30.0, "mine":true,
-    })];
+        "stickout":20.0, "holder_diameter":20.0, "holder_length":30.0,
+    })
+}
+
+#[test]
+fn shop_pool_follows_the_saved_capture_until_refreshed() {
+    let part = example_part();
+    let mut draft = Draft::new("coupon.step", &part.sha256);
+    let settings = json!({"tools":{"shopOnly":true}});
+    let error = draft
+        .edit("settings", None, &settings, None, &part)
+        .unwrap_err();
+    assert!(error.contains("no planning-compatible tools"), "{error}");
+    draft.shop_tools = vec![shop_mill("em12", 5.)];
+    draft
+        .edit("settings", None, &settings, None, &part)
+        .unwrap();
     let job = draft.prepare(&part).unwrap();
     assert!(job.tools.restrict);
-    assert_eq!(job.tools.allowed, ["my-em5"]);
-    let library = chipwise_cam::effective_tool_library(&job).unwrap();
-    let ids: Vec<_> = library["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["my-em5"]);
-    // Off, the catalog is back.
-    draft.settings["tools"]["shopOnly"] = json!(false);
-    let job = draft.prepare(&part).unwrap();
-    assert!(
-        chipwise_cam::effective_tool_library(&job).unwrap()["tools"]
-            .as_array()
-            .unwrap()
-            .len()
-            > 1
+    let [selected] = job.tools.allowed.as_slice() else {
+        panic!("expected one pool tool")
+    };
+    assert_ne!(selected, "em12");
+    let available = chipwise_cam::effective_tool_library(&job).unwrap();
+    assert_eq!(available["tools"][0]["id"], *selected);
+    assert_eq!(available["tools"][0]["diameter"].as_f64(), Some(5.));
+    let mut restored = read_draft(json!(draft)).unwrap();
+    assert!(restored.shop_tools.is_empty());
+    assert_eq!(
+        restored.prepare(&part).unwrap().tools.allowed.as_slice(),
+        [selected.as_str()]
     );
+    restored.shop_tools = vec![shop_mill("em12", 6.)];
+    restored
+        .edit("settings", None, &settings, None, &part)
+        .unwrap();
+    assert_eq!(
+        restored.prepare(&part).unwrap().tools.allowed.as_slice(),
+        [selected.as_str()]
+    );
+    restored
+        .edit(
+            "settings",
+            None,
+            &json!({"tools":{"shopOnly":true},"refreshShopTools":true}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_ne!(
+        restored.prepare(&part).unwrap().tools.allowed.as_slice(),
+        [selected.as_str()]
+    );
+    restored
+        .edit(
+            "settings",
+            None,
+            &json!({"tools":{"shopOnly":false}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert!(!restored.prepare(&part).unwrap().tools.restrict);
+}
+
+#[test]
+fn shop_tool_selection_survives_catalog_changes_and_number_reuse() {
+    let part = example_part();
+    let mut draft = Draft::new("coupon.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    for id in ["first", "second"] {
+        draft.engine.operations.push(Operation {
+            id: id.into(),
+            setup: draft.engine.setups[0].id.clone(),
+            ..Operation::new(OpKind::Facing)
+        });
+    }
+    let mut initial = shop_mill("em12", 5.);
+    let recipe = json!(cutting::CutRecipe::for_tool(&initial).unwrap());
+    initial["recipe"] = recipe.clone();
+    draft.shop_tools = vec![initial.clone()];
+    let mut expected = initial.clone();
+    expected["diameter"] = json!(5);
+    let select = |draft: &mut Draft, op, expected| {
+        draft.edit(
+            "edit",
+            Some(op),
+            &json!({"shopTool":"em12","shopSnapshot":expected}),
+            None,
+            &part,
+        )
+    };
+    select(&mut draft, "first", expected).unwrap();
+    let first = draft.ops["first"].tool_id.clone().unwrap();
+    assert_ne!(first, "em12");
+    let mut revised = initial.clone();
+    revised["diameter"] = json!(6);
+    draft.shop_tools = vec![revised.clone()];
+    let before = json!(draft);
+    let stale = select(&mut draft, "second", initial).unwrap_err();
+    assert!(stale.contains("changed"), "{stale}");
+    assert_eq!(json!(draft), before);
+    select(&mut draft, "second", revised.clone()).unwrap();
+    let second = draft.ops["second"].tool_id.clone().unwrap();
+    assert_ne!(first, second);
+    let restored = read_draft(json!(draft)).unwrap();
+    let job = restored.prepare(&part).unwrap();
+    assert_eq!(job.operations[0].overrides["tool"], first);
+    assert_eq!(job.operations[1].overrides["tool"], second);
+    assert_eq!(json!(job.operations[0].recipe), recipe);
+    let catalog = restored.tool_catalog().unwrap();
+    let find = |id: &str| {
+        catalog::rows(&catalog["tools"])
+            .find(|tool| tool["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(find(&first)["diameter"].as_f64(), Some(5.));
+    assert_eq!(find(&second)["diameter"].as_f64(), Some(6.));
+    assert_eq!(find("em12")["diameter"].as_f64(), Some(12.));
+    assert_ne!(find(&first)["number"], find(&second)["number"]);
+    assert_ne!(find(&first)["number"], find("em12")["number"]);
+    let copied = draft
+        .edit(
+            "copy_shop_tool",
+            None,
+            &json!({
+                "shopTool":"em12", "shopSnapshot":revised,
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(copied["toolId"], second);
+    draft.shop_tools.clear();
+    assert!(
+        select(&mut draft, "first", revised)
+            .unwrap_err()
+            .contains("unavailable")
+    );
+    assert_eq!(draft.ops["first"].tool_id.as_deref(), Some(first.as_str()));
 }
 
 #[test]

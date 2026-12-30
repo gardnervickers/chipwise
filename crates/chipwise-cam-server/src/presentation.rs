@@ -667,7 +667,18 @@ pub(crate) fn snapshot(
             "meshDeflectionMm":part.and_then(|part| part.mesh["deflection_mm"].as_f64()),
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups, "surfaceFaces":surface_faces,
-        "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
+        "toolLibrary":draft.tool_catalog().ok().map(|library| {
+            let mut tools = tool_views(&library["tools"]);
+            for tool in &mut tools {
+                if let Some(source) = tool.get("shop_tool_id").cloned() {
+                    tool["shopToolId"] = source;
+                }
+                if let Some(id) = tool["id"].as_str() {
+                    tool["inShopToolPool"] = json!(draft.in_shop_tool_pool(id));
+                }
+            }
+            tools
+        }),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
             "coverage":coverage}});
@@ -1587,7 +1598,19 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         } else {
             "profile"
         };
-        view["inspectorContext"] = json!({"contourMode":mode});
+        // An independent guide needs the operation side only if neither
+        // the chain nor a picked wall already supplies one. Send the
+        // dependency, so a pending side edit can satisfy it immediately.
+        let needs_side = geometry["regions"]
+            .as_array()
+            .map_or(std::slice::from_ref(geometry), Vec::as_slice)
+            .iter()
+            .any(|region| {
+                region.get("guide_profile").is_some()
+                    && region["chain_side"].is_null()
+                    && !matches!(region["guide_side"].as_str(), Some("inside" | "outside"))
+            });
+        view["inspectorContext"] = json!({"contourMode":mode, "needsContourSide":needs_side});
     }
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
     if (rest || chipwise_cam::finish_selection::supports_kind(op.kind.as_str()))
@@ -4656,6 +4679,16 @@ mod tests {
         let edge = json!({"guide_profile":[[0., 0., 0.]], "closed":true});
         assert_eq!(render(&wall)["inspectorContext"]["contourMode"], "wall");
         assert_eq!(render(&edge)["inspectorContext"]["contourMode"], "profile");
+        let needs_side =
+            |geometry: &Value| render(geometry)["inspectorContext"]["needsContourSide"].clone();
+        assert_eq!(needs_side(&wall), false);
+        assert_eq!(needs_side(&edge), true);
+        let mut picked = edge.clone();
+        picked["chain_side"] = json!("on");
+        let mut inherited = edge.clone();
+        inherited["guide_side"] = json!("inside");
+        assert_eq!(needs_side(&json!({"regions":[picked, inherited]})), false);
+        assert_eq!(needs_side(&json!({"regions":[inherited, edge]})), true);
         assert!(render(&Value::Null).get("inspectorContext").is_none());
     }
 

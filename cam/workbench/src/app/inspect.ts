@@ -13,7 +13,7 @@ import { update } from './view.ts';
 import { closeDial } from './angle.ts';
 import { template } from '../lib/format.ts';
 
-const isTool = (f: any) => widgetOf(f) === 'tool';
+export const isTool = (f: any) => widgetOf(f) === 'tool';
 
 // Whether the app plans this kind at a fixed rotary index away from the setup's axis.
 export const indexes = (kind: any) => kind?.schema?.app_supported?.some((c: any) => c.chart === 'tilted' && c.axis === 'fixed');
@@ -93,7 +93,7 @@ export function opGroups(op: any) {
     const mode = S.pending.has(op.id) ? undefined : op.inspectorContext?.contourMode;
     const unsetLabel = perChain ? 'Per chain' : mode === 'profile' ? 'Choose side'
       : mode === 'wall' || op.targets?.faceContours ? 'Auto per wall' : 'From geometry if available';
-    visible[side] = {...visible[side], unsetLabel};
+    visible[side] = {...visible[side], unsetLabel, required:!S.pending.has(op.id) && !perChain && op.inspectorContext?.needsContourSide === true};
   }
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values, chains, context};
 }

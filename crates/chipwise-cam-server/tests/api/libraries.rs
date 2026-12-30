@@ -318,3 +318,82 @@ async fn libraries_assets_and_local_host_are_available() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn shop_assignment_restores_geometry_after_catalog_deletion_and_undo() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let op = facing(&initial)["id"].as_str().unwrap();
+    let original = facing(&initial)["toolId"].clone();
+    let id = format!("test-{}", uuid::Uuid::new_v4());
+    let store = format!("/api/shop/tools/{id}");
+    let body = json!({
+        "name":"Snapshot cutter","type":"end_mill","diameter":8,"flutes":3,
+        "flute_length":12,"overall_length":45,"shank_diameter":8,"stickout":17,
+        "holder_diameter":16,"holder_length":30,
+    });
+    let created = json_request("POST", &store, body, None, StatusCode::OK).await;
+    let row = created["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    let selection = json!({"shopTool":id,"shopSnapshot":row["projection"]});
+    let route = format!("/ops/{op}");
+    let result = job
+        .edit("PATCH", &route, selection.clone(), rev(&initial))
+        .await;
+    let local = result["op"]["toolId"].as_str().unwrap();
+    assert_ne!(local, id);
+    let file = get(&job.path("/file")).await;
+
+    json_request(
+        "DELETE",
+        &format!("{store}?version={}", row["version"].as_str().unwrap()),
+        Value::Null,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    json_request(
+        "PATCH",
+        &job.path(&route),
+        selection,
+        Some(rev(&result)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    let undone = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId":job.id}),
+        Some(rev(&result)),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(op_by_id(&undone["job"], op)["toolId"], original);
+    let redone = json_request(
+        "POST",
+        "/api/redo",
+        json!({"jobId":job.id}),
+        Some(rev(&undone)),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(op_by_id(&redone["job"], op)["toolId"], local);
+
+    let restored = job.edit("PUT", "/file", file, rev(&redone)).await;
+    let snapshot = job.plan(rev(&restored)).await;
+    assert_eq!(op_by_id(&snapshot, op)["toolId"], local);
+    let copy = snapshot["toolLibrary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == local)
+        .unwrap();
+    assert_eq!(copy["shopToolId"], id);
+    assert_eq!(copy["diameter"].as_f64(), Some(8.));
+    assert_eq!(copy["recipe"], row["projection"]["recipe"]);
+}

@@ -19,13 +19,14 @@ export function Holder({hd, hl, k}: {hd: number, hl: number, k: number}) {
 export function Cutter({t, k, top, end}: {t: any, k: number, top: number, end: number}) {
   const {d, fl, shank} = toolDims(t);
   const r = d/2*k, sr = Math.min(shank, d*1.5)/2*k, f0 = end - fl*k;
-  const angle = +t.point_angle || +t.pointAngle;
+  const angle = +t.point_angle || +t.pointAngle || +t.angle;
   const corner = Math.min(+t.corner_radius || +t.cornerRadius || 0, d/2)*k;
   let tipEnd: number, body: string;
   if (angle > 0 && angle < 180) {
-    const tipH = Math.min(r/Math.tan(angle/2*Math.PI/180), fl*k*.8);
+    const tipR = Math.min(r,(+t.tip_diameter || 0)*k/2);
+    const tipH = Math.min((r-tipR)/Math.tan(angle/2*Math.PI/180), fl*k);
     tipEnd = end - tipH;
-    body = `M${-r} ${f0}H${r}V${tipEnd}L0 ${end}L${-r} ${tipEnd}Z`;
+    body = `M${-r} ${f0}H${r}V${tipEnd}L${tipR} ${end}H${-tipR}L${-r} ${tipEnd}Z`;
   } else if (corner > 0) {
     tipEnd = end - corner;
     body = `M${-r} ${f0}H${r}V${tipEnd}A${corner} ${corner} 0 0 1 ${r-corner} ${end}H${-r+corner}A${corner} ${corner} 0 0 1 ${-r} ${tipEnd}Z`;
@@ -36,7 +37,7 @@ export function Cutter({t, k, top, end}: {t: any, k: number, top: number, end: n
   const neck = Math.min(Math.max(0, f0-top), (+t.neck_length || 0)*k);
   const nr = (+t.neck_diameter || shank)*k/2;
   let hatch = '';
-  for (let y = f0; y + r <= tipEnd + .01; y += r*1.4) hatch += `M${-r} ${y}L${r} ${y+r}`;
+  for (let y = f0; y + r <= tipEnd + .01; y += Math.max(1,r*1.4)) hatch += `M${-r} ${y}L${r} ${y+r}`;
   return <>
     {f0-neck > top && <rect class="d-tool" x={-sr} y={top} width={sr*2} height={f0-neck-top} />}
     {neck > 0 && <rect class="d-tool" x={-nr} y={f0-neck} width={nr*2} height={neck} />}

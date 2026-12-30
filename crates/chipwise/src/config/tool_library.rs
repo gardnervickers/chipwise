@@ -1,5 +1,6 @@
 use chipwise_cam::{Job, cutting, effective_tool_library, job::Library};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{Draft, number, optional_text, string};
 
@@ -29,11 +30,140 @@ impl Draft {
         })
     }
 
-    /// Whether the job's tool library holds a tool with this ID.
-    pub(super) fn has_tool(&self, id: &str) -> Result<bool, String> {
-        Ok(self.tool_catalog()?["tools"]
-            .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == id)))
+    /// Copy exactly the finished cutter projection displayed when it was picked.
+    pub(super) fn select_shop_tool(
+        &mut self,
+        operation: &str,
+        request: &Value,
+    ) -> Result<String, String> {
+        let index = self.operation_index(operation)?;
+        let tool = self.selected_shop_projection(request)?;
+        let kind = string(&tool["type"], "Tool type")?;
+        if !self.engine.operations[index]
+            .selectable_tool_types()
+            .contains(&kind)
+        {
+            return Err(
+                "The selected shop tool family is incompatible with this operation.".into(),
+            );
+        }
+        self.copy_shop_tool(tool.clone())
+    }
+
+    /// Add one cutter to the job's library and captured shop pool, if present.
+    pub(super) fn add_shop_tool(&mut self, request: &Value) -> Result<Value, String> {
+        let tool = self.selected_shop_projection(request)?.clone();
+        let id = self.copy_shop_tool(tool)?;
+        if let Some(pool) = &mut self.shop_tool_pool
+            && !pool.contains(&id)
+        {
+            pool.push(id.clone());
+        }
+        Ok(json!({"toolId":id}))
+    }
+
+    fn selected_shop_projection(&self, request: &Value) -> Result<&Value, String> {
+        let source = string(&request["shopTool"], "Shop tool ID")?;
+        let expected = &request["shopSnapshot"];
+        if !expected.is_object() {
+            return Err("Choose the shop tool again to confirm its current definition.".into());
+        }
+        let tool = self
+            .shop_tools
+            .iter()
+            .find(|tool| tool["id"] == source)
+            .ok_or(
+                "The selected shop tool is unavailable for planning. Refresh the tool picker.",
+            )?;
+        if !same_projection(tool, expected) {
+            return Err("The selected shop tool changed. Refresh the tool picker.".into());
+        }
+        Ok(tool)
+    }
+
+    pub fn in_shop_tool_pool(&self, id: &str) -> bool {
+        self.shop_tool_pool
+            .as_ref()
+            .is_some_and(|pool| pool.iter().any(|tool| tool == id))
+    }
+
+    /// Capture the current shop pool explicitly. Reopening a job does not
+    /// replace a captured cutter with a revised definition or reused identity.
+    pub fn capture_shop_tool_pool(&mut self) -> Result<(), String> {
+        if self.shop_tools.is_empty() {
+            return Err("The shop keeps no planning-compatible tools.".into());
+        }
+        let mut captured = self.clone();
+        let mut pool = Vec::new();
+        for tool in &self.shop_tools {
+            pool.push(captured.copy_shop_tool(tool.clone())?);
+        }
+        self.engine.tool_library = captured.engine.tool_library;
+        self.settings = captured.settings;
+        self.shop_tool_pool = Some(pool);
+        Ok(())
+    }
+
+    fn copy_shop_tool(&mut self, mut tool: Value) -> Result<String, String> {
+        let source = string(&tool["id"], "Shop tool ID")?.to_owned();
+        validate_shop_tool(&mut tool)?;
+        let fields = tool.as_object_mut().expect("validated tool object");
+        for field in ["mine", "tool_number", "number", "id"] {
+            fields.remove(field);
+        }
+        fields.insert("shop_tool_id".into(), json!(source));
+        // A changed cutter makes a separate copy with a different T number.
+        for record in &self.engine.tool_library.tools {
+            let Some(id) = record["id"].as_str() else {
+                continue;
+            };
+            if record["shop_tool_id"] == source
+                && let Some(fields) = record.as_object()
+                && fields.len() == tool.as_object().expect("validated tool object").len() + 2
+                && fields.iter().all(|(field, value)| {
+                    matches!(field.as_str(), "id" | "number") || tool.get(field) == Some(value)
+                })
+            {
+                return Ok(id.to_owned());
+            }
+        }
+        let catalog = self.tool_catalog()?;
+        let id = format!("shop-copy:{}", Uuid::new_v4());
+        // Reserve bundled and authored numbers. An old T reference must
+        // never acquire a different meaning when a new cutter is copied.
+        let bundled = cutting::default_library();
+        let mut occupied: std::collections::BTreeSet<_> = super::catalog::rows(&catalog["tools"])
+            .chain(super::catalog::rows(&bundled["tools"]))
+            .filter_map(|tool| tool["number"].as_u64())
+            .collect();
+        for tool in self.engine.operations.iter().filter_map(|op| {
+            self.ops
+                .get(&op.id)
+                .and_then(|edit| edit.tool_id.as_deref())
+                .or_else(|| {
+                    op.overrides
+                        .get(super::fields::TOOL.native)
+                        .and_then(Value::as_str)
+                })
+        }) {
+            if let Some(number) = tool
+                .strip_prefix('T')
+                .and_then(|number| number.parse::<u64>().ok())
+            {
+                occupied.insert(number);
+            }
+        }
+        let number = (1..=99)
+            .find(|number| !occupied.contains(number))
+            .ok_or("Every tool number from T1 to T99 is in use.")?;
+        tool["id"] = json!(id);
+        tool["number"] = json!(number);
+        Library::new(&json!({"tools":[tool]}))?;
+        self.engine.tool_library.tools.push(tool);
+        if let Some(allowed) = self.settings["tools"]["allowed"].as_array_mut() {
+            allowed.push(json!(id));
+        }
+        Ok(id)
     }
 
     pub(super) fn save_tool(&mut self, id: &str, body: &Value) -> Result<Value, String> {
@@ -60,6 +190,7 @@ impl Draft {
             tool["name"] = json!(format!("{} copy", string(&source["name"], "name")?));
             tool.as_object_mut().unwrap().remove("length_register");
             tool.as_object_mut().unwrap().remove("description");
+            tool.as_object_mut().unwrap().remove("shop_tool_id");
         }
         // The native catalog flattens the effective dimensions but also retains
         // the original record. Remove aliases for fields this editor updates.
@@ -201,6 +332,29 @@ impl Draft {
     }
 }
 
+// Browser JSON writes a whole-number dimension without a decimal point.
+fn same_projection(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_projection(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| b.get(key).is_some_and(|b| same_projection(value, b)))
+        }
+        (a, b) => a == b,
+    }
+}
+
+/// Validate the effective CAM geometry and materialize the recipe from a shop projection.
+pub fn validate_shop_tool(tool: &mut Value) -> Result<(), String> {
+    validate_tool(tool)?;
+    tool["recipe"] = json!(cutting::CutRecipe::for_tool(tool)?);
+    Ok(())
+}
+
 fn validate_tool(tool: &mut Value) -> Result<(), String> {
     let name = string(&tool["name"], "Tool name")?.trim();
     if name.is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
@@ -309,7 +463,7 @@ fn validate_tool(tool: &mut Value) -> Result<(), String> {
             }
             0.
         }
-        "end_mill" | "face_mill" => 0.,
+        "end_mill" | "face_mill" | "reamer" => 0.,
         kind => return Err(format!("Unsupported tool type {kind:?}.")),
     };
     if tip_height > flute {

@@ -22,6 +22,8 @@ import { AxialGeometry } from './AxialGeometry.tsx';
 import { GroupAllowances } from './GeometryGroups.tsx';
 import { TraceGuide, SlotGuides } from './TraceGuide.tsx';
 import { SwarfGuides } from './SwarfGeometry.tsx';
+import { Required, useConfig } from './Config.tsx';
+import { geometryId, boundaryWidget, limitSelection } from './operationConfig.ts';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { ResetButton, type FieldCtx } from './fields/Fields.tsx';
 import { Check, cx } from './kit.tsx';
@@ -80,6 +82,8 @@ function GeometryRoleCard({op, role, title, summary, compact, defaultOpen = fals
   op: any, role: keyof typeof roleIcon, title: string, summary: string, compact?: string, defaultOpen?: boolean, picking?: boolean, children: ComponentChildren,
 }) {
   const id = useId();
+  const inputs = useConfig();
+  const input = role === 'area' ? inputs.get(geometryId(op)) : undefined;
   const [open, setOpen] = useState(defaultOpen);
   const toggle = () => {
     // A draft remains available in its card after another role takes focus.
@@ -87,15 +91,15 @@ function GeometryRoleCard({op, role, title, summary, compact, defaultOpen = fals
     setOpen(!open);
   };
   return <section class={cx('geometry-role', `geometry-${role}`, open && 'open', picking && 'picking')}>
-    <button type="button" class="geometry-role-head" aria-expanded={open} aria-controls={id}
+    <button type="button" id={input?.id ?? id + '-toggle'} data-missing={input?.missing || undefined} class="geometry-role-head" aria-expanded={open} aria-controls={id}
       aria-label={title} aria-describedby={`${id}-summary`} onClick={toggle}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={roleIcon[role]} /></svg>
-      <strong>{title}</strong>
+      <strong>{title}<Required field={input} /></strong>
       <span class="geometry-role-value" id={`${id}-summary`} title={summary}
         style={compact ? {whiteSpace:'normal', textAlign:'right', overflowWrap:'anywhere'} : undefined}>{compact || summary}</span>
       <span class="geometry-role-glyph" aria-hidden="true">{open ? '−' : '+'}</span>
     </button>
-    <div id={id} class="geometry-role-body" hidden={!open}>{children}</div>
+    <div id={id} data-config-toggle={input?.id ?? id + '-toggle'} class="geometry-role-body" hidden={!open}>{children}</div>
   </section>;
 }
 
@@ -300,22 +304,14 @@ function LoopLimit({op, role, label}: {op: any, role: LoopRole, label: string}) 
 // The operator can draw one additional boundary. A closed loop follows
 // the picked trim. A box is axis-aligned in the current tool view. The
 // host keeps their inputs separate and only one can be active at a time.
-const boundaryWidget = (field: any) => {
-  const control = compound[widgetOf(field)];
-  return control === compound.boundary || control === compound.containment;
-};
-
 function compoundContext(op: any, field: any): CompoundCtx {
   return {op, field, state:stateOf(op.params?.[field.key]), editable:true, bounds:operationPartBounds(op),
     kind:S.manifest!.kind(op.kind), onEdit:(f, value, reset) => edit({type:'toolpath', op}, f, value, reset)};
 }
 
 function MachiningLimit({op, fields}: {op: any, fields: any[]}) {
-  const active = (field: any) => stateOf(op.params?.[field.key]).value != null;
-  const live = (field: any) => S.live?.op === op.id && S.live.key === field.key && !S.live.slot;
-  const authored = fields.filter(active);
+  const {active, live, authored, selected} = limitSelection(op, fields);
   const pickable = fields.filter(f => f.pickList);
-  const selected = fields.find(live) ?? authored[0] ?? fields.find(f => compound[widgetOf(f)] === compound.boundary) ?? fields[0];
   const c = compoundContext(op, selected);
   const box = compound[widgetOf(selected)] === compound.containment;
   const picking = fields.some(live);

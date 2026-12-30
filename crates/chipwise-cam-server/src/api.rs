@@ -86,6 +86,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/toolpaths", get(toolpaths))
         .route("/api/jobs/{id}/built", get(built_toolpaths))
         .route("/api/jobs/{id}/settings", patch(settings))
+        .route("/api/jobs/{id}/tools", post(copy_shop_tool))
         .route("/api/jobs/{id}/tools/{tool}", put(save_tool))
         .route("/api/jobs/{id}/fixtures", put(fixtures))
         .route("/api/jobs/{id}/ops", post(add_op))
@@ -1057,7 +1058,7 @@ async fn mutate(
             let rev = state.rev + 1;
             let before = state.snapshot(&id);
             let mut draft = state.editable_draft().clone();
-            // The shop as it is now, for a job limited to its tools.
+            // A picker must match the current definition when submitted.
             draft.shop_tools = workbench::shop::tools(&app);
             let extra = match edit.action {
                 "restore" => {
@@ -1127,7 +1128,6 @@ async fn mutate(
                         .zip(applying_state.as_deref())
                         .expect("locked preview");
                     draft = preview::take(&state, preview, preview_state, &edit.body)?;
-                    draft.shop_tools = workbench::shop::tools(&app);
                     label = preview::label(preview_state, &edit.body);
                     settled = preview_state.settled_plan();
                     focus = preview_state.focus.clone();
@@ -1137,6 +1137,44 @@ async fn mutate(
                     .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
                     .map_err(ApiError::invalid)?,
                 "batch" => workbench::apply_batch(&mut draft, &edit.body, prior, &part)?,
+                "settings" if edit.body["machine"].get("select").is_some() => {
+                    let id = edit.body["machine"]["select"]
+                        .as_str()
+                        .ok_or_else(|| ApiError::invalid("Select a machine by ID"))?;
+                    if edit.body["machine"]
+                        .as_object()
+                        .is_some_and(|fields| fields.len() != 1)
+                    {
+                        return Err(ApiError::invalid(
+                            "Select the machine before editing job limits",
+                        ));
+                    }
+                    let (mut machine, name) = workbench::shop::selected_machine(&app, id)?;
+                    let prior_machine = &draft.settings["machine"];
+                    if prior_machine["shopId"]
+                        .as_str()
+                        .or(prior_machine["profileId"].as_str())
+                        != Some(id)
+                    {
+                        machine["rotarySign"] = Value::Null;
+                    }
+                    let mut settings = edit.body.clone();
+                    settings["machine"] = machine;
+                    let result = workbench::apply_edit(
+                        &mut draft, "settings", None, &settings, prior, &part,
+                    )?;
+                    let machine = draft.settings["machine"]
+                        .as_object_mut()
+                        .expect("validated machine settings");
+                    if let Some(name) = name {
+                        machine.insert("shopId".into(), json!(id));
+                        machine.insert("shopName".into(), json!(name));
+                    } else {
+                        machine.remove("shopId");
+                        machine.remove("shopName");
+                    }
+                    result
+                }
                 action => workbench::apply_edit(
                     &mut draft,
                     action,
@@ -1259,6 +1297,7 @@ job_edit!(add_op, "add", "Add operation");
 job_edit!(bulk_feeds, "bulk_feeds", "Edit cutting values in bulk");
 job_edit!(reorder, "reorder", "Reorder operations");
 job_edit!(setup, "setup", "Add setup");
+job_edit!(copy_shop_tool, "copy_shop_tool", "Add shop tool to job");
 
 async fn save_tool(
     State(app): State<Arc<App>>,

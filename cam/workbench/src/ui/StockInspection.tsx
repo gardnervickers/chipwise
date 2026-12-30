@@ -7,6 +7,7 @@ import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSecti
 import { axes, displayRegionCoordinate, displayRegionEdges, gridMm, gridPitch, moveWindow, raster, regionBounds, regionEdges, sectionPosition, stockSectionError, type Inspection, type Plane, type Raster, type Section } from '../lib/stockSection.ts';
 import { clock } from '../lib/format.ts';
 import { witnessPoint, type Point3, type StockCursor, type StockMeasure, type StockScope } from '../lib/stockCheck.ts';
+import { configFields, Required } from './Config.tsx';
 import { CheckButtons, CheckOutput, SurfaceCheck, useStockCheck } from './StockCheck.tsx';
 import { Icon, IconButton, NumberBox, Seg, Select } from './kit.tsx';
 import '../styles/stockInspection.css';
@@ -153,6 +154,9 @@ function SectionView({w, image, mode, scope, fallback}: {
   }
   const roundedBounds = fields.some((field,i) => field.exact !== undefined && Number(displayedBounds[i]) !== field.exact);
   const labels = [u,u,v,v].map((axis,i) => 'XYZ'[axis] + (i % 2 ? ' max' : ' min'));
+  const inputs = configFields(labels.map((label, i) => ({
+    id:'section-' + i, label, value:displayedBounds[i], required:true, active:region && !!scope,
+  })));
   const query: StockMeasure | null = mode === 'point' ?
     {kind:'point', point:w.center as Point3} : region && bounds ? {kind:'region', ...bounds} : null;
   const check = useStockCheck(scope, query);
@@ -176,8 +180,9 @@ function SectionView({w, image, mode, scope, fallback}: {
         <small id="section-region-help">{roundedBounds ? 'Drawn bounds are rounded for display.' :
           'Drag inside the section or enter rectangle bounds in setup mm.'}</small>
         <div class="section-region-bounds">
-          {labels.map((label,i) => <label key={label}>{label}
-            <input class="input num" aria-label={label + ' (mm)'} aria-describedby="section-region-help"
+          {[...inputs.values()].map(({id,label,missing,required},i) => <label key={label} data-missing={missing || undefined}>
+            <span>{label}<Required field={inputs.get(id)} /></span>
+            <input id={id} required={required} class="input num" aria-label={label + ' (mm)'} aria-describedby="section-region-help"
               aria-invalid={!!invalid} inputMode="decimal" value={displayedBounds[i]}
               title={fields[i].exact === undefined ? undefined : `${fields[i].exact} mm`}
               onInput={e => {

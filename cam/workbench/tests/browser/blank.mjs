@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { jobWhen } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
 
-// Import a model, choose a machine and explicitly add the first setup.
-export async function withBlankJob(step, run) {
+export async function setupDraft(page) {
+  await page.getByRole('button', {name:'Add setup', exact:true}).click();
+  const dialog = page.getByRole('dialog', {name:'Create setup'});
+  await dialog.waitFor();
+  return dialog;
+}
+
+export async function addSetupInWorkbench(page, side = 'top') {
+  const dialog = await setupDraft(page);
+  await dialog.getByLabel('Model side up').selectOption(side);
+  await dialog.getByRole('button', {name:'Create setup', exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+}
+
+// Import a model without choosing a machine or creating a setup.
+export async function withImportedJob(step, run) {
   const { chromium } = require('playwright');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
     args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
@@ -37,22 +52,28 @@ export async function withBlankJob(step, run) {
     const imported = await (await page.request.get(job)).json();
     assert.deepEqual(imported.setups, []);
     assert.equal(imported.settings.machine.profileId, null);
-    await edit([{action:'settings', body:{machine:{profileId:'generic-mill'}}}]);
+    await run({page, job, jobId, edit});
+  } finally {
+    await browser.close();
+  }
+}
+
+// Import a model, choose a machine and explicitly add the first setup.
+export async function withBlankJob(step, run) {
+  return withImportedJob(step, async ({page, job, jobId, edit}) => {
+    const machine = await edit([{action:'settings', body:{machine:{profileId:'generic-mill'}}}]);
     const requests = [];
     page.on('request', req => requests.push(req.url()));
     await page.goto(`${url}#job=${jobId}`);
-    const setup = page.getByRole('button', {name:'Setup', exact:true});
-    await setup.waitFor();
     assert.equal(await page.locator('.srow').count(), 0);
-    await setup.click();
-    await page.locator('.srow').first().click();
-    const current = await (await page.request.get(job)).json();
+    await addSetupInWorkbench(page);
+    // Create setup closes on the authored response. Fixture batches can
+    // supply model picks, so begin only after that setup's plan is available.
+    const current = await jobWhen(page, url, jobId, row => row.rev > machine.rev);
     assert.equal(current.setups.length, 1);
     assert.deepEqual(current.setups[0].ops, []);
     assert.equal(await page.getByRole('button', {name:/suggest|restore toolpaths/i}).count(), 0);
     await run({page, job, jobId, edit, requests});
     assert.deepEqual(requests.filter(u => /\/(suggest|proposals|auto-toolpaths)\b/.test(u)), []);
-  } finally {
-    await browser.close();
-  }
+  });
 }

@@ -17,6 +17,7 @@ import { closeMenu, select, showIssue } from '../app/select.ts';
 import { showShop } from '../app/shop.ts';
 import { accept, ago, applyFix, closeCtx, ctxAct, downloads, issueSections, issuesHead, plannedPrograms, pressOutside, programComment,
   programNumber, runPost, setPost, setProgramComment, setProgramNumber, sheetUrl, showHeld, showItem, toIssues, toPost, toneOf } from '../app/menus.ts';
+import { configFields, Required, ConfigNeeds } from './Config.tsx';
 import { Icon, Select, cx } from './kit.tsx';
 
 export function Menus() {
@@ -104,6 +105,7 @@ function FileMenu() {
 
 function PostMenu() {
   version.value;
+  const [typed, setTyped] = useState(programNumber);
   const job = S.job;
   if (!job) return null;
   const posts = S.manifest?.library('posts') ?? [];
@@ -112,18 +114,26 @@ function PostMenu() {
   const eligible = posted && posted.export?.eligible !== false;
   const status = postStatus(job, posted);
   const programs = plannedPrograms();
-  const problem = S.programError ?? '';
+  const fields = configFields([
+    {id:'post-choice', label:'Post processor', value:job.settings?.post, required:true},
+    {id:'post-program', label:'Program number', value:typed, required:true},
+    {id:'post-comment', label:'Comment'},
+  ]);
+  const number = fields.get('post-program')!;
+  const post = fields.get('post-choice')!;
+  const problem = !number.missing && S.programError;
   return <>
     <div class="mhead"><h3>Post G-code</h3></div>
     <div class="sec">
+      <ConfigNeeds fields={fields} />
       <div class="fields">
-        <div class="fld"><label for="post-choice">Post processor</label>
-          <Select id="post-choice" value={job.settings?.post} choices={posts.map((p: any) => ({value:p.id, label:p.name}))} onPick={setPost} /></div>
-        <div class={cx('fld', problem && 'invalid')}><label for="post-program">Program number</label>
-          <input id="post-program" class="input num" defaultValue={programNumber()} inputMode="numeric" autocomplete="off" aria-invalid={Boolean(problem)}
-            onInput={(e) => setProgramNumber((e.currentTarget as HTMLInputElement).value)} />
+        <div class="fld" data-missing={post.missing || undefined}><label for={post.id}>{post.label}<Required field={post} /></label>
+          <Select id={post.id} required={post.required} value={job.settings?.post} choices={posts.map((p: any) => ({value:p.id, label:p.name}))} onPick={setPost} /></div>
+        <div class={cx('fld', problem && 'invalid')} data-missing={number.missing || undefined}><label for={number.id}>{number.label}<Required field={number} /></label>
+          <input id={number.id} class="input num" required={number.required} value={typed} inputMode="numeric" autocomplete="off" aria-invalid={Boolean(problem)}
+            onInput={e => { setTyped(e.currentTarget.value); setProgramNumber(e.currentTarget.value); }} />
           {problem && <div class="msg">{problem}</div>}</div>
-        <div class="fld"><label for="post-comment" title="A line at the top of each program, such as a part number">Comment</label>
+        <div class="fld"><label for="post-comment" title="A line at the top of each program, such as a part number">{fields.get('post-comment')!.label}</label>
           <input id="post-comment" class="input" defaultValue={programComment()} maxLength={80} autocomplete="off"
             onInput={(e) => setProgramComment((e.currentTarget as HTMLInputElement).value)} /></div>
       </div>

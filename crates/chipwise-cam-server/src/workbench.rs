@@ -440,18 +440,15 @@ fn shop_sections() -> Value {
         .collect();
     json!([
         {
-            "id": "machines", "label": "Machines", "new": null,
+            "id": "machines", "label": "Machines", "new": "New machine",
             "list": {"library": "machines", "store": "machines"}, "title": "{name}",
             "summary": "{travelX} × {travelY} × {travelZ} · {toolSlots} tools",
             "current": "machine.profileId",
-            // A saved machine is a library machine plus the overrides a job
-            // can carry; using it writes both into the job's machine settings.
-            "use": {"route": "settings", "path": "machine.profileId", "label": "Use for this job",
-                "base": "base", "overrides": {"path": "machine", "fields": shop::MACHINE_OVERRIDES}},
+            "use": {"route": "settings", "path": "machine.select", "label": "Use for this job"},
             "store": {"route": "/api/shop/machines/{id}", "base": "base",
                 "fields": machine_fields,
-                "copy": "Save a copy you can edit", "delete": "Remove from the shop",
-                "mine": "Saved in your shop. Jobs using it get these spindle and feed limits."},
+                "copy": "Customize a copy", "delete": "Delete machine",
+                "mine": "Jobs save a snapshot of the base profile and these limits."},
             "drawing": "machine",
             "note": "Jobs check travel, spindle and tool slots against this machine.",
             "groups": [
@@ -467,6 +464,7 @@ fn shop_sections() -> Value {
         },
         {
             "id": "tools", "label": "Tools", "new": "New tool",
+            "inventory": shop::tool_inventory(),
             "list": {"job": "toolLibrary", "store": "tools"}, "title": "T{number} · {name}", "summary": "{description}",
             "write": {"route": "tool"},
             // A draft is copied only when the operator clicks New tool.
@@ -1361,6 +1359,15 @@ mod tests {
             "Flat-area stepover"
         );
         assert_eq!(field("contour", "side")["inherits"], "contourSide");
+        // A contour has no slot guide mode. Its extensions depend only on
+        // the open chain, with existing overrides still available to clear.
+        for key in ["stockExit", "tangentialExtension", "tangentialEndDifferent"] {
+            assert_eq!(
+                field("contour", key)["visibleWhen"],
+                json!({"authoredOr":{"key":"openChain","truthy":true}}),
+                "{key}"
+            );
+        }
         for kind in ["contour", "trace", "wrapped_trace"] {
             let mode = field(kind, "multipleDepths");
             assert_eq!(mode["default"], false, "{kind}");

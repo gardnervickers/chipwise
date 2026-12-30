@@ -1,6 +1,6 @@
 // CHIPWISE_WB_URL points at the isolated workbench’s /wb/ URL.
 import assert from 'node:assert/strict';
-import { withBlankJob } from './blank.mjs';
+import { setupDraft, withBlankJob } from './blank.mjs';
 import test from 'node:test';
 import { discardPreview, jobWhen, previewStarted } from './preview.mjs';
 
@@ -186,10 +186,11 @@ test('the workbench keeps typed text and opens setup, tool, post and shop contro
     await page.locator('.kindpick').first().waitFor({state:'visible'});
     await page.locator('.srow').first().click();
     await page.locator('.srow.on').waitFor();
-    const add = page.getByLabel('Add a setup', {exact:true});
+    const add = await setupDraft(page);
+    await add.getByLabel('Model side up').selectOption('left');
     const [adding] = await Promise.all([
       page.waitForRequest((request) => request.url() === `${job}/setups` && request.method() === 'POST'),
-      add.selectOption('left'),
+      add.getByRole('button', {name:'Create setup', exact:true}).click(),
     ]);
     assert.deepEqual(adding.postDataJSON(), {side:'left', threeAxis:true});
     await page.locator('.srow').nth(1).waitFor();

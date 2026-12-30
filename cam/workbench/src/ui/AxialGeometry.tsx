@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useState } from 'preact/hooks';
 import { scopeOf } from '../../contracts/construct.js';
 import { opAction } from '../app/edits.ts';
 import { editorGeometry, geometryListHover } from '../app/geometry.ts';
@@ -10,28 +10,35 @@ import { num, plural } from '../lib/format.ts';
 import { readText } from '../lib/values.ts';
 import type { GeometrySpec } from '../lib/geometryFlow.ts';
 import { faceKey, type Chain, type FaceId } from '../lib/geometryEdit.ts';
-import { Check, Input, IconButton, NumberBox, Select } from './kit.tsx';
+import { configFields, Required, useConfig } from './Config.tsx';
+import { geometryId } from './operationConfig.ts';
+import { Check, IconButton, NumberBox, Select } from './kit.tsx';
 
 interface Range {min: number; max: number}
 
 function DiameterRange({range, disabled, onApply, onCancel}: {range?: Range; disabled?: boolean; onApply: (value: Range) => void; onCancel?: () => void}) {
   const label = useId();
-  const [minimum, setMinimum] = useState(String(range?.min ?? ''));
-  const [maximum, setMaximum] = useState(String(range?.max ?? ''));
+  const [values, setValues] = useState([String(range?.min ?? ''), String(range?.max ?? '')]);
   const [error, setError] = useState(false);
+  const inputs = configFields(['Minimum', 'Maximum'].map((name, i) => ({
+    id:label + '-' + i, label:name + ' diameter (mm)', required:!disabled, value:values[i],
+  })));
   return <form class="pick" onSubmit={(event) => {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const next = diameterRange(String(data.get('minimum') ?? ''), String(data.get('maximum') ?? ''));
+    const next = diameterRange(values[0], values[1]);
     setError(!next);
     if (next && !disabled) onApply(next);
   }}>
-    <div class="fld"><label for={`${label}-min`}>Minimum diameter (mm)</label>
-      <Input id={`${label}-min`} name="minimum" inputMode="decimal" value={minimum} disabled={disabled}
-        aria-invalid={error || undefined} aria-describedby={error ? `${label}-error` : undefined} onCommit={setMinimum} /></div>
-    <div class="fld"><label for={`${label}-max`}>Maximum diameter (mm)</label>
-      <Input id={`${label}-max`} name="maximum" inputMode="decimal" value={maximum} disabled={disabled}
-        aria-invalid={error || undefined} aria-describedby={error ? `${label}-error` : undefined} onCommit={setMaximum} /></div>
+    {[...inputs.values()].map((field, i) => <div key={field.id} class="fld" data-missing={field.missing || undefined}>
+      <label for={field.id}>{field.label}<Required field={field} /></label>
+      <input class="input num" id={field.id} required={field.required} name={i ? 'maximum' : 'minimum'}
+        inputMode="decimal" value={values[i]} disabled={disabled} onInput={e => {
+          const next = values.slice();
+          next[i] = e.currentTarget.value;
+          setValues(next);
+          setError(false);
+        }} aria-invalid={error || undefined} aria-describedby={error ? label + '-error' : undefined} />
+    </div>)}
     {error && <p id={`${label}-error`} class="warn" role="alert">Enter a nonnegative minimum and a positive maximum at least as large.</p>}
     <div class="acts"><button type="submit" class="btn small" disabled={disabled}>Apply diameter range</button>
       {onCancel && <button type="button" class="btn small quiet" onClick={onCancel}>Cancel</button>}</div>
@@ -72,23 +79,22 @@ function PointEditor({op, point, disabled, onSave, onCancel}: {op: any; point?: 
   version.value;
   const label = useId();
   const [error, setError] = useState(false);
-  const fields = useRef<(HTMLInputElement | null)[]>([]);
+  const [values, setValues] = useState(() => point ? [...point.position, point.bottomZ].map(String) : ['', '', '', '']);
+  const fields = configFields(pointFields.map((name, i) => ({
+    id:label + '-' + i, label:name + ' (mm)', required:!disabled, value:values[i],
+  })));
   useEffect(() => () => cancelAxialPointPick(op.id, false), [op.id]);
   const activePick = S.valuePick?.op === op.id && S.valuePick.pick === 'axialPoint' ? S.valuePick.target : null;
   const pick = (target: 'start' | 'bottom') => {
     if (activePick === target) { cancelAxialPointPick(op.id); return; }
     startAxialPointPick(op, target, (p) => {
-      if (target === 'start') p.forEach((value, i) => { if (fields.current[i]) fields.current[i]!.value = String(value); });
-      else if (fields.current[3]) fields.current[3]!.value = String(p[2]);
+      setValues(previous => target === 'start' ? [...p.map(String), previous[3]] : [...previous.slice(0, 3), String(p[2])]);
       setError(false);
     });
   };
-  const initial = point ? [...point.position, point.bottomZ].map(String) : ['', '', '', ''];
   return <form class="pick" aria-label="Hole point in operation coordinates" onSubmit={(event) => {
     event.preventDefault();
     if (disabled) return;
-    const data = new FormData(event.currentTarget);
-    const values = pointFields.map((field) => String(data.get(field) ?? ''));
     const id = point?.id ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, '0')).join('');
     const next = axialPoint(id, values);
     setError(!next);
@@ -98,9 +104,16 @@ function PointEditor({op, point, disabled, onSave, onCancel}: {op: any; point?: 
       <button type="button" class="btn small" disabled={disabled} aria-pressed={activePick === 'start'} onClick={() => pick('start')}>Pick start point</button>
       <button type="button" class="btn small" disabled={disabled} aria-pressed={activePick === 'bottom'} onClick={() => pick('bottom')}>Pick tip bottom</button>
     </div>
-    {pointFields.map((field, i) => <div class="fld" key={field}><label for={`${label}-${i}`}>{field} (mm)</label>
-      <div class="box"><input ref={(input) => { fields.current[i] = input; }} class="input num" id={`${label}-${i}`} name={field} inputMode="decimal" defaultValue={initial[i]}
-        disabled={disabled} aria-invalid={error || undefined} aria-describedby={error ? `${label}-error` : undefined} /></div></div>)}
+    {[...fields.values()].map((field, i) => <div class="fld" key={field.id} data-missing={field.missing || undefined}>
+      <label for={field.id}>{field.label}<Required field={field} /></label>
+      <div class="box"><input class="input num" id={field.id} name={pointFields[i]} inputMode="decimal" required={field.required} value={values[i]}
+        onInput={e => {
+          const next = values.slice();
+          next[i] = e.currentTarget.value;
+          setValues(next);
+          setError(false);
+        }} disabled={disabled} aria-invalid={error || undefined} aria-describedby={error ? label + '-error' : undefined} /></div>
+    </div>)}
     {error && <p id={`${label}-error`} class="warn" role="alert">Enter all four values with Tip bottom Z below Start Z.</p>}
     <div class="acts"><button type="submit" class="btn small" disabled={disabled}>{point ? 'Save point' : 'Add point'}</button>
       <button type="button" class="btn small quiet" onClick={onCancel}>Cancel</button></div>
@@ -128,6 +141,7 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
   const [pointEdit, editPoint] = useState<string | null>(null);
   const [toleranceError, setToleranceError] = useState(false);
   const ids = useId();
+  const geometryInput = useConfig().get(geometryId(op));
   if (!capability) return <p class="warn" role="alert">Hole selection is unavailable for this toolpath.</p>;
   const shownMode = choosing ?? mode;
   const editableMode = shownMode !== 'savedScope' && capability.modes.includes(shownMode);
@@ -196,8 +210,9 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
   const query = axialQueryMode(settings.mode);
   const points = settings.mode === 'points' ? settings.points ?? [] : [];
   return <section class="sec">
-    <div class="fld"><label for={`${ids}-mode`}>Selection Mode</label>
-      <Select id={`${ids}-mode`} value={shownMode} choices={shownMode === 'savedScope' ? [...choices, {value:'savedScope', label:'Saved scope'}] : choices} onPick={selectMode} disabled={disabled} /></div>
+    <div class="fld" data-missing={geometryInput?.missing || undefined}>
+      <label for={geometryId(op)}>Selection Mode<Required field={geometryInput} /></label>
+      <Select id={geometryId(op)} value={shownMode} choices={shownMode === 'savedScope' ? [...choices, {value:'savedScope', label:'Saved scope'}] : choices} onPick={selectMode} disabled={disabled} /></div>
     {(shownMode === 'all' || shownMode === 'savedScope') && shown.resolvedTargets?.scopeSummary && <p class="note">{shown.resolvedTargets.scopeSummary}</p>}
     {shownMode === 'faces' && <>
       {capability.bossFaces && !same && <p class="note">For an external thread, pick one complete cylindrical boss wall. Set the external root diameter and pitch in Passes. Leave clearance above the shoulder in Heights. Rim picks and hole matching apply to bores.</p>}

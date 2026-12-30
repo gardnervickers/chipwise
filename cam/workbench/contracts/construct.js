@@ -150,7 +150,8 @@ export function geometryWords(targets, {compact = false, linkedChains = 0} = {})
 // Returns the edit to send, or {refused} with what is missing.
 export function draftEdit(manifest, op, body) {
   const next = {...op};
-  const {toolId, targets, reset} = body;
+  // A shop selection and its new job copy are one write.
+  const {toolId = body.shopTool, targets, reset} = body;
   if (toolId !== undefined) Object.assign(next, {toolId, toolSource:toolId ? 'override' : 'unset'});
   const toolKey = toolField(manifest, op.kind)?.key;
   if (toolKey && reset?.includes(toolKey)) Object.assign(next, {toolId:null, toolSource:'unset'});

@@ -14,7 +14,9 @@ nix develop -c cargo build --locked --release -p chipwise-cam-server --bin chipw
 target/release/chipwise-cam serve --host 127.0.0.1 --port 8737 --workspace ./jobs
 ```
 
-Open [the workbench](http://127.0.0.1:8737). Import a STEP file, choose a machine and add a setup. Define stock size, placement, workholding and zero. Choose the operation, geometry and cutter. Each tool selection copies its editable **Default** recipe. **Calculate…** previews alternatives on request.
+Open [the workbench](http://127.0.0.1:8737) and import a STEP file. Choose a machine or open **Shop → Machines** to save your own version of a supported machine profile. Set the stock size and placement. **Add setup** opens a draft for the model side, work offset, origin and workholding. Create the setup to pick geometry for the work coordinate system or configure a rotary mount.
+
+Choose an operation, geometry and cutter. Select an item under **Still needed** to go to the missing setting. **Shop → Tools** manages tools and cutting presets. Copying a tool into a job preserves its geometry and cutting data through later library edits. Each tool selection copies its editable **Default** recipe. **Calculate…** previews alternatives on request. See [shop and job copies](cam/API.md#shop-and-job-copies) for how assignments work.
 
 Select a toolpath to isolate it. **F** frames its cuts. **Display** controls model edges, travel moves, the tool and holder, and setup guides. **Inspect stock** samples a [local section or surface](docs/kernel.md#local-stock-inspection) at the playhead. Check the sampling resolution before interpreting small remnants.
 

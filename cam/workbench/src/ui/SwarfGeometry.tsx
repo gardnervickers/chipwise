@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'preact/hooks';
 import { startPolylineStationPick, targetsOf } from '../app/picking.ts';
 import { geometryTargets, geometryItems } from '../app/geometry.ts';
 import { S } from '../app/state.ts';
+import { configFields, Required } from './Config.tsx';
 import { IconButton } from './kit.tsx';
 import { pointOnRail, sameSwarfRails, swapSwarfRails, type RailPoint, type StationPair } from '../lib/swarfGeometry.ts';
 
@@ -39,6 +40,13 @@ export function SwarfGuides({op, disabled}: {op: any, disabled: boolean}) {
     {role:'Lower', text:lowerStation, set:setLower},
     {role:'Upper', text:upperStation, set:setUpper},
   ];
+  // An empty next pair is optional once one is saved. While editing,
+  // a blank station retains that side of the saved pair.
+  const fields = configFields(stationInputs.map(({role, text}) => ({
+    id:id + '-' + role, label:role + ' station (%)', value:text,
+    active:complete && manual && !!synced && !disabled,
+    required:!samePair && (!pairs.length || stationInputs.some(s => s.text.trim())),
+  })));
   const reset = () => { setEditing(null); setLower(''); setUpper(''); };
   // Unsaved percentages are relative to these particular directed rails.
   useEffect(() => { reset(); setStarting(false); }, [op.id, S.job?.rev, JSON.stringify(chains)]);
@@ -93,10 +101,11 @@ export function SwarfGuides({op, disabled}: {op: any, disabled: boolean}) {
       </div>)}
       {stationInputs.map(({role, text, set}, index) => {
         const key = `${id}-${role}`;
-        return <div class="fld" key={role}>
-          <label for={key}>{role} station (%)</label>
+        const field = fields.get(key);
+        return <div class="fld" key={role} data-missing={field?.missing || undefined}>
+          <label for={key}>{role} station (%)<Required field={field} /></label>
           <div class="ctl">
-            <input id={key} class="input" type="number" min="0" max="100" step="any" disabled={!synced} value={text} onInput={(e) => set(e.currentTarget.value)} />
+            <input id={key} required={field?.required} class="input" type="number" min="0" max="100" step="any" disabled={!synced} value={text} onInput={(e) => set(e.currentTarget.value)} />
             <IconButton icon="target" small label={`Pick ${role.toLowerCase()} station`} disabled={!synced}
               pressed={S.valuePick?.key === key} onClick={() => startPolylineStationPick(op, key, rails![index], (fraction) => set(String(100 * fraction)))} />
           </div>

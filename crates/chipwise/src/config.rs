@@ -31,7 +31,7 @@ mod setups;
 #[cfg(test)]
 mod tests;
 mod tool_library;
-pub use tool_library::operation_stickout_max;
+pub use tool_library::{operation_stickout_max, validate_shop_tool};
 
 use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
@@ -72,8 +72,11 @@ pub struct Draft {
     /// loaded with. Each stays listed, refused, until it plans or is deleted.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     unloaded: BTreeSet<String>,
-    /// The tools kept in the shop, as the server last read them. With the
-    /// `tools.shopOnly` setting the job chooses from these alone.
+    /// Native IDs in the captured automatic shop tool pool. Older saved jobs
+    /// may instead carry their last pool in the engine's restricted library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shop_tool_pool: Option<Vec<String>>,
+    /// The server's current shop projections for explicit capture or selection.
     #[serde(skip)]
     pub shop_tools: Vec<Value>,
 }
@@ -122,6 +125,12 @@ pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
                 )));
             }
         }
+    }
+    if draft.settings["tools"]["shopOnly"] == true
+        && draft.shop_tool_pool.is_none()
+        && draft.engine.tools.restrict
+    {
+        draft.shop_tool_pool = Some(draft.engine.tools.allowed.clone());
     }
     draft.stamp_authoring();
     // A saved selection without a snapshot adopts the library recipe once.
@@ -210,6 +219,7 @@ impl Draft {
             accepted: BTreeSet::new(),
             stock_reviews: BTreeMap::new(),
             unloaded: BTreeSet::new(),
+            shop_tool_pool: None,
             shop_tools: Vec::new(),
         }
     }
@@ -231,32 +241,7 @@ impl Draft {
 
     /// Project the draft's settings and edits into the native job.
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
-        if self.settings["tools"]["shopOnly"] != true {
-            return self.prepare_job(part);
-        }
-        // Restrict the tool library to the shop's cutters.
-        if self.shop_tools.is_empty() {
-            return Err("Only shop tools is on and the shop keeps no tools: keep tools in the shop, or turn it off".into());
-        }
-        let mut draft = self.clone();
-        let mut allowed = Vec::new();
-        for record in &self.shop_tools {
-            let id = string(&record["id"], "shop tool ID")?;
-            let mut body = record.clone();
-            let fields = body.as_object_mut().ok_or("shop tool must be an object")?;
-            fields.remove("id");
-            fields.remove("mine");
-            if !draft.has_tool(id)? {
-                draft
-                    .save_tool(id, &body)
-                    .map_err(|error| format!("shop tool {id}: {error}"))?;
-            }
-            allowed.push(id.to_owned());
-        }
-        let mut job = draft.prepare_job(part)?;
-        job.tools.restrict = true;
-        job.tools.allowed = allowed;
-        Ok(job)
+        self.prepare_job(part)
     }
 
     /// The setup and operation list comes only from the document.
@@ -443,6 +428,38 @@ impl Draft {
         let mut job = compat::apply_job_settings(job, settings)?;
         if settings["prefs"]["keepOperationOrder"].is_null() {
             job.prefs.keep_operation_order = true;
+        }
+        if settings["tools"]["shopOnly"] == true {
+            let pool = self
+                .shop_tool_pool
+                .as_ref()
+                .ok_or("Capture the shop tools for this job before planning.")?;
+            let catalog = self.tool_catalog()?;
+            let mut allowed: BTreeSet<_> = pool.iter().cloned().collect();
+            // A restriction applies to automatic choices. Preserve explicit
+            // assignments even when the source was removed or the pool refreshed.
+            allowed.extend(job.operations.iter().filter_map(|op| {
+                let id = self
+                    .ops
+                    .get(&op.id)
+                    .and_then(|edit| edit.tool_id.as_deref())
+                    .or_else(|| {
+                        op.overrides
+                            .get(fields::TOOL.native)
+                            .and_then(Value::as_str)
+                    })?;
+                catalog::rows(&catalog["tools"]).find(|tool| {
+                    tool["id"] == id
+                        || id
+                            .strip_prefix('T')
+                            .and_then(|number| number.parse::<u64>().ok())
+                            .is_some_and(|number| tool["number"] == number)
+                })?["id"]
+                    .as_str()
+                    .map(str::to_owned)
+            }));
+            job.tools.restrict = true;
+            job.tools.allowed = allowed.into_iter().collect();
         }
         if job.tools.restrict {
             let available = chipwise_cam::effective_tool_library(&job)?;
@@ -787,6 +804,27 @@ impl Draft {
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
+        if action == "copy_shop_tool" {
+            return self.add_shop_tool(body);
+        }
+        if body.get("shopTool").is_some() || body.get("shopSnapshot").is_some() {
+            if action != "edit" || body.get(fields::TOOL.client).is_some() {
+                return Err(
+                    "Select either a job tool or a shop tool on an existing operation.".into(),
+                );
+            }
+            let operation = op_id.ok_or("missing operation ID")?;
+            let mut next = self.clone();
+            let tool = next.select_shop_tool(operation, body)?;
+            let mut edit = body.clone();
+            let fields = edit.as_object_mut().expect("validated edit object");
+            fields.remove("shopTool");
+            fields.remove("shopSnapshot");
+            fields.insert(fields::TOOL.client.into(), json!(tool));
+            let result = next.edit(action, op_id, &edit, prior, part)?;
+            *self = next;
+            return Ok(result);
+        }
         for key in ["roughing_planner", "strategy"] {
             if body["params"].get(key).is_some() {
                 return Err(format!("Unknown option {key}."));
@@ -812,6 +850,23 @@ impl Draft {
         }
         let result = match action {
             "settings" => {
+                let machine = &body["machine"];
+                if ["select", "shopId", "shopName"]
+                    .iter()
+                    .any(|&key| machine.get(key).is_some())
+                {
+                    return Err("Choose the saved machine through the Shop".into());
+                }
+                if let Some(profile) = machine.get("profileId")
+                    && *profile != self.settings["machine"]["profileId"]
+                    && let Some(previous) = self.settings["machine"].as_object_mut()
+                {
+                    previous.remove("rotarySign");
+                    if previous.remove("shopId").is_some() {
+                        previous.remove("shopName");
+                        previous.retain(|field, _| !compat::machine_field(field));
+                    }
+                }
                 if body.get("origin").is_some() || body.get("wcs").is_some() {
                     return Err(
                         "A setup's zero and work offset are set on the setup, not the job".into(),
@@ -826,7 +881,31 @@ impl Draft {
                         |mm| json!({"walls":mm,"floors":mm}),
                     );
                 }
-                merge(&mut self.settings, body);
+                let shop_only = body["tools"]["shopOnly"] == true;
+                let refresh = body["refreshShopTools"] == true;
+                if refresh && !shop_only {
+                    return Err(
+                        "Enable only shop tools when refreshing the captured tool pool.".into(),
+                    );
+                }
+                if shop_only && (refresh || self.shop_tool_pool.is_none()) {
+                    self.capture_shop_tool_pool()?;
+                }
+                let patch;
+                let settings = if body.get("refreshShopTools").is_some() {
+                    patch = {
+                        let mut patch = body.clone();
+                        patch
+                            .as_object_mut()
+                            .expect("validated settings")
+                            .remove("refreshShopTools");
+                        patch
+                    };
+                    &patch
+                } else {
+                    body
+                };
+                merge(&mut self.settings, settings);
                 if let Some(material) = body["material"].as_str() {
                     if !cutting::catalog()["materials"]
                         .as_array()
@@ -1695,7 +1774,10 @@ impl Draft {
             }
         }
         for (field, value) in settings["machine"].as_object().into_iter().flatten() {
-            if field != "profileId" && !value.is_null() && !compat::machine_field(field) {
+            if !matches!(field.as_str(), "profileId" | "shopId" | "shopName")
+                && !value.is_null()
+                && !compat::machine_field(field)
+            {
                 limitations.push(Limitation {
                     text: format!(
                         "Per-job machine limits: {field} is saved and awaits native engine support."

@@ -3,6 +3,7 @@ import { api } from '../api.ts';
 import { stockWitness } from '../app/stockInspection.ts';
 import { displayBound, stockAnswer, stockVerdict, witnessPoint, type Point3, type StockAnswer, type StockMeasure, type StockScope } from '../lib/stockCheck.ts';
 import type { Inspection } from '../lib/stockSection.ts';
+import { configFields, Required } from './Config.tsx';
 import { Seg } from './kit.tsx';
 
 let generation = 0;
@@ -152,6 +153,21 @@ export function SurfaceCheck({w, scope}: {w:Inspection, scope:StockScope | null}
     return text.trim() && Number.isFinite(value) && value >= min && value <= max ? value : null;
   };
   const r = number(reach, .001, 100), a = number(allowance, 0), l = number(limit, 0);
+  const inputs = configFields([
+    {id:'measure-pick', label:'Model surface', required:true, active:!!scope,
+      present:!!pick && (kind === 'point' || pick.face != null)},
+    {id:'measure-reach', label:'Reach (mm)', value:reach, required:true, active:kind === 'normal'},
+    {id:'measure-allowance', label:'Allowance (mm)', value:allowance, required:true, active:kind === 'peak'},
+    {id:'measure-limit', label:'Peak limit (mm)', value:limit, required:true, active:kind === 'peak'},
+  ]);
+  const field = (id:string, change:(value:string) => void, min:number, max?:number) => {
+    const input = inputs.get(id)!;
+    return <label data-missing={input.missing || undefined}>
+      <span>{input.label}<Required field={input} /></span>
+      <input id={id} type="number" min={min} max={max} step="any" required={input.required} class="input num"
+        value={String(input.value)} onInput={e => { check.clear(); change(e.currentTarget.value); }} />
+    </label>;
+  };
   const query: StockMeasure | null = !pick ? null : kind === 'point' ?
     {kind, point:pick.point as Point3} : pick.face == null ? null : kind === 'normal' && r !== null ?
       {kind, point:pick.point as Point3, face:pick.face, triangle:pick.triangle, reach:r} :
@@ -166,21 +182,19 @@ export function SurfaceCheck({w, scope}: {w:Inspection, scope:StockScope | null}
     <Seg label="Surface measurement" value={kind} choices={[...surfaceMeasures]} onPick={next => changed(() => setKind(next))} />
     <small class="section-region-scope" title={pick ? pick.point.join(" · ") + " mm" : undefined}>
       {pick ? <>Picked {vec(pick.point)} mm</> : 'Pick a floor or wall on the model through the stock overlay.'}
+      <Required field={inputs.get('measure-pick')} />
     </small>
     {kind === 'normal' && <>
       <small>Measures attached stock outward from the pick.</small>
       <div class="section-region-bounds">
-        <label>Reach (mm)<input type="number" min=".001" max="100" step="any" required class="input num"
-          value={reach} onInput={e => { check.clear(); setReach(e.currentTarget.value); }} /></label>
+        {field('measure-reach', setReach, .001, 100)}
       </div>
     </>}
     {kind === 'peak' && <>
       <small>Checks the tallest stock beyond the allowance across the selected flat face.</small>
       <div class="section-region-bounds">
-        <label>Allowance (mm)<input type="number" min="0" step="any" required class="input num"
-          value={allowance} onInput={e => { check.clear(); setAllowance(e.currentTarget.value); }} /></label>
-        <label>Peak limit (mm)<input type="number" min="0" step="any" required class="input num"
-          value={limit} onInput={e => { check.clear(); setLimit(e.currentTarget.value); }} /></label>
+        {field('measure-allowance', setAllowance, 0)}
+        {field('measure-limit', setLimit, 0)}
       </div>
     </>}
     {pick && pick.face === null && kind !== 'point' && <small>This pick has no imported face trim.</small>}

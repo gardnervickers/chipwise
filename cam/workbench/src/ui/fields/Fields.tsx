@@ -8,6 +8,8 @@ import { compound } from '../../../contracts/compound.js';
 import { num } from '../../lib/format.ts';
 import { readFeed, readText, positiveLimitProblem } from '../../lib/values.ts';
 import { settled, wholeNumber } from '../../lib/typing.ts';
+import { settingInput } from '../../lib/configFields.ts';
+import { configField, Required, useConfig } from '../Config.tsx';
 import { Input, NumberBox, cx } from '../kit.tsx';
 import { FieldHelp } from './FieldHelp.tsx';
 import { finishPoint, pointText } from '../../lib/partPoint.ts';
@@ -89,12 +91,16 @@ function readoutOf(state: any) {
 
 export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}): VNode {
   const id = `f-${ctx.scope}-${field.key}`;
+  const config = useConfig();
   const [failedPoint, setFailedPoint] = useState<string | null>(null);
   const pointError = failedPoint !== null && failedPoint === JSON.stringify(state.value ?? null);
   const [rejected, setRejected] = useState<{text: string, message: string, max: number} | null>(null);
   const bad = rejected?.max === state.max ? rejected : null;
   const value = state.value;
   const editable = field.editable !== false && !ctx.readOnly && !state.awaitingInitialValue;
+  // Fixture fields pass shownFields here. Operation fields also have
+  // an index spanning the folded steps and compound picks.
+  const input = editable ? config.get(id) ?? configField(settingInput(id, field, state)) : undefined;
   const unit = field.unit || state.unit || '';
   const override = state.source === 'override';
   const widget = widgetOf(field);
@@ -102,7 +108,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const help = field.help && <FieldHelp id={id + '-help'} help={field.help} />;
   const description = [help && id + '-help', readoutOf(state) && id + '-result',
     ctx.warningsBelow && state.valid !== false && state.warning && id + '-warning'].filter(Boolean).join(' ') || undefined;
-  const label = <><label for={id} title={title}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>{help}</>;
+  const label = <><label for={id} title={title}>{field.label}<Required field={input} />{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>{help}</>;
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
   const wide = Boolean(field.wide || field.precisePoint || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
   const cls = cx('fld', wide && 'wide', override && 'override', (state.valid === false || bad) && 'invalid');
@@ -148,7 +154,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   }
   if (widget && ctx.widgets?.[widget]) {
     // The heights read as their own rows under the tab of the same name.
-    return <div class={cls}>{(compound as any)[widget] !== compound.heights && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
+    return <div class={cls} data-missing={input?.missing || undefined}>{(compound as any)[widget] !== compound.heights && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
   }
   if (field.type === 'bool') {
     return <div class={cx(cls, 'wide')}>
@@ -170,8 +176,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
       const shown = list.find((o: any) => o.value === (value ?? ''))?.label ?? unsetLabel;
       return <div class={cls}>{label}<p class="ro" id={id} title={off[others[0].value]}>{shown}</p></div>;
     }
-    return <div class={cls}>{label}<div class="ctl">
-      <select class="input" id={id} aria-describedby={description} disabled={!editable} value={value ?? ''} onChange={(e) => {
+    return <div class={cls} data-missing={input?.missing || undefined}>{label}<div class="ctl">
+      <select class="input" id={id} required={input?.required} aria-describedby={description} disabled={!editable} value={value ?? ''} onChange={(e) => {
         const raw = (e.currentTarget as HTMLSelectElement).value;
         const picked = list.find((o: any) => String(o.value) === raw);
         ctx.onEdit(field, picked ? picked.value : raw);
@@ -197,8 +203,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
       const next = read(text);
       return settled(text, next) && !positiveLimitProblem(next, state.max, unit);
     } : undefined;
-    return <div class={cls}>{label}<div class="ctl">
-      <NumberBox id={id} describedBy={description} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
+    return <div class={cls} data-missing={input?.missing || undefined}>{label}<div class="ctl">
+      <NumberBox id={id} required={input?.required} describedBy={description} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
         live={live} onRestore={() => { setRejected(null); ctx.onEdit(field, override ? value : {source:'calc'}, !override); }}
         onCommit={(text) => {
           // A live box sends only what differs from what it last sent.
@@ -220,8 +226,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   }
   // A place picked along an edge reads as words; typing over it gives a new value.
   const text = value == null ? '' : linkedText(value) ?? (typeof value === 'object' ? JSON.stringify(value) : String(value));
-  return <div class={cls}>{label}<div class="ctl">
-    <Input id={id} aria-describedby={description} value={text} disabled={!editable} onCommit={(t) => { if (t !== text) ctx.onEdit(field, readText(field, t)); }} />
+  return <div class={cls} data-missing={input?.missing || undefined}>{label}<div class="ctl">
+    <Input id={id} required={input?.required} aria-describedby={description} value={text} disabled={!editable} onCommit={(t) => { if (t !== text) ctx.onEdit(field, readText(field, t)); }} />
     {PICKS[field.pick] && editable && <PickButton field={field} ctx={ctx} />}{reset}</div>
     <Extras field={field} state={state} ctx={ctx} />
   </div>;
@@ -248,6 +254,7 @@ export const anyShown = (fields: any[], values: Record<string, any>, ctx: {conte
 // automatic value.
 export function FeedTable({fields, values, scope, onEdit, readOnly = false, live = false, warningsBelow = false}: {fields: any[], values: Record<string, any>, scope: string,
   onEdit: FieldCtx['onEdit'], readOnly?: boolean, live?: boolean, warningsBelow?: boolean}) {
+  const config = useConfig();
   if (!fields.length) return null;
   const share = (field: any, raw: string) => readFeed(field, raw, values);
   return <div class="ftable" role="group" aria-label="Feeds">
@@ -256,14 +263,15 @@ export function FeedTable({fields, values, scope, onEdit, readOnly = false, live
       const set = state.source === 'override';
       const editable = field.editable !== false && !readOnly && !state.awaitingInitialValue;
       const id = `f-${scope}-${field.key}`;
+      const input = config.get(id);
       const description = [field.help && id + '-help',
         warningsBelow && state.valid !== false && state.warning && id + '-warning'].filter(Boolean).join(' ') || undefined;
       const unit = field.unit || state.unit || '';
       const shown = num(state.value, 1);
-      return <div key={field.key} style={{display:'contents'}} class={cx(set && 'set', state.valid === false && 'invalid')}>
-        <label for={id} title={description ? undefined : field.hint ?? field.label}>{field.label}</label>
+      return <div key={field.key} data-missing={input?.missing || undefined} style={{display:'contents'}} class={cx(set && 'set', state.valid === false && 'invalid')}>
+        <label for={id} title={description ? undefined : field.hint ?? field.label}>{field.label}<Required field={input} /></label>
         {field.help && <FieldHelp id={id + '-help'} help={field.help} />}
-        <Input id={id} class="num" aria-describedby={description} value={shown} inputMode="decimal"
+        <Input id={id} required={input?.required} class="num" aria-describedby={description} value={shown} inputMode="decimal"
           placeholder={state.awaitingInitialValue ? 'Updating…' : num(state.calc, 1)} disabled={!editable}
           live={live ? (t: string) => settled(t, share(field, t)) : undefined}
           onRestore={() => onEdit(field, set ? state.value : {source:'calc'}, !set)}

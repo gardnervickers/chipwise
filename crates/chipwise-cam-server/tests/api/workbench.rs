@@ -142,38 +142,81 @@ async fn issues_list_the_job_in_one_place() {
     }
 }
 
-/// A machine saved in the shop is a library machine plus job overrides. Using
-/// it writes both into the job's machine settings; a library machine clears them.
+/// Distinct inherited kinematics and overridden limits travel with the job
+/// even after the source record is edited or deleted.
 #[tokio::test]
 async fn saved_machines_carry_their_overrides_into_a_job() {
-    let library = get("/api/machines").await;
-    let base = library.as_array().unwrap()[0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let route = "/api/shop/machines/test-saved-mill";
+    let three = "generic-mill";
+    let rotary = "xyza-table";
+    let flat_route = "/api/shop/machines/test-saved-three";
+    let rotary_route = "/api/shop/machines/test-saved-rotary";
+    let flat_input = json!({"name":"Bench mill","base":three,"rpmMax":6000.0,"maxFeed":3000.0});
+    let rotary_input = json!({"name":"Rotary mill","base":rotary,"cornerBlendMm":0.025});
+    json_request("POST", flat_route, flat_input.clone(), None, StatusCode::OK).await;
     let saved = json_request(
-        "PUT",
-        route,
-        json!({"name":"Slow spindle","base":base,"rpmMax":6000.0,"maxFeed":3000.0}),
+        "POST",
+        rotary_route,
+        rotary_input.clone(),
         None,
         StatusCode::OK,
     )
     .await;
-    let mine = saved["machines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["id"] == "test-saved-mill")
-        .expect("saved machine listed")
-        .clone();
-    assert_eq!(mine["mine"], true);
-    assert_eq!(mine["rpmMax"], 6000.0);
-    assert!(mine["travelX"].is_number(), "base fields fill in the rest");
+
+    let machine = |id: &str| {
+        saved["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap()
+    };
+    let flat = machine("test-saved-three");
+    let indexed = machine("test-saved-rotary");
+    assert_eq!(flat["mine"], true);
+    assert!(flat["rotaryAxes"].is_null());
+    assert!(flat["travelX"].is_number());
+    assert_eq!(indexed["rotaryAxes"], json!(["A"]));
+    assert_eq!(indexed["overrides"]["cornerBlendMm"], 0.025);
+    assert_eq!(flat["rpmMax"], 6000.0);
+    let flat_version = flat["version"].as_str().unwrap();
+    let rotary_version = indexed["version"].as_str().unwrap();
+
+    json_request(
+        "POST",
+        flat_route,
+        flat_input.clone(),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
     json_request(
         "PUT",
-        route,
-        json!({"name":"Slow spindle","base":base,"travelX":9000.0}),
+        flat_route,
+        json!({"name":"Bad travel","base":three,"travelX":9000.0}),
+        None,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_request(
+        "PUT",
+        flat_route,
+        rotary_input.clone(),
+        None,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_request(
+        "POST",
+        "/api/shop/machines/xyza-table",
+        rotary_input.clone(),
+        None,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_request(
+        "DELETE",
+        "/api/shop/machines/xyza-table",
+        Value::Null,
         None,
         StatusCode::UNPROCESSABLE_ENTITY,
     )
@@ -181,29 +224,108 @@ async fn saved_machines_carry_their_overrides_into_a_job() {
 
     let job = Job::cube().await;
     job.plan(1).await;
-    let used = job
-        .settings(
-            json!({"machine":{"profileId":base,"rpmMax":6000.0,"maxFeed":3000.0,"powerKw":null,"rpmMin":null,"rigidTap":null}}),
-            1,
-        )
+    let flat = job
+        .settings(json!({"machine":{"select":"test-saved-three"}}), 1)
         .await;
-    assert_eq!(used["settings"]["machine"]["rpmMax"], 6000.0);
-    let cleared = job
-        .settings(
-            json!({"machine":{"profileId":base,"rpmMax":null,"maxFeed":null,"powerKw":null,"rpmMin":null,"rigidTap":null}}),
-            rev(&used),
-        )
-        .await;
-    assert!(cleared["settings"]["machine"]["rpmMax"].is_null());
+    let machine = &flat["settings"]["machine"];
+    // Selection used the server's actual saved record after the rejected writes.
+    assert_eq!(machine["shopId"], "test-saved-three");
+    assert_eq!(machine["shopName"], "Bench mill");
+    assert_eq!(machine["profileId"], three);
+    assert_eq!(machine["rpmMax"], 6000.0);
+    assert_eq!(machine["maxFeed"], 3000.0);
 
-    let after = json_request("DELETE", route, Value::Null, None, StatusCode::OK).await;
+    let indexed = job
+        .settings(
+            json!({"machine":{"select":"test-saved-rotary"}}),
+            rev(&flat),
+        )
+        .await;
+    assert!(indexed["planError"].is_null(), "{}", indexed["planError"]);
+    let snapshot = &indexed["settings"]["machine"];
+    assert_eq!(snapshot["profileId"], rotary);
+    assert_eq!(snapshot["shopId"], "test-saved-rotary");
+    assert_eq!(snapshot["cornerBlendMm"], 0.025);
+    assert!(snapshot["rpmMax"].is_null());
+    let file = get(&job.path("/file")).await;
+    assert_eq!(file["settings"]["machine"], *snapshot);
+    assert_eq!(file["engine"]["machine"], rotary);
+    assert_eq!(file["engine"]["machine_overrides"]["cornerBlendMm"], 0.025);
+
+    let updated = json_request(
+        "PUT", rotary_route, json!({"name":"Newer settings","base":rotary,"cornerBlendMm":"unbounded","version":rotary_version}),
+        None, StatusCode::OK,
+    ).await;
+    json_request(
+        "DELETE",
+        &format!("{rotary_route}?version={rotary_version}"),
+        Value::Null,
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let version = updated["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "test-saved-rotary")
+        .unwrap()["version"]
+        .as_str()
+        .unwrap();
+    let after = json_request(
+        "DELETE",
+        &format!("{rotary_route}?version={version}"),
+        Value::Null,
+        None,
+        StatusCode::OK,
+    )
+    .await;
     assert!(
         after["machines"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|m| m["id"] != "test-saved-mill")
+            .all(|m| m["id"] != "test-saved-rotary")
     );
+    json_request(
+        "PUT",
+        rotary_route,
+        rotary_input,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    json_request(
+        "PATCH",
+        &job.path("/settings"),
+        json!({"machine":{"select":"test-saved-rotary"}}),
+        Some(rev(&indexed)),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(
+        get(&job.path("/file")).await["settings"]["machine"],
+        *snapshot
+    );
+
+    drop(job);
+    let reopened = Job::upload("test-cube.step", CUBE, Some(file)).await;
+    assert_eq!(reopened.plan(1).await["settings"]["machine"], *snapshot);
+    let builtin = reopened
+        .settings(json!({"machine":{"select":three}}), 1)
+        .await;
+    let builtin = &builtin["settings"]["machine"];
+    assert_eq!(builtin["profileId"], three);
+    assert!(builtin["shopId"].is_null());
+    assert!(builtin["cornerBlendMm"].is_null());
+    json_request(
+        "DELETE",
+        &format!("{flat_route}?version={flat_version}"),
+        Value::Null,
+        None,
+        StatusCode::OK,
+    )
+    .await;
 }
 
 /// Toolpaths made so far are served only for the revision being planned:

@@ -52,11 +52,11 @@ export function Input({value, onCommit, live, onRestore, class:className, ...res
 }
 
 // A number box with its unit inside, right-aligned.
-export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, describedBy, invalid, live, onRestore}: {value: string, unit?: string, onCommit: CommitText,
-  placeholder?: string, disabled?: boolean, id?: string, label?: string, describedBy?: string, invalid?: boolean} & Live) {
+export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, describedBy, invalid, required, live, onRestore}: {value: string, unit?: string, onCommit: CommitText,
+  placeholder?: string, disabled?: boolean, id?: string, label?: string, describedBy?: string, invalid?: boolean, required?: boolean} & Live) {
   const width = unit ? Math.max(30, unit.length * 6.5 + 14) : 0;
   return <div class={cx('box', unit && 'unit')} style={unit ? {'--unit-w':`${width}px`} as any : undefined}>
-    <Input value={value} onCommit={onCommit} live={live} onRestore={onRestore} inputMode="decimal" placeholder={placeholder} disabled={disabled} id={id} aria-label={label} aria-describedby={describedBy} aria-invalid={invalid} class="num" />
+    <Input value={value} onCommit={onCommit} live={live} onRestore={onRestore} inputMode="decimal" placeholder={placeholder} disabled={disabled} id={id} aria-label={label} aria-describedby={describedBy} aria-invalid={invalid} required={required} class="num" />
     {unit && <span class="u">{unit}</span>}
   </div>;
 }
@@ -70,8 +70,8 @@ export function Seg<T extends string>({value, choices, onPick, label, full}: {va
   </div>;
 }
 
-export function Select<T extends string>({value, choices, onPick, disabled, id, label}: {value: T | null | undefined, choices: Choice<T>[], onPick: (v: T) => void, disabled?: boolean, id?: string, label?: string}) {
-  return <select class="input" id={id} aria-label={label} disabled={disabled} value={value ?? ''}
+export function Select<T extends string>({value, choices, onPick, disabled, id, label, required}: {value: T | null | undefined, choices: Choice<T>[], onPick: (v: T) => void, disabled?: boolean, id?: string, label?: string, required?: boolean}) {
+  return <select class="input" id={id} aria-label={label} disabled={disabled} required={required} value={value ?? ''}
     onChange={(e) => onPick((e.currentTarget as HTMLSelectElement).value as T)}>
     {choices.map((c) => <option key={c.value} value={c.value} disabled={c.disabled} title={c.title}>{c.label}</option>)}
   </select>;

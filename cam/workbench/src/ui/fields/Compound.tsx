@@ -8,12 +8,13 @@
 import { useState } from 'preact/hooks';
 import { geometryRole } from '../../../contracts/geometry.js';
 import { geometrySpec } from '../../lib/geometryFlow.ts';
-import { compound } from '../../../contracts/compound.js';
+import { CHAMFER, compound, RECT, SELECTION } from '../../../contracts/compound.js';
 import { cutDepthComparison, heightLevels, levelText, radial } from '../../../contracts/planes.js';
 import { S, redraw } from '../../app/state.ts';
 import { opAction } from '../../app/edits.ts';
 import { startOperationPointPick } from '../../app/picking.ts';
 import { num } from '../../lib/format.ts';
+import { useConfig, Required } from '../Config.tsx';
 import { Input, NumberBox, cx } from '../kit.tsx';
 import { Crosshair } from './Fields.tsx';
 import { FieldHelp } from './FieldHelp.tsx';
@@ -29,10 +30,7 @@ export interface CompoundCtx {
   onEdit: (field: any, value: any, reset?: boolean) => void;
 }
 
-const RECT: [string, string][] = [['minX', 'Min X'], ['maxX', 'Max X'], ['minY', 'Min Y'], ['maxY', 'Max Y']];
 const RETRACTION: [string, string][] = [['', 'Automatic'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
-const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
-const SELECTION = 'selection';
 const shown = (v: any) => v == null || v === '' ? '' : Number.isFinite(Number(v)) ? num(Number(v), 3) : String(v);
 const fromBounds = (b: any) => b ? {minX:b.min[0], maxX:b.max[0], minY:b.min[1], maxY:b.max[1]} : {};
 
@@ -54,7 +52,7 @@ function change(c: CompoundCtx, control: any, patch: Record<string, any>) {
   const result = control.read(parts, c.state, ctxOf(c));
   const key = draftKey(c);
   if (result.draft) {
-    S.drafts.set(key, {parts:result.draft, error:result.error});
+    S.drafts.set(key, {parts:result.draft, error:result.error, part:result.part});
     redraw();
     return;
   }
@@ -75,8 +73,9 @@ function partHelp(c: CompoundCtx, part: string) {
 function Part({c, control, part, label, unit = 'mm', placeholder}: {c: CompoundCtx, control: any, part: string, label: string, unit?: string, placeholder?: any}) {
   const p = partsOf(c, control);
   const {id, description, card} = partHelp(c, part);
-  return <div class="fld"><label for={id}>{label}</label>{card}
-    <NumberBox id={id} describedBy={description} value={shown(p[part])} unit={unit} placeholder={placeholder == null || placeholder === '' ? '' : shown(placeholder)} disabled={!c.editable}
+  const input = useConfig().get(id);
+  return <div class="fld" data-missing={input?.missing || undefined}><label for={id}>{label}<Required field={input} /></label>{card}
+    <NumberBox id={id} required={input?.required} describedBy={description} value={shown(p[part])} unit={unit} placeholder={placeholder == null || placeholder === '' ? '' : shown(placeholder)} disabled={!c.editable}
       onCommit={(text) => { if (text !== shown(p[part])) change(c, control, {[part]:text}); }} />
   </div>;
 }
@@ -96,8 +95,11 @@ function PartSelect({c, control, part, label, list, onSelect}: {onSelect?: (valu
 }
 
 const Error = ({c}: {c: CompoundCtx}) => {
-  const error = S.drafts.get(draftKey(c))?.error;
-  return error ? <p class="note bad">{error}</p> : null;
+  const fields = useConfig();
+  const draft = S.drafts.get(draftKey(c));
+  if (!draft?.error) return null;
+  const missing = draft.part && fields.get(`f-${c.op.id}-${c.field.key}-${draft.part}`)?.missing;
+  return <p class={cx('note', !missing && 'bad')}>{draft.error}</p>;
 };
 
 function Boundary({c}: {c: CompoundCtx}) {
@@ -197,6 +199,7 @@ function resolved(r: any) {
 // or the one the plan used for a height left automatic. A row opens to
 // change it, or to pick its level on the part.
 function Heights({c}: {c: CompoundCtx}) {
+  const fields = useConfig();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const control = compound.heights;
   const ctx = ctxOf(c);
@@ -230,6 +233,8 @@ function Heights({c}: {c: CompoundCtx}) {
       if (from && !refs.some(([v]) => v === from)) refs.push([from, 'Fixed Z']);
       const changeReference = (value: string) => change(c, control, control.referencePatch(p, ctx, slot.key, value));
       const point = c.state.value?.[slot.key]?.point;
+      const pointId = `f-${c.op.id}-${c.field.key}-${slot.key}.point`;
+      const pointInput = fields.get(pointId);
       const picking = live && S.live.slot === slot.key;
       const isExpanded = expanded[slot.key] ?? Boolean(slot.defaultFrom);
       const remember = (open: boolean) => setExpanded(previous => ({...previous, [slot.key]:open}));
@@ -251,12 +256,12 @@ function Heights({c}: {c: CompoundCtx}) {
           <PartSelect c={c} control={control} part={`${slot.key}.from`} label="From" list={refs} onSelect={changeReference} />
           {from && from !== 'disabled' && <Part c={c} control={control} part={`${slot.key}.offset`} label="Offset" placeholder={0} />}
           {CHAMFER.has(from) && <Part c={c} control={control} part={`${slot.key}.value`} label="Size" />}
-          {from === SELECTION && <div class="fld"><label>Picked</label><p class="ro">{point ? name ?? 'A point on the part' : 'Nothing yet'}</p></div>}
+          {from === SELECTION && <div class="fld"><span class="flabel">Picked<Required field={pointInput} /></span><p class="ro">{point ? name ?? 'A point on the part' : 'Nothing yet'}</p></div>}
           {c.editable && <div class="acts">
             {slot.defaultFrom && (row.set || from !== slot.defaultFrom) &&
               <button type="button" class="btn small" aria-label={`Reset ${slot.label.toLowerCase()}`}
                 onClick={() => changeReference(slot.defaultFrom)}>Reset</button>}
-            <button class={cx('btn small', picking && 'primary')} aria-pressed={picking}
+            <button id={pointId} data-missing={pointInput?.missing || undefined} class={cx('btn small', picking && 'primary')} aria-pressed={picking}
             onClick={() => {
               if (!picking) remember(true);
               opAction(c.op, 'live-field', {key:c.field.key, slot:slot.key, stop:picking});
@@ -278,6 +283,9 @@ function Heights({c}: {c: CompoundCtx}) {
 // Each control by the logic object it draws, so no widget is named here.
 function TabPositions({c}: {c: CompoundCtx}) {
   const control = compound.tabPositions;
+  const fields = useConfig();
+  const prefix = `f-${c.op.id}-${c.field.key}-`;
+  const add = fields.get(prefix + 'add');
   const rows: [number | string, number | string][] = partsOf(c, control).rows;
   const picking = S.valuePick?.op === c.op.id && S.valuePick?.key === c.field.key
     && S.valuePick.pick === 'operationPoint';
@@ -287,15 +295,19 @@ function TabPositions({c}: {c: CompoundCtx}) {
       <thead><tr><th scope="col">X (mm)</th><th scope="col">Y (mm)</th><td style={{width:'24px'}} /></tr></thead>
       <tbody>
         {rows.map((row, index) => <tr key={index}>
-          {(['X', 'Y'] as const).map((axis, axisIndex) => <td key={axis}>
-            <NumberBox value={shown(row[axisIndex])} label={`${axis} of tab ${index + 1}`} disabled={!c.editable || picking}
-              onCommit={(text) => {
-                if (text === shown(row[axisIndex])) return;
-                const next = [...row];
-                next[axisIndex] = text;
-                write(rows.map((previous, i) => i === index ? next : previous));
-              }} />
-          </td>)}
+          {(['X', 'Y'] as const).map((axis, axisIndex) => {
+            const id = prefix + index + '.' + axisIndex;
+            const input = fields.get(id);
+            return <td key={axis} data-missing={input?.missing || undefined}>
+              <NumberBox id={id} required={input?.required} value={shown(row[axisIndex])} label={`${axis} of tab ${index + 1}`} disabled={!c.editable || picking}
+                onCommit={(text) => {
+                  if (text === shown(row[axisIndex])) return;
+                  const next = [...row];
+                  next[axisIndex] = text;
+                  write(rows.map((previous, i) => i === index ? next : previous));
+                }} />
+            </td>;
+          })}
           <td>{c.editable && <button type="button" class="reset" disabled={picking}
             aria-label={`Remove tab ${index + 1}`} onClick={() => write(rows.filter((_, i) => i !== index))}>×</button>}</td>
         </tr>)}
@@ -303,7 +315,8 @@ function TabPositions({c}: {c: CompoundCtx}) {
     </table>}
     <Error c={c} />
     {c.editable && <div class="acts">
-      <button type="button" class="btn small" disabled={picking} onClick={() => write([...rows, ['', '']])}>Add position</button>
+      <button type="button" id={prefix + 'add'} class="btn small" disabled={picking} onClick={() => write([...rows, ['', '']])}>Add position</button>
+      <Required field={add} />
       <button type="button" class={cx('btn small', picking && 'primary')} aria-pressed={picking}
         onClick={() => startOperationPointPick(c.op, c.field.key, (point) => {
           const current: typeof rows = partsOf(c, control).rows;

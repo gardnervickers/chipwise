@@ -13,6 +13,8 @@ import { stateOf, widgetOf } from '../../../contracts/fields.js';
 import { S, toast, version } from '../../app/state.ts';
 import { compareMeshLimit, compareModel, useModel } from '../../app/session.ts';
 import { closePanel } from '../../app/select.ts';
+import { machineChoice, machineRecords } from '../../app/machines.ts';
+import { configField, configFields, ConfigNeeds, Required } from '../Config.tsx';
 import { materialChosen, materialRecords } from '../../app/shop.ts';
 import { pickName, zeroPicking } from '../../app/picking.ts';
 import { edit } from '../../app/edits.ts';
@@ -30,7 +32,7 @@ const act = (name: string, v?: any) => () => panelAction(name, v);
 // A row of choices where pressing the pressed one acts again (re-arms an
 // axis, stops picking a zero), unlike kit's Seg.
 function Choices({value, items, name, full, label}: {value: string | null | undefined, items: [string, ComponentChildren, boolean?, string?][], name: string, full?: boolean, label?: string}) {
-  return <div class={cx('seg', full && 'full')} role="group" aria-label={label}>
+  return <div class={cx('seg', full && 'full', name === 'wcs' && 'jp-offsets')} role="group" aria-label={label}>
     {items.map(([v, text, off, tip]) => <button type="button" key={v} aria-pressed={v === value} disabled={off} title={tip} onClick={act(name, v)}>{text}</button>)}
   </div>;
 }
@@ -53,12 +55,13 @@ function Stepper({label, k, value, step = 0.5, min = null, minContext = '', unit
   label: string, k: string, value: number, step?: number, min?: number | null, minContext?: string, unit?: string,
 }) {
   version.value;
-  const live = S.stockDrag?.key === k ? S.stockDrag.value : value ?? 0;
-  const shown = mm(live);
-  return <div class={cx('jp-step', S.stockDrag?.key === k && 'live')}>
+  const live = S.stockDrag?.key === k ? S.stockDrag.value : value;
+  const field = configField({id:'setup-' + k, label, required:true, value:live});
+  const shown = field.missing ? '' : mm(live);
+  return <div class={cx('jp-step', S.stockDrag?.key === k && 'live')} data-missing={field.missing || undefined}>
     <button type="button" class="ico small" aria-label={`Less ${label}`} title={`−${step} ${unit}`}
-      disabled={min != null && live - step < min - 1e-9} onClick={() => panelStep(k, live, -step)}>−</button>
-    <NumberBox value={shown} unit={unit} label={label} onCommit={(text) => {
+      disabled={field.missing || min != null && live - step < min - 1e-9} onClick={() => panelStep(k, live, -step)}>−</button>
+    <NumberBox id={field.id} required={field.required} value={shown} unit={unit} label={label} onCommit={(text) => {
       const decimal = text.trim().replace(',', '.');
       if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)) return false;
       const n = Number(decimal);
@@ -69,7 +72,8 @@ function Stepper({label, k, value, step = 0.5, min = null, minContext = '', unit
       }
       if (text !== shown) panelNumber(k, n);
     }} />
-    <button type="button" class="ico small" aria-label={`More ${label}`} title={`+${step} ${unit}`} onClick={() => panelStep(k, live, step)}>+</button>
+    <button type="button" class="ico small" aria-label={`More ${label}`} title={`+${step} ${unit}`} disabled={field.missing} onClick={() => panelStep(k, live, step)}>+</button>
+    <Required field={field} />
   </div>;
 }
 
@@ -83,6 +87,7 @@ function Head({title, sub}: {title: ComponentChildren, sub?: ComponentChildren})
 // ---------- machine ----------
 
 function machineSub(m: any) {
+  if (m.baseAvailable === false) return 'Base machine unavailable';
   const axes = `X Y Z${m.rotaryAxes?.length ? ' + ' + m.rotaryAxes.join(' ') : ''}`;
   const travel = m.travelX ? ` · ${m.travelX} × ${m.travelY} × ${m.travelZ}` : '';
   return `${axes}${travel} · ${Math.round(m.rpmMax)} rpm`;
@@ -92,15 +97,22 @@ function machineSub(m: any) {
 // Switch / Keep row until one is pressed.
 function MachinePanel() {
   version.value;
-  const machines = S.manifest!.library('machines');
-  const current = S.job?.settings?.machine?.profileId;
+  const machines = machineRecords();
+  const machine = S.job?.settings?.machine;
+  const current = machineChoice();
+  const saved = Array.isArray(S.shop.store.machines) && machine?.shopId && !machines.some(m => m.id === current);
+  const first = machines.find(m => m.baseAvailable !== false);
+  const fields = configFields([{id:'job-machine', label:'Machine', required:true, value:current}]);
   const asking = S.panel?.asking ?? null;
   const name = (id: string) => machines.find((m: any) => m.id === id)?.name ?? id;
   return <>
-    <Head title="Machine" />
-    <div class="pbody"><div class="sec"><div class="jp-list">
-      {machines.map((m: any) => <div key={m.id} class={cx('jp-cardwrap', m.id === asking && 'ask')}>
-        <button type="button" class={cx('jp-card', m.id === current && 'on')} aria-pressed={m.id === current} onClick={act('machine', m.id)}>
+    <Head title={<>Machine<Required field={fields.get('job-machine')} /></>} />
+    <div class="pbody"><div class="sec">
+      {saved && <p class="note">{machine.shopName ?? current} · Saved in this job. The Shop profile was removed.</p>}
+      <ConfigNeeds fields={fields} />
+      <div class="jp-list">
+      {machines.map(m => <div key={m.id} class={cx('jp-cardwrap', m.id === asking && 'ask')}>
+        <button type="button" id={m === first ? 'job-machine' : undefined} disabled={m.baseAvailable === false} class={cx('jp-card', m.id === current && 'on')} aria-pressed={m.id === current} onClick={act('machine', m.id)}>
           <span><b>{m.name}</b><small>{machineSub(m)}</small></span>
           {m.id === current && <Icon name="check" />}
         </button>
@@ -111,7 +123,7 @@ function MachinePanel() {
       </div>)}
     </div></div>
     {current && <Sec label="Corner blending">
-      <CornerBlend profile={current} value={S.job!.settings.machine.cornerBlendMm} commit={(v) => panelAction('corner-blend', v)} />
+      <CornerBlend profile={machine?.profileId} value={S.job!.settings.machine.cornerBlendMm} commit={(v) => panelAction('corner-blend', v)} />
     </Sec>}
     </div>
   </>;
@@ -123,6 +135,7 @@ function MachinePanel() {
 function MaterialPanel() {
   version.value;
   const current = materialChosen();
+  const fields = configFields([{id:'job-material', label:'Material', required:true, value:current}]);
   const groups = new Map<string, any[]>();
   for (const m of materialRecords()) {
     const g = m.mine ? 'Saved' : m.group ?? 'Other';
@@ -130,9 +143,9 @@ function MaterialPanel() {
     groups.get(g)!.push(m);
   }
   return <>
-    <Head title="Material" />
-    <div class="pbody">{[...groups].map(([g, list]) => <Sec key={g} label={g}><div class="jp-list">
-      {list.map((m) => <button type="button" key={m.id} class={cx('jp-card sm', m.id === current && 'on')} aria-pressed={m.id === current} onClick={act('material', m.id)}>
+    <Head title={<>Material<Required field={fields.get('job-material')} /></>} />
+    <div class="pbody"><ConfigNeeds fields={fields} />{[...groups].map(([g, list], i) => <Sec key={g} label={g}><div class="jp-list">
+      {list.map((m, j) => <button type="button" key={m.id} id={!i && !j ? 'job-material' : undefined} class={cx('jp-card sm', m.id === current && 'on')} aria-pressed={m.id === current} onClick={act('material', m.id)}>
         <span><b>{m.name ?? m.id}</b>{m.recommendedCoolant && <small>Coolant {m.recommendedCoolant}</small>}</span>
         {m.id === current && <Icon name="check" />}
       </button>)}
@@ -185,13 +198,14 @@ function MeshPrecision() {
   const file = S.job?.file;
   const current = file?.meshLimitMm ?? null;
   const [text, setText] = useState(current == null ? '' : String(current));
+  const mesh = configField({id:'model-mesh-limit', label:'Mesh deflection limit (mm)', value:text, required:false});
   const limit = text.trim() === '' ? null : Number(text);
   const invalid = limit != null && !Number.isFinite(limit);
   return <Sec label="Mesh precision">
     {file?.meshDeflectionMm != null && <div class="kv"><span>Current nominal deflection</span><span>{file.meshDeflectionMm} mm</span></div>}
     <div class="kv">
-      <label for="model-mesh-limit">Mesh deflection limit (mm)</label>
-      <input id="model-mesh-limit" class="input" inputMode="decimal" value={text} placeholder="Default"
+      <label for={mesh.id}>{mesh.label}</label>
+      <input id={mesh.id} required={mesh.required} class="input" inputMode="decimal" value={text} placeholder="Default"
         aria-describedby="model-mesh-limit-help" aria-invalid={invalid}
         onInput={e => setText(e.currentTarget.value)} />
     </div>
@@ -273,12 +287,18 @@ function BodiesPanel() {
   version.value;
   const role = S.panel?.role ?? 'part';
   const sel = S.bodies?.selection ?? {};
-  const needsPart = needsPartBody(S.job, S.bodies);
+  const roles = configFields(ROLES.map(([id, label]) => ({
+    id:'job-body-' + id, label, value:sel[id], required:id === 'part',
+    present:id === 'part' ? !needsPartBody(S.job, S.bodies) : sel[id] != null,
+    reveal:act('role', id),
+  })));
+  const needsPart = roles.get('job-body-part')!.missing;
   const size = (b: any) => [0, 1, 2].map((k) => num(b.bounds.max[k] - b.bounds.min[k], 1)).join(' × ');
   const roleLabel = ROLES.find(([r]) => r === role)?.[1] ?? '';
   return <>
     <Head title={needsPart && role === 'part' ? 'Pick the part' : 'Bodies'} sub={S.bodies?.bodies?.length} />
     <div class="pbody">
+      <ConfigNeeds fields={roles} />
       <Sec label="Roles"><div class="jp-roles">
         {ROLES.map(([r, label, none]) => {
           const v = sel[r];
@@ -288,8 +308,8 @@ function BodiesPanel() {
           if (r === 'part' && needsPart) none = 'No part selected';
           else if (r === 'part' && v == null && read) none = read.name;
           return <div key={r} class={cx('jp-role', role === r && 'on')}>
-            <button type="button" aria-pressed={role === r} onClick={act('role', r)}>
-              <small>{label}</small><b class={cx(v == null && 'faint')}>{v != null ? bodyName(v) : none}</b>
+            <button type="button" id={'job-body-' + r} data-missing={roles.get('job-body-' + r)?.missing || undefined} aria-pressed={role === r} onClick={act('role', r)}>
+              <small>{label}<Required field={roles.get('job-body-' + r)} /></small><b class={cx(v == null && 'faint')}>{v != null ? bodyName(v) : none}</b>
             </button>
             {v != null && <IconButton icon="close" small label={`Clear the ${label.toLowerCase()} body`} onClick={act('unbody', r)} />}
           </div>;
@@ -357,8 +377,9 @@ function Rotary({setup, rotary}: {setup: any, rotary: any}) {
   const picking = S.armed === 'a';
   const along = rotary.axis?.source === 'set' && rotary.axis.face == null && rotary.axis.edge == null ? lineAxis(rotary.axis.direction) : null;
   const bars = rotary.axis?.candidates ?? [];
+  const axis = configField({id:'setup-rotary', label:'A axis', value:rotary.axis?.direction, required:true, present:!picking && !!rotary.axis});
   return <>
-    <Sec label="A axis along">
+    <Sec label={<>A axis along<Required field={axis} /></>}>
       {bars.length > 0 && <div class="jp-bars" role="group" aria-label="Bar along">
         {bars.map((b: any) => <button type="button" key={b.axis} aria-pressed={along === b.axis} onClick={act('abar', b.axis)}
           title={`A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long`}>
@@ -368,7 +389,7 @@ function Rotary({setup, rotary}: {setup: any, rotary: any}) {
       </div>}
       <div class="jp-axis">
         <Axis a="a" />
-        <button type="button" class={cx('jp-src', picking && 'on')} aria-pressed={picking} onClick={act('arm', 'a')}>
+        <button type="button" id={axis.id} data-missing={axis.missing || undefined} class={cx('jp-src', picking && 'on')} aria-pressed={picking} onClick={act('arm', 'a')}>
           {picking ? 'Pick a round face or an edge…' : along ? 'Or pick a round face or an edge' : rotaryWords(rotary.axis)}
         </button>
         <button type="button" class="ico small" title="Turn the part end for end" aria-label="Turn the part end for end"
@@ -387,17 +408,23 @@ function Orientation({setup}: {setup: any}) {
   version.value;
   const orient = S.orient.get(setup.id) ?? 'zx';
   const rows = AXIS_ROWS[orient] ?? [];
+  // An existing setup already has a frame. A pick is only outstanding
+  // while the operator is actively replacing an axis.
+  const fields = configFields(rows.map(axis => ({
+    id:'setup-axis-' + axis, label:axis.toUpperCase() + ' axis', required:true, present:S.armed !== axis,
+  })));
   return <Sec label="Orientation" aside={<span class="jp-tools">
     <button type="button" class="btn quiet small" title="Turn 90° about Z" onClick={act('turn')}>↻ 90°</button>
     <button type="button" class="btn quiet small" title="Orientation as modelled" onClick={act('reset')}>Reset</button>
   </span>}>
     <Choices full name="orient" value={orient} label="Orient from" items={[['model', 'Model'], ['zx', 'Z + X'], ['zy', 'Z + Y'], ['xy', 'X + Y']]} />
     {rows.length > 0 && <div class="jp-axes">{rows.map((axis) => {
-      const on = S.armed === axis;
+      const field = fields.get('setup-axis-' + axis)!;
+      const on = field.missing;
       const text = on ? (axis === 'y' && S.pendingX ? 'Now pick Y…' : 'Pick a face or edge…') : axisSource(setup, axis);
       return <div class="jp-axis" key={axis}>
         <Axis a={axis} />
-        <button type="button" class={cx('jp-src', on && 'on')} aria-pressed={on} title={`Pick a face or edge for ${axis.toUpperCase()}`} onClick={act('arm', axis)}>{text}</button>
+        <button type="button" id={field.id} data-missing={on || undefined} class={cx('jp-src', on && 'on')} aria-pressed={on} title={`Pick a face or edge for ${axis.toUpperCase()}`} onClick={act('arm', axis)}>{text}<Required field={field} /></button>
         <IconButton icon="flip" small label={`Flip ${axis.toUpperCase()}`} onClick={act('flip', axis)} />
       </div>;
     })}</div>}
@@ -410,7 +437,8 @@ function Zero({setup}: {setup: any}) {
   const picking = zeroPicking();
   const box = S.snapBox ?? 'stock';
   const src = Array.isArray(origin.custom) ? 'point' : origin.reference === 'part' ? 'part' : 'stock';
-  return <Sec label="Zero" class={cx('jp-zero', picking && 'live')}>
+  const zero = configField({id:'setup-zero', label:'Zero', required:true, present:!picking});
+  return <Sec label={<>{zero.label}<Required field={zero} /></>} class={cx('jp-zero', picking && 'live')}>
     <p class="jp-where">{originWords(origin) || 'Stock · top, front-left corner'}</p>
     <Choices full name="zero" value={picking ? box : src} label="Pick the zero from"
       items={[['stock', 'Stock box'], ['part', 'Model box'], ['point', 'Point on part']]} />
@@ -420,9 +448,11 @@ function Zero({setup}: {setup: any}) {
 
 function Offsets({setup, onAxis}: {setup: any, onAxis: boolean}) {
   const shift = setup.origin?.offset ?? [0, 0, 0];
+  const offset = configField({id:'wcs', label:'Work offset', required:true, value:setup.wcs ?? 'G54'});
+  const choices = S.manifest!.entity('setup').fields.find((f: any) => f.key === offset.id).choices;
   return <>
-    <Sec label="Work offset">
-      <Choices full name="wcs" value={setup.wcs ?? 'G54'} label="Work offset" items={['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g])} />
+    <Sec label={<>{offset.label}<Required field={offset} /></>}>
+      <Choices full name={offset.id} value={String(offset.value)} label={offset.label} items={choices.map((g: any) => [g.value, g.label])} />
     </Sec>
     <Sec label="Shift the zero">
       {(onAxis ? AX.slice(0, 1) : AX).map((a, i) => <Row key={a} label={<><Axis a={a} />Shift</>}><Stepper label={`${a} shift`} k={`shift.${i}`} value={shift[i] ?? 0} /></Row>)}
@@ -590,6 +620,9 @@ function Items({setup, editable}: {setup: any, editable: boolean}) {
       const p: any = parts(inWork(item, setup));
       const seat = fixtureSeat(item);
       const fixed = seat === 'stockBottom' ? 'z1' : seat === 'stockTop' ? 'z0' : null;
+      const inputs = configFields(PARTS.map(([part, label]) => ({
+        id:'keep-out-' + item.id + '-' + part, label, value:p[part], required:editable && part !== fixed,
+      })));
       return <div class="jp-item" key={item.id}>
         <div class="jp-itemhead">
           <Input value={item.name ?? ''} aria-label="Name" disabled={!editable} onCommit={(value) => change({id:item.id, part:'name', value})} />
@@ -601,10 +634,14 @@ function Items({setup, editable}: {setup: any, editable: boolean}) {
             {PLACES.map(([at, short, label]: string[]) => <button type="button" key={at} title={label} onClick={() => change({op:'place', id:item.id, at})}>{short}</button>)}
           </div>
         </div>}
-        <div class="jp-grid3">{PARTS.map(([k, label]) => <label key={k} class="jp-cell"><span>{label}</span>
-          <NumberBox value={p[k] == null ? '' : num(p[k], 3)} unit="mm" disabled={!editable || k === fixed} label={`${item.name} ${label}`}
-            onCommit={(value) => { if (value !== (p[k] == null ? '' : num(p[k], 3))) change({id:item.id, part:k, value}); }} />
-        </label>)}</div>
+        <div class="jp-grid3">{PARTS.map(([k, label]) => {
+          const field = inputs.get('keep-out-' + item.id + '-' + k)!;
+          return <label key={k} class="jp-cell" data-missing={field.missing || undefined}>
+            <span>{label}<Required field={field} /></span>
+            <NumberBox id={field.id} required={field.required} value={p[k] == null ? '' : num(p[k], 3)} unit="mm" disabled={!editable || k === fixed} label={`${item.name} ${label}`}
+              onCommit={(value) => { if (value !== (p[k] == null ? '' : num(p[k], 3))) change({id:item.id, part:k, value}); }} />
+          </label>;
+        })}</div>
         {seat === 'stockBottom' && <label class="jp-cell"><span>Gap below stock</span>
           <NumberBox value={num(item.stockBottomGap ?? 0, 3)} unit="mm" disabled={!editable} label={`${item.name} Gap below stock`}
             onCommit={(value) => { if (value !== num(item.stockBottomGap ?? 0, 3)) change({id:item.id, part:'stockBottomGap', value}); }} />

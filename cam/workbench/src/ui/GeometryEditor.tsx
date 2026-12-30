@@ -15,6 +15,7 @@ import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChain
   replacesFaces, sectorAngle, undoPick, withClosure, wrappedExtent, type SeatCompletion, type WrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
+import { Required, configField } from './Config.tsx';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
 
 // What pointing at a row or a choice shows on the part: a saved item, or
@@ -284,6 +285,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const faceLabel = draft.kind === 'faces' && !draft.alignment && p.meaning?.purpose === 'surface'
     ? p.faceDetail?.(draft.faces) : null;
   const role = itemRole(p, draft.kind, draft.index ?? (draft.kind === 'faces' ? items.faceSets.length : items.chains.length));
+  const input = configField({id:id + '-t', label:role ?? title, required:!saving, present:!!picked});
   const refused = chain && !takesChain(caps, chain) ? chain.closed ? 'Open chains only' : 'Closed chains only' : '';
   const stray = Boolean(chain && misplaced(caps, chain));
   const message = draft.message || (draft.alignment && 'Floor normal differs from the tool direction') || refused || (stray ? 'This toolpath takes no side or offset.' : '')
@@ -298,7 +300,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       <div class="geo-row">
         <span class="sw" aria-hidden="true" />
         <div class="what">
-          <div class="title"><span id={`${id}-t`}>{role ?? title}</span>{(saving || p.picking) && <span class="live-hint">{saving ? 'Saving…' : 'Picking'}</span>}</div>
+          <div class="title"><span id={input.id}>{input.label}<Required field={input} /></span>{(saving || p.picking) && <span class="live-hint">{saving ? 'Saving…' : 'Picking'}</span>}</div>
           <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{(faceLabel || shape) && <span class="tally-shape">{faceLabel ?? shape}</span>}
             <AddCoplanar {...p} />
           </div>

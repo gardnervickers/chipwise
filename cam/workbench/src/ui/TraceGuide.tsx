@@ -5,6 +5,7 @@ import { stateOf } from '../../contracts/fields.js';
 import { geometryTargets } from '../app/geometry.ts';
 import { startOperationPointPick, targetsOf } from '../app/picking.ts';
 import { S } from '../app/state.ts';
+import { configFields, Required } from './Config.tsx';
 import { NumberBox, Seg, cx } from './kit.tsx';
 import { Crosshair } from './fields/Fields.tsx';
 
@@ -111,6 +112,12 @@ function GuideEditor({op, disabled, rim}:Props & {rim?:number}) {
   if (!slot && !projected) return rows.length ? <div class="acts"><span class="warn">Restore Project onto faces or remove the XY guide.</span>{clear}</div> : null;
   const valid = next.every(v => v.trim() !== '' && Number.isFinite(Number(v)));
   const blocked = disabled || picking;
+  // A single point cannot describe a path. Before the first point the user
+  // can still use a model selection instead of entering an XY pair.
+  const fields = configFields(next.map((value, i) => ({
+    id:key + '-' + i, label:'New guide ' + (i ? 'Y' : 'X'), value,
+    active:!picked && !blocked, required:rows.length === 1 || next.some(v => v.trim()),
+  })));
   return <>
     {!slot && <p class="note">Project along tool −Z. Set axial tip depth from the receiving mesh in Heights. Width and normal depth vary with slope. The ramp angle sets descent relative to the surface. Downhill travel adds to Z slope.</p>}
     {picked ? <p class="note">{slot ? 'Remove model picks to draw an XY guide.' : targets.faceContours ? 'Remove Face Contours to select a guide and receiving faces separately.' :
@@ -145,9 +152,14 @@ function GuideEditor({op, disabled, rim}:Props & {rim?:number}) {
               <td><button type="button" class="reset" aria-label={`Remove guide point ${i+1}`} disabled={blocked}
                 onClick={() => write(rows.filter((_,k) => i !== k))}>×</button></td>
             </tr>)}
-            <tr><td>+</td>{next.map((text,i) => <td key={i}>
-              <input class="input num" aria-label={`New guide ${i ? 'Y' : 'X'}`} inputMode="decimal" value={text} disabled={blocked}
-                onInput={e => setNext(next.map((v,j) => i === j ? e.currentTarget.value : v))} /></td>)}{slot && <td />}<td /></tr>
+            <tr><td>+</td>{next.map((text,i) => {
+              const field = fields.get(key + '-' + i);
+              return <td key={i} data-missing={field?.missing || undefined}>
+                <input class="input num" id={key + '-' + i} required={field?.required} aria-label={`New guide ${i ? 'Y' : 'X'}`} inputMode="decimal" value={text} disabled={blocked}
+                  onInput={e => setNext(next.map((v,j) => i === j ? e.currentTarget.value : v))} />
+                {field?.missing && <Required field={field} />}
+              </td>;
+            })}{slot && <td />}<td /></tr>
           </tbody>
         </table>
         <div class="acts">

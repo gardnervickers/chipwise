@@ -17,15 +17,18 @@ import { signed, timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { insertionPoint, needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { openActiveAdder, openAdder, openPanel, select, setFocus, showSetup, togglePanel } from '../app/select.ts';
-import { addSetup, rotaryOf } from '../app/setup.ts';
+import { rotaryOf } from '../app/setup.ts';
 import { edit, withPending } from '../app/edits.ts';
 import { wrappedEndPicks } from '../app/geometry.ts';
 import { wrappedExtent } from '../lib/geometryEdit.ts';
 import { indexA } from '../app/angle.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
 import { clock, get, num, plural, rotaryDirection } from '../lib/format.ts';
-import { Icon, IconButton, LabTag, Seg, Select, cx } from './kit.tsx';
+import { Icon, IconButton, LabTag, Seg, cx } from './kit.tsx';
 import { Glyph } from './Glyph.tsx';
+import { configFields, Required } from './Config.tsx';
+import { CreateSetup } from './CreateSetup.tsx';
+import { jobMachine } from '../app/machines.ts';
 
 // A setup row's second line: its work offset and which way is up.
 function setupSub(setup: any) {
@@ -38,8 +41,7 @@ function setupSub(setup: any) {
 function JobHead() {
   version.value;
   const job = S.job!;
-  const id = job.settings?.machine?.profileId;
-  const machine = S.manifest!.library('machines').find((m: any) => m.id === id);
+  const machine = jobMachine();
   const many = (S.bodies?.bodies?.length ?? 0) > 1;
   const material = materialRecords().find((r: any) => r.id === materialChosen());
   const on = (kind: string) => S.panel?.kind === kind;
@@ -97,12 +99,14 @@ function StockAccuracy({field, value}: {field: any, value: any}) {
     if (Number.isFinite(mm) && mm > 0 && mm !== custom) edit({type:'job'}, field, {custom:mm});
     setEditing(false);
   };
+  const grid = configFields([{id:'stock-grid', label:'Grid spacing', required:true,
+    active:editing || custom != null, value:editing ? text : custom}]).get('stock-grid');
   return <div class="stock-accuracy">
     <div><small>{field.label}</small><GridPitch /></div>
     <Seg label={field.label} value={editing || custom != null ? 'custom' : value}
       choices={field.choices} onPick={change} full />
-    {(editing || custom != null) && <label>Grid spacing
-      <input ref={input} class="input num" aria-label="Grid spacing in mm" type="number" step="any" min={Number.MIN_VALUE} required
+    {grid && <label data-missing={grid.missing || undefined}><span>{grid.label}<Required field={grid} /></span>
+      <input id={grid.id} ref={input} class="input num" aria-label="Grid spacing in mm" type="number" step="any" min={Number.MIN_VALUE} required={grid.required}
         value={editing ? text : custom} onFocus={e => {setText(e.currentTarget.value); setEditing(true);}}
         onInput={e => setText(e.currentTarget.value)} onBlur={e => finish(e.currentTarget)}
         onKeyDown={e => {
@@ -252,7 +256,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
   };
   const lock = focused ? 'Work in the whole job again' : `Work in Setup ${index + 1} only`;
   return <div class="setup">
-    <div role="button" tabIndex={0} class={cx('srow', S.panel?.kind === 'setup' && S.panel.id === setup.id && 'on', S.focus && !focused && 'away')} aria-expanded={!shut}
+    <div role="button" tabIndex={0} data-setup-id={setup.id} class={cx('srow', S.panel?.kind === 'setup' && S.panel.id === setup.id && 'on', S.focus && !focused && 'away')} aria-expanded={!shut}
       onClick={() => { openPanel({kind:'setup', id:setup.id, tab:S.panel?.kind === 'setup' ? S.panel.tab : 'wcs'}); showSetup(setup.id); }}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); (e.currentTarget as HTMLElement).click(); } }}>
       <button class="chev" onClick={fold} aria-label={shut ? 'Unfold' : 'Fold'} title={shut ? 'Unfold' : 'Fold'}><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg></button>
@@ -277,6 +281,19 @@ export function Browser() {
   const drag = useDrag();
   const list = useRef<HTMLDivElement>(null);
   const job = S.job;
+  const addButton = useRef<HTMLButtonElement>(null);
+  const [creatingFor, setCreatingFor] = useState<string | null>(null);
+  const [createdSetup, setCreatedSetup] = useState<string | null>(null);
+  useEffect(() => {
+    if (creatingFor && creatingFor !== job?.jobId) setCreatingFor(null);
+  }, [creatingFor, job?.jobId]);
+  useEffect(() => {
+    if (!createdSetup) return;
+    const row = list.current?.querySelector<HTMLElement>(`[data-setup-id="${CSS.escape(createdSetup)}"]`);
+    row?.focus({preventScroll:true});
+    row?.scrollIntoView({block:'nearest'});
+    setCreatedSetup(null);
+  }, [createdSetup]);
   // Follow the playhead only when the current row changes, so a redraw
   // never pulls the rows out of view under the reader.
   const on = S.selected && S.doc?.ops.has(S.selected) ? S.selected : S.current;
@@ -285,16 +302,13 @@ export function Browser() {
   }, [on]);
   const total = S.timeline.total, reading = clockState();
   const selected = S.doc?.ops.get(S.selected);
-  const setupCreate: {label: string, choices: {value: string, label: string}[]} | undefined =
-    S.manifest?.entity('setup').create;
+  const canConfigure = job && S.manifest?.entity('setup').create;
   return <>
     <div class="phead">
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
       <h2>Operations</h2>
       {total > 0 && reading.total != null && <span class="num browser-time" title={timingTitle(reading.timing)}>{clock(reading.total)}{(reading.tag && reading.tag !== 'checking') && <small class="clock-tag on">{reading.tag}</small>}{timingLabel(reading.timing) && <small class="clock-tag quiet">{timingLabel(reading.timing)}</small>}</span>}
-      {job && (job.setups.length
-        ? <button class="btn small" onClick={openActiveAdder} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
-        : <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => void addSetup()} title="Add a setup in the model orientation"><Icon name="plus" />Setup</button>)}
+      {!!job?.setups.length && <button class="btn small" onClick={openActiveAdder} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>}
     </div>
     <div class="pbody" ref={list}>
       {job && S.manifest && <>
@@ -304,14 +318,22 @@ export function Browser() {
       <div class="tree">
         {!job && <p class="empty">Open a part to start a job.</p>}
         {job && S.doc && S.doc.setups.map((setup: any) => <SetupBlock key={setup.id} setup={setup.record} index={setup.index} drag={drag} />)}
-        {job?.settings?.machine?.profileId && setupCreate && <div class="addsetup">
-          <Select<string> label={setupCreate.label} value="" onPick={(side) => void addSetup(side)}
-            choices={[{value:'', label:setupCreate.label, disabled:true}, ...setupCreate.choices]} />
+        {canConfigure && <div class="create-setup-entry">
+          <button ref={addButton} type="button" class="btn wide" aria-haspopup="dialog" onClick={() => setCreatingFor(job!.jobId)}>
+            <Icon name="plus" />Add setup
+          </button>
         </div>}
       </div>
     </div>
     {Boolean(S.doc?.ops.size) && <div class="job-edit"><button class="btn" disabled={!selected}
       onClick={() => selected && select(selected.id)}>Edit operation</button></div>}
+    {creatingFor && creatingFor === job?.jobId && <CreateSetup jobId={creatingFor}
+      close={() => { setCreatingFor(null); addButton.current?.focus(); }}
+      created={id => { setCreatingFor(null); openPanel({kind:'setup', id, tab:'wcs'}); setCreatedSetup(id); }}
+      prerequisite={kind => {
+        setCreatingFor(null);
+        openPanel(kind === 'machine' ? {kind} : {kind, role:'part'});
+      }} />}
   </>;
 }
 

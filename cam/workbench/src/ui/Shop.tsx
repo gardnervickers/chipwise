@@ -4,21 +4,20 @@
 // The drawer is the tool library a toolpath picks its cutter from; it opens
 // over the job browser while the 3D view stays live.
 import '../styles/shop.css';
-import { CornerBlend } from './CornerBlend.tsx';
-import type { VNode } from 'preact';
+import { MachineLibrary } from './MachineLibrary.tsx';
+import { ToolLibrary } from './ToolLibrary.tsx';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { S, redraw, version, viewport } from '../app/state.ts';
 import {
-  addToJob, closeDrawer, copyRecord, createTool, current, drawerMove, drawerNew, drawerSet, drawerShown, drawerSource,
-  drawerToggle, drawerUse, editRecord, hideShop, inJob, pickShopRecord, pickShopTab, rack, recordTitle, records,
-  removeRecord, section, sections, setShopOnly, showShop, useRecord, usedBy,
+  closeDrawer, current, drawerMove, drawerNew, drawerSet, drawerShown, drawerSource,
+  drawerToggle, drawerUse, hideShop, inJob, pickShopRecord, pickShopTab, rack, recordTitle, records,
+  section, sections, setShopOnly, showShop, useRecord,
 } from '../app/shop.ts';
-import { choicesOf } from '../../contracts/shop.js';
 import { chipFields, fluteLength } from '../../contracts/drawer.js';
-import { num, sentence, template } from '../lib/format.ts';
+import { num, template } from '../lib/format.ts';
 import { useStrips } from '../lib/strips.ts';
-import { Check, Icon, IconButton, Input, NumberBox, Select, cx } from './kit.tsx';
-import { Drawing, Mounted, hasDrawing, rackScale, toolDims } from './drawings.tsx';
+import { Icon, IconButton, cx } from './kit.tsx';
+import { Mounted, rackScale, toolDims } from './drawings.tsx';
 
 export function Shop() {
   version.value;
@@ -43,7 +42,6 @@ const Mine = ({title}: {title?: string}) => <span class="tag mine" title={title}
 
 function ShopPage() {
   const ref = useRef<HTMLDivElement>(null);
-  useStrips(ref, '.srack');
   useEffect(() => { ref.current?.focus({preventScroll:true}); }, []);
   const sec = section();
   if (!sec) return null;
@@ -60,37 +58,16 @@ function ShopPage() {
         </button>)}
       </nav>
       <span class="grow" />
-      {sec.rack && S.job && <button class="switch" aria-pressed={shopOnly} onClick={() => setShopOnly(!shopOnly)}
-        title="The job picks its tools only from the ones in your shop"><i aria-hidden="true" />Only my shop tools</button>}
+      {sec.rack && S.job && <button class="switch" disabled={!!S.preview} aria-pressed={shopOnly} onClick={() => setShopOnly(!shopOnly)}
+        title={S.preview ? "Apply or discard the preview first." : "Limit automatic choices to a snapshot of shop cutters. Existing assignments stay pinned."}><i aria-hidden="true" />Only my shop tools</button>}
       <button class="btn" onClick={hideShop} title="Back to the job (Esc)"><Icon name="close" />Close</button>
     </header>
-    <div class={cx('shop-body', sec.rack && 'racked')}>
-      {sec.rack ? <ShopRack sec={sec} list={list} cur={cur} used={used} /> : <ShopList sec={sec} list={list} cur={cur} used={used} />}
-      <Detail sec={sec} record={cur} used={used} />
+    <div class={cx('shop-body', sec.rack && 'inventory')}>
+      {sec.rack ? <ToolLibrary sec={sec} list={list} cur={cur} used={used} />
+        : sec.id === 'machines' ? <MachineLibrary sec={sec} list={list} cur={cur} used={used} />
+        : <><ShopList sec={sec} list={list} cur={cur} used={used} />
+          <Detail sec={sec} record={cur} used={used} /></>}
     </div>
-  </div>;
-}
-
-// Tools as they hang in a rack, all at one scale, holders level at the
-// gauge line; the ones kept in the shop after the job's.
-function ShopRack({sec, list, cur, used}: {sec: any, list: any[], cur: any, used: Set<string>}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useReveal(ref, '[aria-pressed="true"]', `${sec.id}:${cur?.id}`);
-  const k = rackScale(list, 112, 64, 2.2);
-  const job = list.filter((r) => !r.mine), kept = list.filter((r) => r.mine);
-  const slot = (r: any) => <button key={r.id} class="rslot" aria-pressed={r === cur} aria-label={recordTitle(sec, r)} title={recordTitle(sec, r)}
-    onClick={() => pickShopRecord(r.id)}>
-    {used.has(r.id) && <i class="dot" title="In this job" />}
-    <b class="num">{r.mine ? ' ' : `T${r.number ?? ''}`}</b>
-    <svg viewBox="-42 -4 84 120" aria-hidden="true"><Mounted t={r} k={k} /></svg>
-    <small>{r.name ?? ''}</small>
-  </button>;
-  return <div class="srack" ref={ref} aria-label="Tools, drawn to scale">
-    {job.map(slot)}
-    {sec.new && <button class="slot new" onClick={() => createTool(sec, cur)} title={cur && !cur.mine ? `A copy of ${recordTitle(sec, cur)}` : undefined}>
-      <Icon name="plus" /><span>{sec.new}</span>
-    </button>}
-    {kept.length > 0 && <><span class="rackhead label">{sec.store?.heading ?? ''}</span>{kept.map(slot)}</>}
   </div>;
 }
 
@@ -108,91 +85,19 @@ function ShopList({sec, list, cur, used}: {sec: any, list: any[], cur: any, used
 
 function Detail({sec, record, used}: {sec: any, record: any, used: Set<string>}) {
   if (!record) return <section class="sdet plain"><p class="note empty">None</p></section>;
-  const drawn = hasDrawing(sec.drawing, record);
-  return <section class={cx('sdet', !drawn && 'plain')}>
-    {drawn && <div class="sdraw"><Drawing kind={sec.drawing} record={record} /></div>}
-    <Form key={`${sec.id}:${record.id}`} sec={sec} record={record} inJob={used.has(record.id)} />
-  </section>;
-}
-
-function Form({sec, record, inJob}: {sec: any, record: any, inJob: boolean}) {
-  const store = sec.store;
-  const canEdit = (f: any) => Boolean(sec.write) || Boolean(record.mine && store?.fields?.includes(f.key));
-  const all = records(sec);
-  const summary = template(sec.summary, record);
-  const acts: VNode[] = [];
-  if (sec.use && !inJob) acts.push(<button class="btn primary" onClick={() => useRecord(sec, record)}>{sec.use.label ?? 'Use for this job'}</button>);
-  if (store?.add && record.mine) acts.push(<button class="btn primary" disabled={!S.job} onClick={() => addToJob(sec, record)}>{store.add}</button>);
-  if (store?.copy && !record.mine) acts.push(<button class="btn" onClick={() => copyRecord(sec, record)}><Icon name="copy" />{store.copy}</button>);
-  if (store?.delete && record.mine) acts.push(<button class="btn danger" onClick={() => void removeRecord(sec, record)}><Icon name="trash" />{store.delete}</button>);
-  const ops = sec.rack && !record.mine ? usedBy(record) : null;
-  return <div class="sform">
-    <div class="stitle">
-      <h2>{recordTitle(sec, record)}</h2>
-      {record.mine && <Mine title={store?.mine} />}{inJob && <InJob />}
-    </div>
-    {summary && <div class="sub">{summary}</div>}
-    {acts.length > 0 && <div class="acts">{acts}</div>}
-    {sec.groups.map((group: any) => {
-      // A group for some record types only, such as a tap's thread.
-      if (group.types && !group.types.includes(record.type)) return null;
-      // A field with a name for no value shows it rather than hiding.
-      const values = group.section ? record[group.section] : record;
-      if (!values) return null;
-      const fields = group.fields.filter((f: any) => !f.except?.includes(record.type)
-        && (canEdit(f) || f.empty || (values[f.key] != null && values[f.key] !== '')));
-      if (!fields.length) return null;
-      return <div class="sec" key={group.label}>
-        <span class="label">{group.label}</span>
-        <div class="fields">{fields.map((f: any) => <ShopField key={f.key} sec={sec} section={group.section} f={f} record={record} editable={canEdit(f)} all={all} />)}</div>
-      </div>;
-    })}
-    {ops && <div class="sec">
-      <span class="label">Used in this job</span>
-      {ops.length ? <div class="chips">{ops.map((op) => <span key={op.id} class="chip static">{op.n} · {op.name}</span>)}</div> : <span class="muted">None</span>}
+  const inJob = used.has(record.id);
+  return <section class="sdet plain"><div class="sform">
+    <div class="stitle"><h2>{recordTitle(sec, record)}</h2>{inJob && <InJob />}</div>
+    {sec.use && S.job && !inJob && <div class="acts">
+      <button class="btn primary" onClick={() => useRecord(sec, record)}>{sec.use.label}</button>
     </div>}
-  </div>;
-}
-
-// A field of a record: a choice, a check, or a box; read-only fields show
-// their value.
-function ShopField({sec, section, f, record, editable, all}: {sec: any, section?:string, f: any, record: any, editable: boolean, all: any[]}) {
-  const id = `shop-${sec.id}-${f.key}`;
-  const values = section ? record[section] : record;
-  const value = values[f.key];
-  const commit = (v: any) => editRecord(sec, record, section
-    ? {[section]:{[f.key]:v}}
-    : {[f.key]:v});
-  if (editable && f.key === 'cornerBlendMm') {
-    return <div class="fld wide"><span class="label">{f.label}</span>
-      <CornerBlend profile={record.base} value={value} commit={commit} />
-    </div>;
-  }
-  const commitText = (raw: string) => {
-    if (f.type !== 'number') { commit(raw); return; }
-    const v = raw.trim() === '' ? null : Number(raw);
-    // A size is never negative; anything else puts the value back.
-    if (v != null && !(Number.isFinite(v) && v >= 0)) { redraw(); return; }
-    commit(v);
-  };
-  let control;
-  if (f.type === 'choice') {
-    const list = choicesOf(f, all);
-    const known = list.some((c: any) => c.value === value);
-    const choices = [...(known || value == null ? [] : [{value, label:sentence(String(value))}]), ...list];
-    control = <Select id={id} value={value} choices={choices} disabled={!editable} onPick={commit} />;
-  } else if (f.type === 'bool' && editable) {
-    return <div class="fld wide"><Check checked={Boolean(value)} onChange={commit}>{f.label}</Check></div>;
-  } else if (!editable) {
-    const shown = value == null && f.empty ? f.empty
-      : f.type === 'bool' ? (value ? 'Yes' : 'No') : f.type === 'number' ? `${num(value, 2)}${f.unit ? ` ${f.unit}` : ''}` : value;
-    control = <div class={cx('ro', f.type === 'number' && 'num')}>{shown}</div>;
-  } else if (f.type === 'number') {
-    control = <NumberBox id={id} value={num(value, 3)} unit={f.unit} placeholder={f.empty} onCommit={commitText} />;
-  } else {
-    control = <Input id={id} value={value ?? ''} onCommit={commitText} />;
-  }
-  return <div class={cx('fld', f.wide && 'wide')}><label for={id}>{f.label}</label>{control}</div>;
+    {sec.groups.map((group: any) => <div class="sec" key={group.label}>
+      <span class="label">{group.label}</span>
+      <div class="fields">{group.fields.filter((f: any) => record[f.key] != null).map((f: any) =>
+        <div key={f.key} class={cx('fld', f.wide && 'wide')}><span class="label">{f.label}</span>
+          <div class="ro">{String(record[f.key])}</div></div>)}</div>
+    </div>)}
+  </div></section>;
 }
 
 // ---------- the tool drawer ----------

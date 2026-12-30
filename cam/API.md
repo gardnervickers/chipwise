@@ -281,9 +281,19 @@ to leave room for server events. The server accepts up to 64 live Lab
 session IDs per process. Entries use numeric measurements and allowlisted
 labels. Job names, file names, arbitrary error text and geometry are excluded.
 
+### Shop and job copies
+
+The Shop holds reusable machine and tool definitions in the workspace's `shop.json`. Without a workspace these definitions last for the server process. A job records the chosen machine's base profile and limit overrides. Saving, renaming or removing a machine in the Shop leaves that job unchanged. Reapply a machine in the job to take its new settings. The base profile supplies its kinematics and must remain available.
+
+Tool types marked **Job compatible** include flat, ball and bull nose end mills, face, chamfer and straight slot mills, single-form 60° thread mills, drills, spot drills, right-hand taps and reamers. The chosen strategy still decides whether it accepts that cutter. Tools marked **Library only** can be organized and edited in the Shop. For example, a turning tool or a segmented holder can be recorded there even though a milling job cannot use it directly. Custom form tools are planned. The [offline tool converters](tools/API.md) have a separate exchange format.
+
+The tool library can hold more kinds of tools than the current planners can use. Only tools with a supported cutter representation can be copied into a job. The server checks the selected shop tool against the geometry and recipe the operator saw. If the tool changed or disappeared, refresh the library and select it again. A changed cutter receives a new job ID and T number. Repeating an identical choice reuses the job copy. If no number in T1–T99 is free, the copy is refused.
+
+Restricting a job to shop tools captures its available cutters. Refreshing that pool is an explicit edit. A cutter already assigned in the job survives a pool refresh, catalog deletion and file restore. The planner can still use those pinned cutters in the restricted library.
+
 ### Tool recipes
 
-A tool carries one `recipe` named `Default`. Its `rpm` is in revolutions per minute, `feed` and `plunge` in mm/min, and `stepdown` and `stepover` in mm. Values must be positive and finite. Partial tool edits preserve the remaining fields. The built-in values are starting points for preview. Check them against the tool and setup before cutting.
+A job tool carries one `recipe` named `Default`. Its `rpm` is in revolutions per minute, `feed` and `plunge` in mm/min, and `stepdown` and `stepover` in mm. Values must be positive and finite. Partial tool edits preserve the remaining fields. The built-in values are starting points for preview. Check them against the tool and setup before cutting.
 
 Selecting `toolId` copies the current tool recipe onto the operation. A shop edit leaves existing copies unchanged. Operation overrides win over the copy and stay in effect when the operator changes tools. Resetting a parameter restores its inherited value. A rigid tap follows the thread pitch at the chosen RPM.
 

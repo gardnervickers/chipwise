@@ -6,6 +6,8 @@ import { api } from '../api.ts';
 import { drawerTools, fitting, matches, toolsInUse } from '../../contracts/drawer.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
+import { previewEdit } from './preview.ts';
+import { machineChoice } from './machines.ts';
 import { edit } from './edits.ts';
 import { toolChosen, toolField } from './inspect.ts';
 import { get, set, template } from '../lib/format.ts';
@@ -29,7 +31,15 @@ export function records(sec = section()): any[] {
   if (!sec) return [];
   const mine = sec.list?.store ? S.shop.store[sec.list.store] ?? [] : [];
   if (sec.list?.library) return [...mine, ...S.manifest!.library(sec.list.library)];
-  if (sec.list?.job) return [...get(S.job, sec.list.job) ?? [], ...mine];
+  // A job can contain a cutter with the same raw ID. Shop keys use
+  // '/' which the job's ID grammar excludes.
+  if (sec.list?.job) {
+    const job = (get(S.job, sec.list.job) ?? []).map((r:any) => {
+      const variant = sec.inventory?.jobVariants?.find((v:any) => v.source === r.type && r[v.key] === v.value);
+      return variant ? {...r,type:variant.id} : r;
+    });
+    return [...job, ...mine.map((r: any) => ({...r, sourceId:r.id, id:'shop/'+r.id}))];
+  }
   return mine;
 }
 
@@ -48,17 +58,10 @@ export function inJob(sec: any): string[] {
   return records(sec).filter((r) => used.has(r.id)).map((r) => r.id);
 }
 
-// The record this job uses. With overrides, a saved record matches when the
-// job carries exactly its base and overrides; a library record when it
-// carries none.
+// Identity is explicit, even for machines with equal overrides.
 export function chosen(sec: any): string[] {
-  const id = get(S.job!.settings, sec.current);
-  const over = sec.use?.overrides;
-  if (!over) return [id].filter(Boolean);
-  const carried = get(S.job!.settings, over.path) ?? {};
-  const same = (r: any) => over.fields.every((f: string) => (r?.[f] ?? null) === (carried[f] ?? null));
-  if (over.fields.every((f: string) => carried[f] == null)) return [id].filter(Boolean);
-  return records(sec).filter((r) => r.mine && r[sec.use.base] === id && same(r)).map((r) => r.id).slice(0, 1);
+  const id = sec.id === 'machines' ? machineChoice() : get(S.job!.settings, sec.current);
+  return [id].filter(Boolean);
 }
 
 export function recordTitle(sec: any, record: any) {
@@ -98,17 +101,33 @@ export function showShop(tab?: string | null, select?: string | null) {
   void loadShop();
 }
 
+let leaveShop: (() => boolean) | null = null;
+export function guardShop(guard: (() => boolean) | null) { leaveShop = guard; }
 export function hideShop() {
+  if (leaveShop && !leaveShop()) return;
   S.shop.open = false;
   redraw();
   if (!S.drawer?.open) viewport.canvas.focus();
 }
 
-export function pickShopTab(tab: string) { S.shop.tab = tab; redraw(); }
+export function pickShopTab(tab: string) {
+  if (S.shop.tab === tab || leaveShop && !leaveShop()) return;
+  S.shop.tab = tab;
+  redraw();
+}
 export function pickShopRecord(id: string) { S.shop.sel[S.shop.tab ?? section()?.id] = id; redraw(); }
 
+let shopRead = 0;
+export function acceptShopMachines(machines: any[]) {
+  ++shopRead;
+  S.shop.store.machines = machines;
+}
 export async function loadShop() {
-  try { S.shop.store = (await api.shop()) ?? {}; redraw(); } catch { /* the shop store is optional */ }
+  const ticket = ++shopRead;
+  try {
+    const store = await api.shop();
+    if (ticket === shopRead) { S.shop.store = store ?? {}; redraw(); }
+  } catch (error: any) { if (S.shop.open) toast(error.message, true); }
 }
 
 // The job changed: the shop and drawer draw from it again.
@@ -127,76 +146,37 @@ export function useRecord(sec: any, record: any) {
   void enqueue(sec.use.label ?? 'Use for this job', (id) => api.settings(id, patch));
 }
 
-// A job that takes only shop tools reads the shop again at its next edit;
-// a change to the shop is that edit.
-function rereadShop() {
-  if (S.job?.settings?.tools?.shopOnly) void enqueue('Shop tools', (id) => api.settings(id, {tools:{shopOnly:true}}));
-}
-
-async function saveToShop(sec: any, id: string, body: any, {select = false, reapply = false} = {}) {
-  try {
-    const store = await api.shopSave(sec.store.route.replace('{id}', encodeURIComponent(id)), body);
-    if (select) S.shop.sel[sec.id] = id;
-    S.shop.store = store ?? {};
-    rereadShop();
-    const record = records(sec).find((r) => r.id === id);
-    if (reapply && record) useRecord(sec, record);
-  } catch (error: any) { toast(error.message); }
+// Library writes leave jobs and their snapshots alone.
+const route = (sec: any, id: string) => sec.store.route.replace('{id}', encodeURIComponent(id));
+export async function saveInventory(sec: any, sourceId: string | undefined, body: any) {
+  const id = sourceId ?? 'cutter-' + crypto.randomUUID();
+  const saved = await (sourceId ? api.shopSave : api.shopCreate)(route(sec, id), body);
+  ++shopRead;
+  S.shop.store.tools = saved.tools;
+  S.shop.sel[sec.id] = 'shop/'+id;
   redraw();
-}
-
-// A Shop PUT writes a whole record. Resolve each edit against the most
-// recent reply even if the operator tabs straight into another field.
-let shopEdits = Promise.resolve();
-
-// A field of a record changed: a saved record is stored in the shop, a
-// job's tool is edited in the job.
-export function editRecord(sec: any, record: any, patch: any) {
-  if (record?.mine && sec.store) {
-    shopEdits = shopEdits.then(async () => {
-      const {store} = sec;
-      const current = records(sec).find(row => row.mine && row.id === record.id);
-      if (!current) return;
-      const body: any = store.base ? {[store.base]:current[store.base]} : {};
-      for (const f of store.fields) body[f] = current[f] ?? null;
-      const next = {...body, ...patch};
-      if (patch.recipe) next.recipe = {...current.recipe, ...patch.recipe};
-      await saveToShop(sec, record.id, next, {reapply:inJob(sec).includes(record.id)});
-    }).catch(error => { toast(error.message); });
-    return;
-  }
-  if (!S.job || !record || sec.write?.route !== 'tool') return;
-  void enqueue(`Edit ${record.name ?? 'the tool'}`, (id) => api.saveTool(id, record.id, patch));
-}
-
-// Keep a copy of a library record in the shop, to change.
-export function copyRecord(sec: any, record: any) {
-  const {store} = sec;
-  const id = `my-${Date.now().toString(36)}`;
-  const body: any = {};
-  if (store.base) Object.assign(body, {name:`${record.name} (mine)`, [store.base]:record.id});
-  else for (const f of store.fields) if (record[f] != null && record[f] !== '') body[f] = record[f];
-  void saveToShop(sec, id, body, {select:true});
 }
 
 export async function removeRecord(sec: any, record: any) {
-  try {
-    S.shop.store = (await api.shopRemove(sec.store.route.replace('{id}', encodeURIComponent(record.id)))) ?? {};
-    rereadShop();
-    S.shop.sel[sec.id] = sec.store.base ? record[sec.store.base] : undefined;
-  } catch (error: any) { toast(error.message); }
+  const saved = await api.shopRemove(route(sec, record.sourceId), record.version ?? 'original');
+  ++shopRead;
+  S.shop.store.tools = saved.tools;
+  S.shop.sel[sec.id] = undefined;
   redraw();
 }
 
-// A tool kept in the shop joins the job's library.
+export function editRecord(sec: any, record: any, patch: any) {
+  if (!S.job || !record || record.mine || sec.write?.route !== 'tool') return;
+  void enqueue(`Edit ${record.name ?? 'the tool'}`, (id) => api.saveTool(id, record.id, patch));
+}
+
+const snapshot = (record: any) => ({shopTool:record.sourceId, shopSnapshot:record.projection});
+
 export function addToJob(sec: any, record: any) {
-  if (!S.job || sec.write?.route !== 'tool') return;
-  const toolId = `tool-${Date.now().toString(36)}`;
-  const body: any = {};
-  for (const f of sec.store.fields) if (record[f] != null && record[f] !== '') body[f] = record[f];
+  if (!S.job || !record.projection || sec.write?.route !== 'tool') return;
   void enqueue(sec.store.add, async (id) => {
-    const result = await api.saveTool(id, toolId, body);
-    S.shop.sel[sec.id] = toolId;
+    const result = await api.copyShopTool(id, snapshot(record));
+    S.shop.sel[sec.id] = result.toolId;
     return result;
   });
 }
@@ -207,17 +187,22 @@ export function createTool(sec: any, record: any, then?: (id: string, job: any) 
   const toolId = `tool-${Date.now().toString(36)}`;
   const types = S.drawer?.types;
   const draft = types?.length === 1 ? sec.newByType?.[types[0]] : null;
+  if (!record && !draft) {
+    showShop(sec.id, 'new/' + (types?.length === 1 ? types[0] : ''));
+    return;
+  }
   void enqueue(sec.new ?? 'New', async (id) => {
-    const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : draft ?? {name:'New tool', type:'end_mill', diameter:6});
+    const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : draft);
     S.shop.sel[sec.id] = toolId;
     then?.(toolId, result?.job ?? S.job);
     return result;
   });
 }
 
-export function setShopOnly(on: boolean) {
-  if (!S.job) return;
-  void enqueue(on ? 'Only my shop tools' : 'Every tool in the catalog', (id) => api.settings(id, {tools:{shopOnly:on}}));
+export function setShopOnly(on: boolean, refresh = false) {
+  if (!S.job || S.preview) return;
+  const label = refresh ? 'Refresh shop tools' : on ? 'Only my shop tools' : 'Every tool in the catalog';
+  void enqueue(label, (id) => api.settings(id, {tools:{shopOnly:on}, ...(refresh && {refreshShopTools:true})}));
 }
 
 // ---------- the tool drawer ----------
@@ -248,7 +233,10 @@ export function closeDrawer() {
 export function drawerSource() {
   const sec = rack();
   const op = S.drawer && S.doc?.ops.get(S.drawer.op);
-  const tools = drawerTools(records(sec), op ? toolTypes(op) : S.drawer?.types, op?.readouts?.toolFits);
+  const available = records(sec).filter(row => row.mine ? row.projection
+    : sec.inventory.types.some((kind:any) => kind.id === row.type && kind.planner)
+      && (!S.job?.settings?.tools?.shopOnly || row.inShopToolPool || row.id === op?.toolId));
+  const tools = drawerTools(available, op ? toolTypes(op) : S.drawer?.types, op?.readouts?.toolFits);
   return {section:sec, used:new Set(inJob(sec)), ...tools};
 }
 
@@ -288,19 +276,19 @@ export function drawerMove(step: number) {
 export function drawerUse() {
   const d = S.drawer;
   if (!d) return;
-  const record = drawerSource().records.find((r) => r.id === d.current);
-  if (!record || !drawerShown().includes(record)) return;
+  const record = drawerShown().find((r: any) => r.id === d.current);
+  if (!record) return;
   const op = S.doc?.ops.get(d.op);
   const field = op && toolField(op);
   if (record.id !== d.chosen && op && field) {
     const sec = rack();
     if (record.mine && sec.store) {
-      // A tool kept in the shop joins the job's library first.
-      const id = `tool-${Date.now().toString(36)}`;
-      const body: any = {};
-      for (const f of sec.store.fields) if (record[f] != null && record[f] !== '') body[f] = record[f];
-      void enqueue(sec.store.add, (job) => api.saveTool(job, id, body));
-      edit({type:'toolpath', op}, field, id);
+      void previewEdit(sec.store.add, job => api.editOp(job, op.id, snapshot(record))).then(result => {
+        if (!result || d !== S.drawer) return;
+        closeDrawer();
+        toolChosen();
+      });
+      return;
     } else edit({type:'toolpath', op}, field, record.id);
   }
   closeDrawer();

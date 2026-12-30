@@ -34,6 +34,8 @@ import { IconButton, Input, cx } from './kit.tsx';
 import { Mounted, rackScale } from './drawings.tsx';
 import { fieldsByFamily, motionTime, OperationGuide, OperationMotion, OperationSection } from './OperationSettings.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
+import { Config, ConfigNeeds, configField, Required } from './Config.tsx';
+import { operationConfig } from './operationConfig.ts';
 import { CompoundControl } from './fields/Compound.tsx';
 
 const isTool = (f: any) => widgetOf(f) === 'tool';
@@ -54,6 +56,7 @@ function Direction({op}: {op: any}) {
   const o = op.orientation;
   const pick = S.orientPick?.op === op.id ? S.orientPick : null;
   const saving = pick?.phase === 'saving';
+  const sourcePick = configField({id:'direction-pick', label:'Tool direction', required:pick?.phase === 'ready', present:!pick});
   const pending = S.anglesPending === op.id;
   const mode = pick ? 'part' : pending || o?.kind === 'rotary' ? 'angles' : !o ? 'setup' : 'part';
   const index = directionIndex(op);
@@ -79,7 +82,7 @@ function Direction({op}: {op: any}) {
       {!pick && !S.inspection && viewport?.pickDirection?.visible &&
         <p class="note">The blue arrow shows which side the tool approaches from.</p>}
       {pick && <div class="acts">
-        <span class="empty faint" role="status">{saving ? 'Saving direction…' : pick.phase === 'checking' ? 'Checking direction…' : 'Pick a face or edge'}</span>
+        <span class="empty faint" role="status">{saving ? 'Saving direction…' : pick.phase === 'checking' ? 'Checking direction…' : 'Pick a face or edge'}<Required field={sourcePick} /></span>
         <button class="btn small quiet" disabled={saving} onClick={() => opAction(op, 'direction-cancel')}>Cancel</button>
       </div>}
     </>;
@@ -92,8 +95,9 @@ function Direction({op}: {op: any}) {
         if (ring && axis === 'A') commitAngle(Number(text.replace(',', '.').trim()));
         else opAction(op, 'direction-angle', {axis, value:text});
       };
-      return <div key={axis} class="fld"><label for={`dir-${axis}`}>{axis}</label><div class="box unit" style={{'--unit-w':'26px'} as any}>
-        <Input id={`dir-${axis}`} class="num" inputMode="decimal" value={num(value, 3)} disabled={!!ring?.pending} onCommit={setAngle} /><span class="u">°</span></div></div>;
+      const field = configField({id:'dir-' + axis, label:axis, required:true, value});
+      return <div key={axis} class="fld" data-missing={field.missing || undefined}><label for={field.id}>{axis}<Required field={field} /></label><div class="box unit" style={{'--unit-w':'26px'} as any}>
+        <Input id={field.id} required={field.required} class="num" inputMode="decimal" value={num(value, 3)} disabled={!!ring?.pending} onCommit={setAngle} /><span class="u">°</span></div></div>;
     })}</div>;
     if (o?.kind !== 'tool_axis' || (ring && ring.angle !== ring.saved)) at = '';
   }
@@ -312,7 +316,7 @@ export function OpPane({op: raw}: {op: any}) {
   const scrollBody = useRef<HTMLDivElement>(null);
   const op = withPending(raw);
   const draft = draftOf(raw);
-  const needs = draftNeedsOf(raw);
+  const needs = draftNeedsOf(op);
   lookUpAngles(op);
   const manifest = S.manifest!;
   const kind = manifest.kind(op.kind);
@@ -365,6 +369,7 @@ export function OpPane({op: raw}: {op: any}) {
   useLayoutEffect(() => {
     if (scrollBody.current) scrollBody.current.scrollTop = 0;
   }, [open]);
+  const config = operationConfig(op, groups, values);
   const geometryStep = groups.find(({step}) => step.targets)?.step.id;
   const extent = geometryStep && open !== geometryStep ? wrappedEndPicks(op, null) : undefined;
   const coverage = currentPath && op.warning?.kind === 'adaptive_coverage' ? op.warning : null;
@@ -525,9 +530,9 @@ export function OpPane({op: raw}: {op: any}) {
       const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
       const line = stepLine(g, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''});
       // A draft's tabs mark the inputs it still needs, as inputs, not faults.
-      const need = draft && (needs.tool && core.some(isTool) || needs.geometry && step.targets);
+      const need = [...config.values()].some(input => input.step === step.id && input.missing);
       const warned = problem === step.id || !previous && toolpathFieldWarnings([...core, ...more], values).length > 0;
-      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(draft ? need && 'need' : warned ? 'warn' : dot && 'changed')} title={line}
+      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(need ? 'need' : !draft && (warned ? 'warn' : dot && 'changed'))} title={line}
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
     {group?.step.targets && <GeometrySelectionActions op={op} />}
@@ -537,7 +542,8 @@ export function OpPane({op: raw}: {op: any}) {
       {coverage?.reason === 'no_cutting_front' && <button type="button" class="link" onClick={() => openTools(op)}>Try a smaller cutter</button>}
     </div>}
     <div class={cx('pbody', group && !group.step.targets && 'settings-body')} ref={scrollBody}>
-      {body}
+      <ConfigNeeds fields={config} />
+      <Config value={config}>{body}</Config>
       {incomplete.length > 0 && <div class="sec">
         <details class="callout" open={op.status === 'skipped'}>
           <summary>{op.status === 'skipped' ? 'Chamfer omitted' : op.warning?.text ?? 'Incomplete chamfer'}</summary>

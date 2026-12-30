@@ -157,7 +157,16 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     assert.equal(await exclude.count(), count - 1);
 
     await mode.selectOption('diameterRange');
-    await pane.getByLabel('Minimum diameter (mm)').fill('6');
+    const minimum = pane.getByLabel('Minimum diameter (mm)');
+    const range = pane.locator('form').filter({has:page.getByRole('button', {name:'Apply diameter range'})});
+    const missing = form => form.locator('.fld[data-missing] input:required').count();
+    assert.equal(await missing(range), 2);
+    await minimum.fill('0');
+    assert.equal(await missing(range), 1, 'zero is a supplied diameter');
+    await range.getByRole('button', {name:'Cancel'}).click();
+    assert.equal(await minimum.count(), 0, 'an unfinished range can be cancelled');
+    await mode.selectOption('diameterRange');
+    await minimum.fill('6');
     await pane.getByLabel('Maximum diameter (mm)').fill('6');
     await pane.getByRole('button', {name:'Apply diameter range'}).click();
     snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.mode === 'diameterRange');
@@ -168,7 +177,11 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
       return S.job?.rev === rev && !S.job.planning && !S.pending.has(op);
     }, {rev:snapshot.rev, op:operation(snapshot).id});
 
+    assert.equal(await missing(range), 0, 'saved diameter bounds are complete');
     await mode.selectOption('points');
+    const pointEditor = pane.getByRole('form', {name:'Hole point in operation coordinates'});
+    assert.equal(await missing(pointEditor), 4);
+    assert.equal(await minimum.count(), 0);
     const start = pane.getByRole('button', {name:'Pick start point'});
     await start.click();
     await pane.getByRole('button', {name:'Pick start point', pressed:true}).waitFor();
@@ -189,6 +202,7 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     await page.waitForFunction(() => document.querySelector('input[name="Start Z"]')?.value !== '');
     const coordinates = await Promise.all(['X', 'Y', 'Start Z'].map((axis) => pane.getByLabel(`${axis} (mm)`, {exact:true}).inputValue()));
     assert.ok(coordinates.every((value) => value !== '' && Number.isFinite(Number(value))));
+    assert.equal(await missing(pointEditor), 1, 'a start pick supplies three coordinates');
     const bottom = Number(coordinates[2]) - 1;
     await pane.getByLabel('Tip bottom Z (mm)').fill(String(bottom));
     await pane.getByRole('button', {name:'Add point', exact:true}).click();

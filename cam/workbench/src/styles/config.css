@@ -1,0 +1,53 @@
+/* Mint for an input still to supply. Amber and red stay with diagnostics. */
+.config-required {
+  color: var(--accent-2);
+  font: 600 13px/1 var(--f-body);
+  margin-inline-start: 3px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.config-required::after { content: '∗'; }
+.config-required[data-missing]::after { content: 'Required'; }
+.config-required[data-missing] {
+  display: inline-block;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border-radius: 4px;
+  font-size: 11px;
+  padding: 3px 5px;
+  vertical-align: middle;
+}
+.fld[data-missing] > label { white-space: normal; }
+[data-missing]:not(.invalid) .input:not(:disabled, :focus, [aria-invalid="true"]),
+button[data-missing]:not(:disabled) {
+  border-color: var(--accent-2);
+  background-color: var(--accent-bg);
+}
+.config-needs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-inline-start: 2px solid var(--accent-2);
+  background: var(--accent-bg);
+  color: var(--text-2);
+  font-size: 12px;
+}
+.config-needs > button {
+  color: var(--accent);
+  min-height: 24px;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+  border-radius: 5px;
+  border: 1px solid var(--line-2);
+}
+.config-needs > button:hover { background: var(--accent-bg); border-color: var(--accent-2); }
+
+/* The nine work offsets include longer decimal names. */
+.jp-setup .seg.jp-offsets { display: grid; grid-template-columns: repeat(3, 1fr); }
+.jp-step { position: relative; }
+.jp-step > .config-required { position: absolute; right: 100%; margin-right: 2px; }
+.jp-step[data-missing] > .config-required { position: static; grid-column: 2; justify-self: center; }
+.jp-role > button[data-missing]:first-child { grid-template-columns: 105px minmax(0, 1fr); }

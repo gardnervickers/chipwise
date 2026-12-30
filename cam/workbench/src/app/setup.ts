@@ -1,7 +1,7 @@
 // The job's panels: the machine, material, model, bodies, and one setup at
 // a time in its tabs (WCS, Stock, Workholding). Edits made here wait their
 // turn behind a plan and show as typed until a snapshot has them.
-import { api } from '../api.ts';
+import { api, PREVIEW_OPEN } from '../api.ts';
 import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
 import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, boxRows, boxStock, minimumExtra, orientPlacement, alignStock, roundDiameter, roundStock, stockFaceRate, stockKind, stockRotation, stockMargins, stockSpan } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
@@ -10,7 +10,8 @@ import { closePanel, openPanel } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { useRecord, materialRecords, materialSection } from './shop.ts';
 import { update } from './view.ts';
-import type { Setup } from '../types.ts';
+import { machineChoice, machineRecords, selectMachine } from './machines.ts';
+import type { Job, Setup } from '../types.ts';
 
 export const axisMapOf = axisMap;
 
@@ -33,23 +34,68 @@ export function pickSetupAxisDone() {
   update();
 }
 
-// Only the operator adds a setup, with its model side or a picked axis.
-export async function addSetup(side?: string) {
-  if (!S.job?.settings?.machine?.profileId) { openPanel({kind:'machine'}); return; }
-  const jobId = S.jobId;
-  if (!S.job.setups.length && !S.bodies) await loadBodies();
-  if (S.jobId !== jobId || !S.job) return;
-  if (needsPartBody(S.job, S.bodies)) {
-    openPanel({kind:'bodies', role:'part'});
-    return;
+export interface SetupCreation {
+  side: string;
+  wcs?: string;
+  fixture?: string;
+  origin?: {ref: string, x: string, y: string, z: string};
+}
+
+interface SetupChoice {value: string, label: string}
+
+export function setupCreationChoices() {
+  const entity = S.manifest!.entity('setup');
+  const choices = (key: string): SetupChoice[] => entity.fields.find((field: any) => field.key === key)?.choices ?? [];
+  return {
+    side:entity.create.choices as SetupChoice[],
+    wcs:choices('wcs'),
+    fixture:(fixtureKindField()?.choices ?? []) as SetupChoice[],
+    ref:choices('originRef'),
+    x:choices('originX'),
+    y:choices('originY'),
+    z:choices('originZ'),
+  };
+}
+
+// A plan may still be publishing. Reserve an earlier setup's authored or
+// published offset, then leave one free offset for each setup awaiting one.
+export function availableSetupOffsets(job: Job, choices: SetupChoice[]) {
+  const assigned = job.setups.map(setup => setup.setupSettings?.wcs || setup.wcs);
+  return choices.filter(choice => !assigned.includes(choice.value)).slice(assigned.filter(offset => !offset).length);
+}
+
+function setupCreationIssue(job: Job, draft: SetupCreation) {
+  if (S.preview) return PREVIEW_OPEN;
+  if (!job.settings?.machine?.profileId) return 'Choose a machine for the job.';
+  if (needsPartBody(job, S.bodies)) return 'Choose which body to machine.';
+  const choices = setupCreationChoices();
+  if (!choices.side.some(choice => choice.value === draft.side)) return 'Choose a model side.';
+  const offsets = availableSetupOffsets(job, choices.wcs);
+  if (!offsets.length) return 'All work offsets are in use.';
+  if (draft.wcs && !offsets.some(choice => choice.value === draft.wcs)) {
+    return `Work offset ${draft.wcs} is already in use. Choose another offset.`;
   }
-  const create = S.manifest!.entity('setup').create;
-  const body = {threeAxis:true, ...(side ? {[create.field]:side} : {})};
-  void enqueue('Add a setup', (id) => api.addSetup(id, body)).then((result) => {
-    const added = result?.setup?.id ?? result?.setupId;
-    if (!added || S.jobId !== jobId) return;
-    openPanel({kind:'setup', id:added, tab:'wcs'});
-  });
+}
+
+// A single edit creates the authored setup. The queue rechecks against the
+// current job just before writing so a waiting press cannot reuse an offset.
+export async function addSetup(jobId: string, draft: SetupCreation): Promise<{id?: string, error?: string}> {
+  let error: string | undefined;
+  const edits = S.edits;
+  const current = () => jobId === S.jobId && edits === S.edits;
+  const result = await enqueue('Add setup', async id => {
+    if (!S.job!.setups.length && !S.bodies) await loadBodies();
+    if (!current()) return;
+    error = setupCreationIssue(S.job!, draft);
+    if (error) return;
+    try {
+      return await api.addSetup(id, {threeAxis:true, ...draft});
+    } catch (reason: any) {
+      error = reason.status === 409 ? 'The job changed. Review the setup and try again.' : reason.message;
+      throw reason;
+    }
+  }, 'edit', current);
+  return {id:result?.setup?.id ?? result?.setupId, error};
 }
 
 // Convert authored bar settings to total extra and model-relative placement.
@@ -258,19 +304,22 @@ export function panelAction(act: string, v?: any) {
   if (!panel) return;
   if (act === 'machine-no') { S.panel = {...panel, asking:null}; redraw(); return; }
   if (act === 'corner-blend') {
-    void enqueue('Corner blending', (id) => api.settings(id, {machine:{...S.job!.settings.machine, cornerBlendMm:v}}));
+    void enqueue('Corner blending', (id) => api.settings(id, {machine:{cornerBlendMm:v}}));
     return;
   }
   if (act === 'machine' || act === 'machine-yes') {
-    const was = S.job!.settings?.machine?.profileId;
+    const was = machineChoice();
     const first = !was;
     if (v === was) { S.panel = {...panel, asking:null}; redraw(); return; }
     // A job that has a machine changes it only on a second, deliberate press.
     if (!first && act === 'machine') { S.panel = {...panel, asking:v}; redraw(); return; }
     S.panel = {...panel, asking:null};
-    const named = (id: string) => S.manifest!.library('machines').find((m: any) => m.id === id)?.name ?? id;
-    void enqueue(first ? 'Pick the machine' : `Machine: ${named(v)}`, (id) => api.settings(id, {machine:{profileId:v}})).then(() => {
-      if (!first) toast(`Machine changed from ${named(was)} to ${named(v)}. Undo puts it back.`);
+    const named = (id: string) => machineRecords().find(m => m.id === id)?.name
+      ?? (id === was ? S.job?.settings?.machine?.shopName : null) ?? id;
+    const previous = named(was);
+    void selectMachine(v, first ? 'Pick the machine' : `Machine: ${named(v)}`).then(result => {
+      if (!result?.job) return;
+      if (!first) toast(`Machine changed from ${previous} to ${named(v)}. Undo puts it back.`);
       if (!first || S.job?.setups.length) return;
       if ((S.bodies?.bodies?.length ?? 0) > 1) openPanel({kind:'bodies', role:'part'});
       else closePanel();
@@ -348,7 +397,7 @@ export function panelAction(act: string, v?: any) {
   if (act === 'abar') { disarm(); turnOnBar(setup, v, `A along the part's ${v.toUpperCase()}`); return; }
   if (act === 'arev') { void editSetup('Turn the part end for end', {rotaryReversed:!setup.rotaryReversed}); return; }
   if (act === 'asign') {
-    void enqueue(`A+ turns ${v === '1' ? 'counter-clockwise' : 'clockwise'}`, (id) => api.settings(id, {machine:{...S.job!.settings.machine, rotarySign:+v}}));
+    void enqueue(`A+ turns ${v === '1' ? 'counter-clockwise' : 'clockwise'}`, (id) => api.settings(id, {machine:{rotarySign:+v}}));
     return;
   }
   if (act === 'hkind') {
