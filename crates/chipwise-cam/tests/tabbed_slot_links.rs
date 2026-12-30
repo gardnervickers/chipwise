@@ -19,12 +19,9 @@ use chipwise_geom::Point3;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::{Value, json};
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
-use coupon::{Coupon, outcome, suggested};
+use support::coupon::{Coupon, outcome, suggested};
 
 const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 

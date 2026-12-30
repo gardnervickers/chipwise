@@ -8,12 +8,9 @@ use chipwise_geom::Point3;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::{Value, json};
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
-use coupon::{Coupon, geometry, outcome, program, suggested};
+use support::coupon::{Coupon, geometry, outcome, program, suggested};
 
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");

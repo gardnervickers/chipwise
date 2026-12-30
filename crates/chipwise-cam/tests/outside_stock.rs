@@ -9,10 +9,8 @@ use chipwise_cam::{OperationPlanningSource, Planned, Planner};
 use chipwise_geom::Point3;
 use chipwise_stockview::{Built, DexelStock, StockBlank, StockBuilder, StockView};
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
+use support::{coupon, roughing};
 #[path = "../../chipwise-gate-extension/tests/voxel/model.rs"]
 #[allow(dead_code)]
 mod voxel;

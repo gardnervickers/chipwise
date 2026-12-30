@@ -1,15 +1,13 @@
 //! Hole operations planned on the holes, bores and step-holes coupons with only the
 //! operations each test names. Dimensions come from `cam/fixtures/coupons/make_coupons.py`.
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
 use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Operation, Planner};
-use coupon::{Coupon, outcome, suggested};
 use serde_json::json;
+use support::coupon::{self, Coupon, outcome, suggested};
+use support::roughing;
 
 const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");

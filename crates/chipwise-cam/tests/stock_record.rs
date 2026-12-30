@@ -4,10 +4,8 @@
 use chipwise_cam::{OperationPlanningSource, Planned, Planner};
 use chipwise_geom::Point3;
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
+use support::{coupon, roughing};
 
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
 

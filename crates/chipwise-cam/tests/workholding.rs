@@ -2,10 +2,8 @@ use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
+use support::{coupon, roughing};
 
 fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     Planner::default().plan_preview_with_registry(

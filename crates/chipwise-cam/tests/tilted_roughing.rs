@@ -1,14 +1,11 @@
 //! Adaptive roughing on the angled-hole coupon with the tool tilted 30° (#202).
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
 use chipwise_cam::{Job, Operation, spec::OpKind};
 use chipwise_toolpath::{MoveKind, Span};
-use coupon::{Coupon, outcome};
 use serde_json::json;
+use support::coupon::{Coupon, outcome};
 
 const ANGLED_HOLE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/angled-hole.step");
 const ROUGH: &str = "3c1275d1-1008-407e-ba03-abb216640731";

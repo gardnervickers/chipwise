@@ -6,12 +6,9 @@
 use chipwise_cam::spec::OpKind;
 use chipwise_toolpath::{MoveKind, Span};
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
-use coupon::{Coupon, outcome, suggested};
+use support::coupon::{Coupon, outcome, suggested};
 
 const BOSS_WALL_POCKET: &[u8] =
     include_bytes!("../../../cam/fixtures/coupons/boss-wall-pocket.step");

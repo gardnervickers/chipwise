@@ -1,5 +1,5 @@
 //! A coupon and its suggested job, for tests that plan only the operations
-//! they name. The including test also includes `support/roughing.rs`.
+//! they name.
 
 use chipwise_cam::{Job, Operation, Part, Planned, Planner, analyse_step};
 use serde_json::Value;
@@ -47,7 +47,6 @@ impl Coupon {
     }
 
     /// The suggested part-outline contour, even if the setup has other contours.
-    #[allow(dead_code)]
     pub fn outline_contour(&self, setup: &str) -> String {
         let mut profiles = self.outline_geometry["setups"]
             .as_array()
@@ -93,20 +92,17 @@ impl Coupon {
         job
     }
 
-    #[allow(dead_code)]
     pub fn plan(&self, sequence: Vec<Operation>) -> Planned {
         self.plan_with(&mut Planner::default(), self.job(sequence))
     }
 
     /// Plan a job with a planner that keeps its earlier results.
-    #[allow(dead_code)]
     pub fn plan_with(&self, planner: &mut Planner, job: Job) -> Planned {
         planner
             .plan_preview_with_registry(&self.part, job, roughing::registry())
             .unwrap()
     }
 
-    #[allow(dead_code)]
     pub fn outline(&self, sequence: Vec<Operation>) -> Planned {
         Planner::default()
             .outline(&self.part, self.job(sequence), roughing::registry())
@@ -130,7 +126,6 @@ pub fn outcome<'a>(planned: &'a Planned, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{id} has no outcome"))
 }
 
-#[allow(dead_code)]
 pub fn geometry<'a>(planned: &'a Planned, id: &str) -> &'a Value {
     planned.plan["setups"]
         .as_array()
@@ -142,7 +137,6 @@ pub fn geometry<'a>(planned: &'a Planned, id: &str) -> &'a Value {
 }
 
 /// The IDs of a setup's toolpaths, in program order.
-#[allow(dead_code)]
 pub fn program(planned: &Planned, setup: &str) -> Vec<String> {
     planned
         .programs

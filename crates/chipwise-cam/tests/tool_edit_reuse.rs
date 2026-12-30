@@ -5,12 +5,9 @@ use chipwise_cam::spec::OpKind;
 use chipwise_cam::{OperationPlanningSource, Planned, Planner};
 use serde_json::json;
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
-use coupon::{Coupon, outcome, suggested};
+use support::coupon::{Coupon, outcome, suggested};
 
 const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
 

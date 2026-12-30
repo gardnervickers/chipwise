@@ -4,16 +4,13 @@
 //! deep along X, like bearing-block.step's. Its slot walls face each other as
 //! the bearing block's faces 4 and 6 do.
 
-#[path = "support/coupon.rs"]
-mod coupon;
-#[path = "support/roughing.rs"]
-mod roughing;
+pub mod support;
 
 use chipwise_cam::{Job, Operation, OperationTargets, Part, Stock, Workholding, spec::OpKind};
 use chipwise_geom::Vec3;
 use chipwise_toolpath::{MoveKind, Span};
-use coupon::{Coupon, outcome};
 use serde_json::{Value, json};
+use support::coupon::{Coupon, outcome};
 
 const SPLIT_SLOT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/split-slot.step");
 
