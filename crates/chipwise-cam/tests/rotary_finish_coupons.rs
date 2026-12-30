@@ -750,3 +750,63 @@ fn radial_ball_tracks_unbroken_arcs_beside_the_slot_flat_and_cross_bore() {
     assert!(terminal_ring > 100);
     assert!(worst < 1e-8, "R12 journal deviates by {worst} mm");
 }
+
+#[test]
+fn rotary_finish_warns_only_for_selected_material_the_ball_cannot_reach() {
+    // A 3 mm ball fits the middle of this 5 mm groove but cannot finish
+    // the square roots. The two shoulders are protected model geometry.
+    let part = coupon(GROOVE);
+    let (mut job, id) = radial_helix(&part, "bm3", 0.5);
+    job.finish_tolerance_mm = 0.05;
+    let registry = NextRegistry::with_builtin_strategies();
+    let run = |planner: &mut Planner, job: &Job| {
+        planner
+            .plan_preview_with_registry(&part, job.clone(), &registry)
+            .unwrap()
+    };
+    let mut warm = Planner::default();
+    let first = run(&mut warm, &job);
+    let kept = first.outcome("top", &id).unwrap();
+    assert!(kept.path.is_some());
+    let limit = kept.planning_finding.unwrap();
+    assert_eq!(limit.code, chipwise_finding::code::BALL_OBSTRUCTION);
+    assert_eq!(limit.face, Some(3));
+    assert!(!limit.blocks_post());
+    let at = limit.at.unwrap();
+    assert_eq!(at.frame, chipwise_finding::Frame::Part);
+    let [x, y, z] = at.xyz;
+    assert!((9.5..14.5).contains(&x) && (4.0..4.3).contains(&y.hypot(z)));
+    assert!(limit.observed.unwrap() > limit.limit.unwrap());
+    let note = first.readiness["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["kind"] == "finish_coverage")
+        .unwrap();
+    assert_eq!(note["diagnostic"]["findingEvidence"]["id"], limit.id());
+    assert_eq!(note["diagnostic"]["at"]["frame"], "setup");
+    assert_eq!(note["target"]["op"], id);
+    let original = job.clone();
+    // Both lands still span the groove. Do not diagnose the omitted floor.
+    job.operations[0]
+        .targets
+        .as_mut()
+        .unwrap()
+        .faces
+        .retain(|f| *f != 3);
+    let lands = run(&mut warm, &job);
+    let other = lands.outcome("top", &id).unwrap();
+    assert!(other.path.is_some() && other.planning_finding.is_none());
+    let fresh = run(&mut Planner::default(), &job);
+    assert_eq!(
+        json!(lands.operation_outcomes),
+        json!(fresh.operation_outcomes)
+    );
+    assert_eq!(other.path, fresh.outcome("top", &id).unwrap().path);
+    let undo = run(&mut warm, &original);
+    assert_eq!(
+        undo.outcome("top", &id).unwrap().planning_finding,
+        Some(limit)
+    );
+    assert_eq!(undo.outcome("top", &id).unwrap().path, kept.path);
+}

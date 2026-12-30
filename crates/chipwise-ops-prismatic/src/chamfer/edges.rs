@@ -81,7 +81,7 @@ fn append_stock_ready(
     Ok(())
 }
 
-fn stock_ready(
+pub(super) fn stock_ready(
     ctx: &PatternCtx<'_>,
     edge: Seg2,
     fraction: f64,

@@ -160,6 +160,10 @@ pub struct OperationTargets {
     /// Repeat the first point to close. Exclusive with picked source curves.
     #[serde(rename = "traceGuide", skip_serializing_if = "Vec::is_empty")]
     pub trace_guide: Vec<[f64; 2]>,
+    /// Slot centreline or pair of rims in operation XY, [x,y,bulge].
+    /// A closing vertex repeats the first XY with zero outgoing bulge.
+    #[serde(rename = "slotGuides", skip_serializing_if = "Vec::is_empty")]
+    pub slot_guides: Vec<Vec<[f64; 3]>>,
     /// Swarf correspondence for the ordered lower and upper chains.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swarf: Option<chipwise_ops_multiaxis::swarf::SwarfSynchronization>,
@@ -240,6 +244,7 @@ impl OperationTargets {
             chains,
             face_contours,
             trace_guide,
+            slot_guides,
             swarf,
             chain_source,
             chain_uses,
@@ -260,6 +265,7 @@ impl OperationTargets {
             && chains.is_empty()
             && face_contours.is_none()
             && trace_guide.is_empty()
+            && slot_guides.is_empty()
             && swarf.is_none()
             && chain_source.is_none()
             && chain_uses.is_empty()

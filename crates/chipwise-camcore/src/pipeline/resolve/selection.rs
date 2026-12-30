@@ -111,6 +111,9 @@ impl PassResolver<'_, '_, '_> {
     /// including intervals behind that first violation. Never join them.
     pub(super) fn outside_slope_band(&self, located: &super::Located) -> Result<bool, PlanError> {
         use crate::select::Track;
+        if self.crossover.is_some() {
+            return Ok(false);
+        }
         let ResolveCtx { job, env, .. } = self.context;
         let (Some(range), Some(model), Some(domain)) = (
             job.selection().slope,
@@ -138,7 +141,7 @@ impl PassResolver<'_, '_, '_> {
                 env.part_bvh,
                 [a, b],
                 env.tolerance.share(ToleranceStage::Contact),
-                |_, normal, ends, error| {
+                |_, normal, ends, error, _| {
                     outside &= limits::Run::new(model, ends, normal).misses_slope(range, error);
                     Ok(())
                 },
@@ -183,7 +186,8 @@ impl PassResolver<'_, '_, '_> {
             ));
         }
         let mut track = Track::default();
-        let mut eligible = |face, normal, ends, error| self.eligible_run(face, normal, ends, error);
+        let mut eligible =
+            |face, normal, ends, error, tri| self.eligible_run(face, normal, ends, error, tri);
         // A new station is legal only where every pose is the same translation
         // of the contact. Variable-axis guides instead request extra stations
         // during locate, where support and orientation can be recertified.
@@ -404,7 +408,19 @@ impl PassResolver<'_, '_, '_> {
                     .map(|normal| contact.normal.angle_to(&normal))
                     .filter(|angle| angle.is_finite())
             });
-            if !slope.is_some_and(|angle| in_range(angle, range)) {
+            let extended = || {
+                let band = self.crossover?;
+                let point = sample.contact?.point;
+                let roundoff = 128. * f64::EPSILON * point.abs().max_element().max(1.);
+                let hit = self.context.env.part_bvh.closest_point(point, roundoff)?;
+                Some(band.covers(hit.triangle, [point; 2]))
+            };
+            if !slope.is_some_and(|angle| {
+                in_range(angle, range)
+                    || (angle > range.1
+                        && angle <= std::f64::consts::FRAC_PI_2
+                        && extended() == Some(true))
+            }) {
                 return out(SplitReason::SlopeLimit, slope.is_some());
             }
         }

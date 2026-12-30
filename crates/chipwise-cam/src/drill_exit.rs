@@ -11,7 +11,7 @@ use crate::{
 use chipwise_cutter::{Cutter, CutterShape};
 use chipwise_geom::{Point2, Point3, PointIn};
 use chipwise_ops_prismatic::holes::point_height;
-use chipwise_toolpath::{Span, Toolpath};
+use chipwise_toolpath::{MoveKind, Span, Toolpath};
 use serde_json::Value;
 
 const EPS: f64 = 1e-7;
@@ -124,10 +124,14 @@ pub(super) fn reconcile(
             }
             // A selected or already clear site need not occur in the program.
             let at_tip = site.hole.mouth - axis * site.tip_travel_mm;
-            if !drill.spans.iter().any(|s| {
-                matches!(s, Span::Cycle{axis:a, holes, ..}
-                if (a.get()-axis).length()<EPS
-                    && holes.iter().any(|h| (h.top-a.get()*h.depth).distance(at_tip)<EPS))
+            if !drill.spans.iter().any(|s| match s {
+                Span::Cycle { axis: a, holes, .. } if (a.get() - axis).length() < EPS => holes
+                    .iter()
+                    .any(|h| (h.top - a.get() * h.depth).distance(at_tip) < EPS),
+                Span::ConstantAxis { axis: a, moves } if (a.get() - axis).length() < EPS => moves
+                    .iter()
+                    .any(|m| m.kind == MoveKind::Plunge && m.curve.end().distance(at_tip) < EPS),
+                _ => false,
             }) {
                 continue;
             }
@@ -304,6 +308,17 @@ impl<'a> Column<'a> {
                         continue;
                     }
                     for mv in moves.iter().filter(|m| m.kind.is_cutting()) {
+                        // Exclude this drill's own axial visits just as for
+                        // a cycle. Other sites and other operations still count.
+                        if parallel
+                            && std::ptr::eq(cut.path, drill)
+                            && mv.kind == MoveKind::Plunge
+                            && matches!(mv.curve, chipwise_geom::Curve3::Line { from, to }
+                                if uv(from-tip).length()<EPS && uv(to-tip).length()<EPS
+                                    && (to-tip).dot(self.axis)>=-EPS)
+                        {
+                            continue;
+                        }
                         // Bound every possible cut, including unsampled portions
                         // of arcs. False overlaps only make the result unknown.
                         let bounds = mv.curve.bounds();

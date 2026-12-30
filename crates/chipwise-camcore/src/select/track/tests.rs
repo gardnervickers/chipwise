@@ -51,7 +51,7 @@ fn directed_ribbon_preserves_every_crossing_and_rejects_a_fold() {
                     &Bvh::new(&mesh),
                     ends,
                     0.002,
-                    |face, normal, r, _| {
+                    |face, normal, r, _, _| {
                         assert!(normal.get().dot(rotation * Point3::Z) > 0.99);
                         assert_eq!((r[1] - r[0]).dot(rotation * Point3::X) < 0., reverse);
                         order.push(face.0);
@@ -85,7 +85,7 @@ fn identical_positions_are_not_mates_or_proof_of_trim_membership() {
             point: Point3::new(x, 0., 0.),
             normal: Unit3::Z,
         });
-        Track::default().trace(domain, &Bvh::new(&mesh), ends, 0.01, |_, _, _, _| Ok(()))
+        Track::default().trace(domain, &Bvh::new(&mesh), ends, 0.01, |_, _, _, _, _| Ok(()))
     };
     let chord = |vertices, face, edge, mate| TrimChord {
         vertices,
@@ -138,7 +138,7 @@ fn a_chord_outside_the_polygon_is_still_inside_the_placed_hole() {
                 point: Point3::new(x, y, 0.),
                 normal: Unit3::Z,
             });
-            Track::default().trace(domain, &Bvh::new(&mesh), ends, 0.01, |_, _, _, _| Ok(()))
+            Track::default().trace(domain, &Bvh::new(&mesh), ends, 0.01, |_, _, _, _, _| Ok(()))
         };
         assert_eq!(probe(&domain, 1.002), Ok(()));
         assert!(probe(&domain, 0.995).is_err());
@@ -166,7 +166,7 @@ fn an_inverted_facet_does_not_cover_a_missing_interval() {
             &Bvh::new(&mesh),
             ends,
             0.01,
-            |_, _, _, _| Ok(())
+            |_, _, _, _, _| Ok(())
         ),
         Err(TrackBreak::Gap)
     );
@@ -200,7 +200,7 @@ fn vertex_crossing_needs_an_eligible_oriented_fan() {
                 &Bvh::new(&mesh),
                 ends,
                 0.01,
-                |_, _, _, _| Ok(()),
+                |_, _, _, _, _| Ok(()),
             );
             assert_eq!(result.is_ok(), connected, "{result:?}");
         }
@@ -231,7 +231,7 @@ fn tracks_cannot_switch_between_parallel_branches_within_contact_tolerance() {
                 &Bvh::new(&mesh),
                 ends,
                 0.01,
-                |_, _, _, _| Ok(())
+                |_, _, _, _, _| Ok(())
             ),
             Err(TrackBreak::Fold)
         );
@@ -282,7 +282,7 @@ fn only_a_rolling_contact_on_the_placed_rim_can_follow_the_arc() {
                 ends.reverse()
             }
             let result =
-                Track::default().trace(&domain, &Bvh::new(&mesh), ends, 0.01, |id, _, _, _| {
+                Track::default().trace(&domain, &Bvh::new(&mesh), ends, 0.01, |id, _, _, _, _| {
                     if protect && id == FaceId(1) {
                         Err(TrackBreak::Protected)
                     } else {
@@ -293,6 +293,78 @@ fn only_a_rolling_contact_on_the_placed_rim_can_follow_the_arc() {
                 result.is_ok(),
                 delta == 0. && rolling && !protect,
                 "{result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn crossover_follows_a_fold_and_never_crosses_a_crack_or_an_avoid_face() {
+    // Two 0.45 mm banks at about 11 and 79 degrees. Their chord is
+    // shorter than 0.82 mm, their connected route is 0.90 mm.
+    let leg = 0.45_f64 / 26_f64.sqrt();
+    let first = Point3::new(5. * leg, 0., leg);
+    let second = Point3::new(leg, 0., 5. * leg);
+    assert!((first + second).length() < 0.82);
+    for rotation in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_x(-0.9) * DQuat::from_rotation_y(0.7),
+    ] {
+        let position = |x: Point3| rotation * x + Point3::new(1., 5., -4.);
+        let axis = Unit3::new(rotation * Point3::Z).unwrap();
+        for crack in [false, true] {
+            let start = first
+                + if crack {
+                    Point3::X * 1e-6
+                } else {
+                    Point3::ZERO
+                };
+            let seam = if crack { 6 } else { 4 };
+            let mesh = strip(
+                [-Point3::X, Point3::ZERO, first, start, start + second]
+                    .into_iter()
+                    .flat_map(|p| [-0.1, 0.1].map(move |y| position(p + Point3::Y * y)))
+                    .collect(),
+                vec![
+                    [0, 2, 3],
+                    [0, 3, 1],
+                    [2, 4, 5],
+                    [2, 5, 3],
+                    [seam, 8, 9],
+                    [seam, 9, seam + 1],
+                ],
+                vec![
+                    FaceId(0),
+                    FaceId(0),
+                    FaceId(1),
+                    FaceId(1),
+                    FaceId(2),
+                    FaceId(2),
+                ],
+            );
+            let mut selection = Selection {
+                slope: Some((0., 5f64.to_radians())),
+                ..Default::default()
+            };
+            let build = |scope: &Selection, width| {
+                Crossover::build(&ContactDomain::MESH, &mesh, scope, axis, width, || false).unwrap()
+            };
+            let point = |fraction: f64| [position(start + second * fraction); 2];
+            let band = build(&selection, 0.82);
+            assert!(band.covers(2, [position(first * 0.95); 2]));
+            assert_eq!(band.covers(5, point(0.25)), !crack);
+            assert!(!band.covers(4, point(0.99)));
+            assert_eq!(build(&selection, 1.1).covers(4, point(0.99)), !crack);
+            selection.avoid.push(Avoid {
+                name: "Avoid wall".into(),
+                geometry: AvoidGeometry::Faces(vec![FaceId(2)]),
+                clearance: 0.,
+            });
+            assert!(!build(&selection, 1.1).covers(5, point(0.25)));
+            selection.avoid[0].geometry = AvoidGeometry::Faces(vec![FaceId(1)]);
+            assert!(
+                Crossover::build(&ContactDomain::MESH, &mesh, &selection, axis, 1.1, || false)
+                    .is_err()
             );
         }
     }

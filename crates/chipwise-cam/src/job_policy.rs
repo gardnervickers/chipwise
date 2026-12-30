@@ -239,6 +239,8 @@ fn number(v: &Value, key: &str) -> f64 {
 fn holder_clearance(tool: &Value, reach: f64) -> f64 {
     let shoulder = if tool["type"] == "thread_mill" {
         number(tool, "tooth_height") + number(tool, "neck_length")
+    } else if tool["type"] == "slot_mill" {
+        number(tool, "flute_length") + number(tool, "neck_length")
     } else {
         number(tool, "flute_length")
     };

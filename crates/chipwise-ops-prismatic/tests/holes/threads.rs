@@ -96,6 +96,7 @@ fn m6() -> (Case, DexelStock, Cut, Cut) {
     mill.holes.tool_diameter_mm = 3.0;
     mill.holes.tap_pitch_mm = None;
     mill.holes.thread_mill = Some(ThreadMill {
+        external: false,
         radial_passes: 2,
         spring_passes: 1,
         top_down: false,

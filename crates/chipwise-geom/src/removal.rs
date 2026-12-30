@@ -202,8 +202,8 @@ impl RemovalVolumes {
 }
 
 /// A finite part-frame volume in which a specific operation may cut the target:
-/// a cylinder, optionally ending in a coaxial conical point below its floor,
-/// as a drilled hole's modelled opening does.
+/// a cylinder with an optional coaxial conical point below its floor (drilled
+/// opening) or a protected cylindrical core (external thread).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "CylinderDimensions")]
 pub struct RemovalCylinder {
@@ -213,6 +213,8 @@ pub struct RemovalCylinder {
     radius_mm: f64,
     #[serde(skip_serializing_if = "is_flat")]
     point_mm: f64,
+    #[serde(skip_serializing_if = "is_flat")]
+    inner_radius_mm: f64,
 }
 
 fn is_flat(point_mm: &f64) -> bool {
@@ -227,6 +229,8 @@ struct CylinderDimensions {
     radius_mm: f64,
     #[serde(default)]
     point_mm: f64,
+    #[serde(default)]
+    inner_radius_mm: f64,
 }
 
 impl TryFrom<CylinderDimensions> for RemovalCylinder {
@@ -240,7 +244,8 @@ impl TryFrom<CylinderDimensions> for RemovalCylinder {
             dimensions.radius_mm,
         )
         .and_then(|cylinder| cylinder.with_point(dimensions.point_mm))
-        .ok_or("Removal cylinder needs finite dimensions, positive radius and depth and a nonnegative point")
+        .and_then(|cylinder| cylinder.with_inner_radius(dimensions.inner_radius_mm))
+        .ok_or("Removal cylinder needs finite dimensions, positive radius and depth and either a nonnegative point or a smaller nonnegative inner radius")
     }
 }
 
@@ -259,6 +264,7 @@ impl RemovalCylinder {
             depth_mm,
             radius_mm,
             point_mm: 0.0,
+            inner_radius_mm: 0.0,
         })
     }
 
@@ -267,8 +273,25 @@ impl RemovalCylinder {
     pub fn with_point(self, point_mm: f64) -> Option<Self> {
         (point_mm.is_finite()
             && point_mm >= 0.0
+            && (point_mm == 0.0 || self.inner_radius_mm == 0.0)
             && (self.mouth - self.axis_out.get() * (self.depth_mm + point_mm)).is_finite())
         .then_some(Self { point_mm, ..self })
+    }
+
+    /// Reserve a coaxial core for the full depth of a flat-ended removal.
+    /// Zero retains the solid cylinder, also for a pointed opening.
+    pub fn with_inner_radius(self, inner_radius_mm: f64) -> Option<Self> {
+        ((0.0..self.radius_mm).contains(&inner_radius_mm)
+            && (inner_radius_mm == 0.0 || self.point_mm == 0.0))
+            .then_some(Self {
+                inner_radius_mm,
+                ..self
+            })
+    }
+
+    /// Radius of the protected core, or zero for a solid removal.
+    pub fn inner_radius_mm(self) -> f64 {
+        self.inner_radius_mm
     }
 
     /// Centre of the top cap in the part frame.
@@ -306,7 +329,8 @@ impl RemovalCylinder {
             self.depth_mm,
             self.radius_mm,
         )?
-        .with_point(self.point_mm)
+        .with_point(self.point_mm)?
+        .with_inner_radius(self.inner_radius_mm)
     }
 
     /// Signed Euclidean distance, negative within the finite cylinder and
@@ -321,7 +345,11 @@ impl RemovalCylinder {
     /// `axis_out` from the mouth. It is convex in (rho, z), so over a box of
     /// those its largest value is at a corner.
     pub fn meridian_signed_distance(self, rho: f64, z: f64) -> f64 {
-        let radial = rho - self.radius_mm;
+        let radial = if self.inner_radius_mm > 0. {
+            (rho - self.radius_mm).max(self.inner_radius_mm - rho)
+        } else {
+            rho - self.radius_mm
+        };
         let axial = z.max(-self.depth_mm - z);
         let cylinder = radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0);
         if self.point_mm == 0.0 {
@@ -359,6 +387,34 @@ impl RemovalCylinder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annulus_keeps_the_core_and_two_finite_caps() {
+        let solid = RemovalCylinder::new(Point3::ZERO, Unit3::X, 4., 5.).unwrap();
+        assert!(solid.with_inner_radius(-1.).is_none());
+        assert!(solid.with_inner_radius(5.).is_none());
+        let band = solid.with_inner_radius(4.).unwrap();
+        assert!(band.with_point(0.1).is_none());
+        assert!(
+            solid
+                .with_point(0.1)
+                .unwrap()
+                .with_inner_radius(4.)
+                .is_none()
+        );
+        let legacy = serde_json::to_string(&solid).unwrap();
+        assert!(!legacy.contains("inner_radius"));
+        assert_eq!(
+            serde_json::from_str::<RemovalCylinder>(&legacy).unwrap(),
+            solid
+        );
+        let band = serde_json::from_str::<RemovalCylinder>(&serde_json::to_string(&band).unwrap())
+            .unwrap();
+        assert_eq!(band.signed_distance(Point3::new(-2., 0., 0.)), 4.);
+        assert_eq!(band.signed_distance(Point3::new(-2., 4.5, 0.)), -0.5);
+        assert_eq!(band.signed_distance(Point3::new(-8., 1., 0.)), 5.);
+        assert_eq!(band.signed_distance(Point3::new(4., 0., 8.)), 5.);
+    }
 
     #[test]
     fn old_convex_volume_encoding_and_thread_cylinders_roundtrip() {

@@ -71,6 +71,7 @@ interface AxialCapabilities {
   modes: readonly AxialMode[];
   rimEdges?: boolean;
   conicalFaces?: boolean;
+  bossFaces?: boolean;
   heightReferences?: boolean;
   scopeLabel?: string;
 }

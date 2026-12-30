@@ -2,6 +2,8 @@
 
 usage: nix develop .#trials -c python cam/fixtures/coupons/make_coupons.py [OUT [NAME ...]]
 
+groove-rail.step - Through rail with an 8 mm mouth, 12 mm groove and slotted stock.
+groove-ring.step - Retaining ring inside a 12 mm bore with bored stock.
 pocket.step     - 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
 small-pocket.step - 24 x 18 x 6 plate with a closed 14 x 10 x 2 pocket, 3 mm corners.
 holes.step      - 40 x 30 x 10 plate: two 5 mm through holes, a 4.2 x 8 blind hole
@@ -529,6 +531,23 @@ def opposed_bores():
     return part
 
 
+def groove(ring):
+    # The second solid is the stock after preparing only the access opening.
+    blank = box(0, 0, 0, 26, 22, 10)
+    if ring:
+        stock = cut(blank, cylinder(2, 0, -1, 6, 12))
+        part = cut(stock, cylinder(2, 0, 3, 7.5, 3))
+    else:
+        stock = cut(blank, box(0, 0, 3, 30, 8, 8))
+        part = unified(cut(stock, box(0, 0, 3, 30, 12, 3)))
+    builder = BRep_Builder()
+    compound = TopoDS_Compound()
+    builder.MakeCompound(compound)
+    for solid in (part, stock):
+        builder.Add(compound, solid)
+    return compound
+
+
 def plain_ring():
     return cut(cylinder(0, 0, 0, 14, 12), cylinder(0, 0, -1, 3, 14))
 
@@ -559,6 +578,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "round-step-hole": round_step_hole, "ramp-hole": ramp_hole,
            "countersink-hole": countersink_hole, "edge-hole": edge_hole,
            "roof-hole": roof_hole, "opposed-bores": opposed_bores,
+           "groove-rail": lambda: groove(False), "groove-ring": lambda: groove(True),
            "plain-ring": plain_ring, "seated-ring": seated_ring}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for

@@ -13,8 +13,8 @@ mod projection;
 mod reach;
 mod region;
 mod track;
-pub(crate) use track::Track;
 pub use track::{ContactDomain, TrackBreak, TrimChord};
+pub(crate) use track::{Crossover, Track};
 
 pub use reach::model_contact_domain;
 pub(crate) use region::{SelectionRegion, derive_region};

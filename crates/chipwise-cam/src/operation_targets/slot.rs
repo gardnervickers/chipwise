@@ -1,4 +1,4 @@
-//! Straight-slot targeting from selected outlines or recognized slots.
+//! Slot targeting from selected outlines or recognized slots.
 
 use std::collections::HashSet;
 
@@ -14,6 +14,14 @@ pub(super) fn geometry(
 ) -> Result<Value, String> {
     let targets = operation.targets.as_ref().ok_or("No slots selected.")?;
     if targets.filter.is_some() {
+        if matches!(
+            crate::spec::params::SLOT_GUIDE_MODE
+                .get(&operation.overrides)
+                .and_then(Value::as_str),
+            Some("rims" | "centerline")
+        ) {
+            return Err("Pick individual guides instead of All slots.".into());
+        }
         // The resolver checked that the recognized scope is used alone.
         let regions: Vec<_> = templates
             .iter()

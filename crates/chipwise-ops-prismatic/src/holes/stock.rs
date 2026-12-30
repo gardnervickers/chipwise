@@ -67,3 +67,65 @@ fn sample_levels(
         },
     )
 }
+
+/// Check the incoming crest at stock resolution, independent of the linker's
+/// swept fixture and non-cutting clearance. Neither an unprepared slab nor a
+/// blank already cut down to the root is a thread blank.
+pub(super) fn check_boss(
+    job: &super::OpInput<'_>,
+    env: &super::PlanEnv<'_>,
+    site: &super::ResolvedHole,
+) -> Result<(), super::PlanError> {
+    use std::f64::consts::TAU;
+    let hole = site.hole;
+    let invalid = |msg| super::invalid(job, Some(hole.mouth), msg);
+    let stock = env
+        .stock
+        .ok_or_else(|| invalid("External threading requires incoming boss stock."))?;
+    let thread = hole
+        .thread
+        .ok_or_else(|| invalid("Missing external thread dimensions."))?;
+    let radius = thread.major_diameter_mm / 2.;
+    let wall = radius - site.cut_diameter_mm / 2.;
+    let uncertainty = stock.sampling_error().max(env.tolerance.total());
+    let step = stock
+        .sampling_pitch()
+        .unwrap_or(env.tolerance.total())
+        .max(env.tolerance.total())
+        .min(thread.pitch_mm / 2.);
+    let n = (TAU * radius / step).ceil().max(12.);
+    let rows = (site.tip_travel_mm / step).ceil().max(2.);
+    if uncertainty >= wall || !(0.0..=1_000_000.).contains(&(n * rows)) {
+        return Err(invalid(
+            "The stock resolution or sampling limit cannot distinguish this boss crest from its root.",
+        ));
+    }
+    let axis = hole.axis.get();
+    let u = axis.any_orthonormal_vector();
+    let v = axis.cross(u);
+    let mut samples = Vec::with_capacity(n as usize * 2);
+    for row in 0..rows as usize {
+        env.cancellation.check(&job.op, super::Stage::Pattern)?;
+        let depth = (row as f64 + 0.5) * site.tip_travel_mm / rows;
+        let center = hole.mouth - axis * depth;
+        samples.clear();
+        for k in 0..n as usize {
+            let (sin, cos) = chipwise_trig::sin_cos(TAU * k as f64 / n);
+            let radial = u * cos + v * sin;
+            samples.push(center + radial * (radius - uncertainty));
+            samples.push(center + radial * (radius + uncertainty));
+        }
+        let votes = stock.occupied_batch(&samples);
+        if votes.len() != samples.len()
+            || votes
+                .iter()
+                .enumerate()
+                .any(|(i, vote)| !matches!(vote,Ok(v) if v.inside==(i%2==0)))
+        {
+            return Err(invalid(
+                "Prepare the full boss to its modeled major diameter before thread milling. Check incoming stock and the bottom height.",
+            ));
+        }
+    }
+    Ok(())
+}

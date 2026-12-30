@@ -194,6 +194,9 @@ pub(crate) fn snapshot(
                         }
                         if view["status"] == "generated" {
                             show_scallop_height(&mut view, &op.readouts["scallopHeight"]);
+                            if op.kind == spec::OpKind::GuidedFinish {
+                                show_guided(&mut view, &op.readouts["guided"]);
+                            }
                         }
                         if let Some(cuts) = result.omitted.filter(|cuts| !cuts.is_empty())
                             && let gaps = &mut view["readouts"]["cutOmissions"]
@@ -748,6 +751,7 @@ fn listed_plan_note(note: &Value, verified: bool) -> bool {
             | "vise_grip"
             | "chip_evacuation"
             | "finish_engagement"
+            | "finish_coverage"
             | "detached_keep_out",
         ) => true,
         Some("rubbing") => serde_json::from_value::<chipwise_feeds::Cause>(note["cause"].clone())
@@ -845,7 +849,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         });
         // A cutter that rubs is its toolpath's, with that toolpath's fix.
         let scope = match kind.as_str() {
-            "chip_evacuation" | "leftOut" | "rubbing" | "finish_engagement"
+            "chip_evacuation" | "leftOut" | "rubbing" | "finish_engagement" | "finish_coverage"
             | "incomplete_chamfer" => note["target"]["op"].as_str(),
             "workholding_adequacy_warning" | "vise_grip" | "machine_fit" | "detached_keep_out" => {
                 note["target"]["setup"].as_str()
@@ -1564,6 +1568,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         fields.remove("cutOmissions");
         fields.remove("chamferNotes");
         fields.remove("scallopHeight");
+        fields.remove("guided");
     }
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
@@ -1899,6 +1904,25 @@ fn surface_geometry_groups(
                 "labels":labels, "order":index, "shadowedFaces":shadowed})
         })
         .collect()
+}
+
+fn show_guided(view: &mut Value, evidence: &Value) {
+    let (Some(rows), Some(count), Some(spacing), Some(remaining)) = (
+        evidence["rows"].as_u64(),
+        evidence["samples"].as_u64(),
+        evidence["maxSpacingMm"].as_f64(),
+        evidence["maxResidualMm"].as_f64(),
+    ) else {
+        return;
+    };
+    let field = &mut view["params"][fields::STEPOVER.client];
+    if !field.is_object() || field["valid"] == false {
+        return;
+    }
+    field["resultLine"] = json!(format!(
+        "{rows} rows. At {count} mesh samples the widest step was {spacing:.4} mm and the largest residual above the allowance was {remaining:.5} mm before posting."
+    ));
+    view["readouts"]["guided"] = evidence.clone();
 }
 
 /// Show sampled plan evidence beside the matching authored target.
@@ -3635,6 +3659,43 @@ mod tests {
         assert!(listed_plan_note(&note("left", "Stock left"), false));
         assert!(!listed_plan_note(&note("left", "Stock left"), true));
         assert!(!listed_plan_note(&note("limit", "Stops short"), false));
+    }
+
+    #[test]
+    fn finish_coverage_keeps_each_witness_after_verification() {
+        let note = |id: &str| {
+            json!({
+                "kind":"finish_coverage", "severity":"warning","text":"Check the ball size.",
+                "target":{"op":id,"setup":"side"},
+                "diagnostic":{"at":{"frame":"setup","xyz":[3.,5.,-9.]},
+                    "findingEvidence":{"code":chipwise_finding::code::BALL_OBSTRUCTION,
+                        "at":{"frame":"part","xyz":[3.,5.,1.]}, "id":format!("site-{id}")}}
+            })
+        };
+        let notes = [note("a"), note("b")];
+        for verified in [false, true] {
+            let retained = group_notes(
+                notes
+                    .iter()
+                    .filter(|n| listed_plan_note(n, verified))
+                    .cloned()
+                    .collect(),
+            );
+            let snapshot = json!({"setups":[{"id":"side","ops":[{"id":"a"},{"id":"b"}]}],
+                "readiness":{"notes":retained}});
+            let verification = json!({"problems":[]});
+            let issues = crate::api::collect_issues(&snapshot, verified.then_some(&verification));
+            assert_eq!(issues.len(), 2);
+            for (issue, original) in issues.iter().zip(&notes) {
+                assert_eq!(issue["severity"], "warn");
+                assert_eq!(issue["op"]["id"], original["target"]["op"]);
+                assert_eq!(issue["at"]["xyz"], json!([3., 5., -9.]));
+                assert_eq!(
+                    issue["findingEvidence"],
+                    original["diagnostic"]["findingEvidence"]
+                );
+            }
+        }
     }
 
     #[test]

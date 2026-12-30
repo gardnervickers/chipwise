@@ -72,6 +72,10 @@ const BAND_ENDS: &[SettingChoice] =
 const TAP_MODES: &[SettingChoice] = options!("rigid" => "Rigid tapping (G33.1)");
 pub(super) const REST_PATTERNS: &[SettingChoice] =
     options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline");
+const PECK_VISIBLE: VisibleWhen = VisibleWhen::In {
+    key: "cycle",
+    values: &["G73", "G83"],
+};
 const DRILL_CYCLES: &[SettingChoice] =
     options!("G81" => "G81", "G83" => "G83 peck", "G73" => "G73 chipbreak", "G82" => "G82 dwell");
 /// Spot drills use a simple plunge with optional dwell.
@@ -80,8 +84,22 @@ pub(super) const PLUNGE_CYCLES: &[SettingChoice] = options!("G81" => "G81", "G82
 pub(super) const REAM_CYCLES: &[SettingChoice] =
     options!("G85" => "G85 feed out", "G89" => "G89 dwell, feed out");
 
-// Centerline slot settings apply only to an open centerline pick.
+const SECTOR_VISIBLE: VisibleWhen = VisibleWhen::Equals {
+    key: ROTARY_EXTENT.client,
+    value: "sector",
+};
+const CENTERLINE_VISIBLE: VisibleWhen = VisibleWhen::Equals {
+    key: "slotGuideMode",
+    value: "centerline",
+};
 const OPEN_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "openChain" };
+const OPEN_SLOT_GUIDE: VisibleWhen = VisibleWhen::All(&[
+    OPEN_CHAIN_VISIBLE,
+    VisibleWhen::In {
+        key: "slotGuideMode",
+        values: &["centerline", "rims"],
+    },
+]);
 // An open chain's end takes its own extension once that is asked for.
 const TANGENT_END_VISIBLE: VisibleWhen = VisibleWhen::All(&[
     OPEN_CHAIN_VISIBLE,
@@ -141,12 +159,14 @@ settings! {
 
     MULTIPLE_DEPTHS = ("multipleDepths", "multiple_depths", "Multiple depths", None, ValueKind::Bool("Choose whether to divide the cut into depth levels."), Some(Bool(false)), Essential);
     STEPDOWN = ("stepdown", "stepdown_mm", "Stepdown", Mm, Positive, None, Essential);
+    FINE_STEPDOWN = ("fineStepdown", "fine_stepdown_mm", "Fine step-up spacing", Mm, Positive, None, Standard);
     STEPOVER = ("stepover", "stepover_mm", "Stepover", Mm, Positive, None, Essential);
     SCALLOP_HEIGHT = ("scallopHeight", "scallop_height_mm", "Scallop height", Mm, Positive, None, Essential, unit_display = ClientAndNative, exact_number = true);
     FLOOR_Z = ("floorZ", "floor_z_mm", "Depth limit Z", Mm, Signed, None, Standard, unit_display = ClientAndNative, family = SettingFamily::Heights);
     TOTAL_DEPTH = ("totalDepth", "total_depth_mm", "Total depth", Mm, Positive, None, Essential, family = SettingFamily::Heights);
     STARTING_STOCK = ("startingStock", "starting_stock_mm", "Starting radial stock", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
     LEAVE_WALLS = ("leaveWalls", "radial_allowance_mm", "Leave on walls", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
+    LEAVE_ROOF = ("leaveRoof", "roof_allowance_mm", "Leave under lip", Mm, NonNegative, Some(Number(0.0)), Essential, family = SettingFamily::Allowances);
     LEAVE_FLOORS = ("leaveFloors", "bottom_allowance_mm", "Leave on floors", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
     RA = ("ra", "surface_finish_ra", "Surface finish Ra", Um, Positive, None, Essential);
     PATTERN = ("pattern", "pattern", "Pattern", None, Choice(&["parallel", "zigzag", "offset", "offset-outside-in"]), Some(Text("parallel")), Essential, choices = PATTERNS);
@@ -160,11 +180,12 @@ settings! {
     FLOOR_OPENINGS = ("openingMode", "opening_mode", "Holes and pockets", None, Choice(&["overhang", "keep", "over", "overAndInto"]), Some(Text("overhang")), Standard, choices = options!("overhang" => "Finish to edges", "keep" => "Keep openings", "over" => "Bridge by width", "overAndInto" => "Bridge and cut inside"), family = SettingFamily::Geometry);
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Maximum opening width", Mm, NonNegative, None, Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::In { key: "openingMode", values: &["over", "overAndInto"] }));
     FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp"]), Some(Text("auto")), Standard, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
-    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
-    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    SLOT_GUIDE_MODE = ("slotGuideMode", "slot_guide_mode", "Slot geometry", None, Choice(&["outline","centerline","rims"]), Some(Text("outline")), Standard, choices=options!("outline"=>"Slot outline", "centerline"=>"Centerline", "rims"=>"Paired rims"), family=SettingFamily::Geometry);
+    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&CENTERLINE_VISIBLE)));
+    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Start shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_SLOT_GUIDE)));
     // Fusion's Tangential fragment extension distance on Slot and Trace.
     TANGENTIAL_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Links);
-    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Finish shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_SLOT_GUIDE)));
     // Fusion's Tool containment and Additional offset for a machining
     // boundary; the spellings are spec::adaptive's BOUNDARY_* keys.
     BOUNDARY_CONTAINMENT = ("boundaryContainment", "boundary_containment", "Tool containment", None, Choice(&["inside", "center", "overhang", "exterior_only", "outside"]), Some(Text("inside")), Standard, choices = options!("inside" => "Tool inside boundary", "center" => "Tool center on boundary", "overhang" => "Tool outside boundary (overhang)", "exterior_only" => "Exterior only"), family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
@@ -184,15 +205,18 @@ settings! {
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
     // Fusion's Tangential Extension Distance on 2D Contour: an open chain's
     // passes run on past its ends, along the tangent there.
-    STOCK_EXIT = ("stockExit", "stock_exit_mm", "Beyond stock bounds", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
-    TANGENT_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
-    TANGENT_END_DIFFERENT = ("tangentialEndDifferent", "tangential_end_different", "Separate end extension", None, ValueKind::Bool("Choose whether the end of the chain is extended by its own distance."), Some(Bool(false)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
+    STOCK_EXIT = ("stockExit", "stock_exit_mm", "Beyond stock bounds", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_SLOT_GUIDE)));
+    TANGENT_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_SLOT_GUIDE)));
+    TANGENT_END_DIFFERENT = ("tangentialEndDifferent", "tangential_end_different", "Separate end extension", None, ValueKind::Bool("Choose whether the end of the chain is extended by its own distance."), Some(Bool(false)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_SLOT_GUIDE)));
     TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&TANGENT_END_VISIBLE)));
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top", "surface"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top", "surface" => "Project onto faces"), family = SettingFamily::Geometry);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     // The trace depth down to a point picked on the part, kept linked (#83).
     TRACE_DEPTH_TO = ("traceDepthTo", "trace_depth_to", "Depth down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Heights);
-    ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
+    ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "sector", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "sector" => "Angular sector", "full_turn" => "Full turn"));
+    SECTOR_START = ("sectorStart", "sector_start_deg", "Start angle", Deg, Signed, None, Essential, visible_when = Some(SECTOR_VISIBLE));
+    SECTOR_END = ("sectorEnd", "sector_end_deg", "End angle", Deg, Signed, None, Essential, visible_when = Some(SECTOR_VISIBLE));
+    SECTOR_SENSE = ("sectorSense", "sector_sense", "Sector direction", None, Choice(&["increasing", "decreasing"]), Some(Text("increasing")), Essential, choices = options!("increasing" => "Increasing angle", "decreasing" => "Decreasing angle"), visible_when = Some(SECTOR_VISIBLE));
     // Rows around the axis with the rotary turning, or lines along it with
     // the rotary still between them; never chosen for the user.
     // The tool's axis held this far beside the rotary axis, so it touches a
@@ -217,6 +241,7 @@ settings! {
     HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Height));
     SLOPE_MIN = ("slopeMin", "slope_from_deg", "Slope from", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
     SLOPE_MAX = ("slopeMax", "slope_to_deg", "Slope to", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
+    CROSSOVER = ("crossover", "crossover_mm", "Crossover", Mm, NonNegative, None, Panel, family = SettingFamily::FinishLimits, unit_display = ClientAndNative, exact_number = true);
     CROSSOVER_SLOPE = ("crossoverSlope", "crossover_slope_deg", "Steep from", Deg, Slope, Some(Number(45.0)), Essential, family = SettingFamily::FinishLimits);
     SLOPE_OVERLAP = ("slopeOverlap", "slope_overlap_deg", "Overlap", Deg, Slope, Some(Number(5.0)), Essential, family = SettingFamily::FinishLimits);
 
@@ -243,6 +268,7 @@ settings! {
     TAP_MODE = ("tapMode", "tap_mode", "Mode", None, Choice(&["rigid", "floating", "floating_holder", "threadMill", "manual"]), Some(Text("rigid")), Essential, choices = TAP_MODES, family = SettingFamily::Threads);
     TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Threads);
     THREAD_MAJOR = ("threadMajor", "thread_major_mm", "Major diameter", Mm, Positive, None, Essential, family = SettingFamily::Threads);
+    THREAD_MINOR = ("threadMinor", "thread_minor_mm", "External root diameter", Mm, Positive, None, Essential, family = SettingFamily::Threads);
     PITCH = ("pitch", "pitch_mm", "Thread pitch", Mm, Positive, None, Essential, server_validates = false, family = SettingFamily::Threads);
     TAP_LEAD = ("tap_lead_mm", "tap_lead_mm", "Tap lead", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Threads);
     RADIAL_PASSES = ("radialPasses", "radial_passes", "Radial passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard, family = SettingFamily::Threads);
@@ -251,6 +277,11 @@ settings! {
     THREAD_HAND = ("threadHand", "thread_hand", "Thread hand", None, Choice(&["right", "left"]), Some(Text("right")), Standard, choices = options!("right" => "Right-hand", "left" => "Left-hand"), family = SettingFamily::Threads);
     CYCLE = ("cycle", "cycle", "Cycle", None, ValueKind::Text, Some(Text("G81")), Essential, choices = DRILL_CYCLES, family = SettingFamily::Holes);
     PECK = ("peck", "peck_mm", "Peck", Mm, NonNegative, None, Essential, family = SettingFamily::Holes);
+    PECK_REDUCTION = ("peckReduction", "peck_reduction_mm", "Peck reduction", Mm, NonNegative, None, Standard, family = SettingFamily::Holes, visible_when = Some(VisibleWhen::AuthoredOr(&PECK_VISIBLE)));
+    MINIMUM_PECK = ("minimumPeck", "minimum_peck_mm", "Minimum peck", Mm, Positive, None, Standard, family = SettingFamily::Holes, visible_when = Some(VisibleWhen::AuthoredOr(&PECK_VISIBLE)));
+    FULL_RETRACT_EVERY = ("fullRetractEvery", "full_retract_every", "Full retract every (pecks)", None, Whole { allows_zero: true }, None, Standard, family = SettingFamily::Holes, visible_when = Some(VisibleWhen::AuthoredOr(&PECK_VISIBLE)));
+    BREAKTHROUGH_BAND = ("breakthroughBand", "breakthrough_band_mm", "Breakthrough feed length", Mm, Positive, None, Standard, family = SettingFamily::Holes);
+    BREAKTHROUGH_FEED = ("breakthroughFeed", "breakthrough_feed_mm_min", "Breakthrough feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Holes);
     CHIP_BREAK = ("chip_break_mm", "chip_break_mm", "Chip break", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Holes);
     PILOT_DIAMETER = ("pilot_diameter_mm", "pilot_diameter_mm", "Pilot diameter", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Holes);
     BORE_FINISH_ALLOWANCE = ("boreFinishAllowance", "bore_finish_allowance_mm", "Radial finish allowance", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Allowances);
@@ -359,6 +390,28 @@ pub const LEADS: &[&Setting] =
 
 const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEADS, LEGACY];
 
+/// Never drop a taper or start-count request when binding a saved job.
+/// Both the native API and workbench use the cylindrical single-start cycle.
+pub fn unsupported_thread_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "thread_starts"
+            | "threadStarts"
+            | "starts"
+            | "start_count"
+            | "startCount"
+            | "thread_start_count"
+            | "threadStartCount"
+            | "thread_taper"
+            | "threadTaper"
+            | "thread_taper_deg"
+            | "threadTaperDeg"
+            | "taper"
+            | "taper_deg"
+            | "taperDeg"
+    )
+}
+
 fn definitions() -> impl Iterator<Item = &'static Setting> {
     DEFINITIONS.iter().flat_map(|family| family.iter().copied())
 }
@@ -424,7 +477,21 @@ pub const FINISH_LIMITS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
 ];
-pub(super) const DRILL_CYCLE: &[&Setting] = &[&TOOL, &CYCLE, &PECK, &CHIP_BREAK, &DWELL, &DEPTH_Z];
+pub(super) const DRILL_SCHEDULE: &[&Setting] = &[
+    &CYCLE,
+    &PECK,
+    &PECK_REDUCTION,
+    &MINIMUM_PECK,
+    &FULL_RETRACT_EVERY,
+    &BREAKTHROUGH_BAND,
+    &BREAKTHROUGH_FEED,
+];
+pub(super) const DRILL_CYCLE: &[&Setting] =
+    &super::join_settings::<{ DRILL_SCHEDULE.len() + 4 }>(&[
+        &[&TOOL],
+        DRILL_SCHEDULE,
+        &[&CHIP_BREAK, &DWELL, &DEPTH_Z],
+    ]);
 pub(super) const BORE_CUT: &[&Setting] = &[
     &PLUNGE,
     &STEPDOWN,

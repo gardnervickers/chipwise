@@ -36,6 +36,8 @@ pub(crate) const TOOL_FIELDS: &[&str] = &[
     "point_angle",
     "pitch_mm",
     "lead_mm",
+    "neck_length",
+    "neck_diameter",
     "stickout",
     "overall_length",
     "shank_diameter",

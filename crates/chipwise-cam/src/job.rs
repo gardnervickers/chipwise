@@ -121,6 +121,12 @@ impl<'a> Library<'a> {
                 "tap" => &["flute_length", "pitch_mm"],
                 "reamer" | "boring_bar" | "counterbore" => &["flute_length"],
                 // The tooth envelope sits on a narrower neck.
+                "slot_mill" => &[
+                    "flute_length",
+                    "neck_diameter",
+                    "neck_length",
+                    "shank_diameter",
+                ],
                 "thread_mill" => &["tooth_height", "neck_diameter", "neck_length"],
                 "chamfer_mill" => &["flute_length", "angle", "tip_diameter"],
                 other => return Err(format!("tool {name}: unsupported tool type {other:?}")),
@@ -156,6 +162,25 @@ impl<'a> Library<'a> {
                 return Err(format!(
                     "tool {name}: holder_diameter is smaller than the shank"
                 ));
+            }
+            if kind == "slot_mill" {
+                if num(tool, "neck_diameter")? >= num(tool, "diameter")?
+                    || num(tool, "neck_diameter")? > shank
+                    || num(tool, "flute_length")? + num(tool, "neck_length")?
+                        > num(tool, "stickout")?
+                {
+                    return Err(format!(
+                        "tool {name}: the reduced neck must fit the shank and be fully exposed below the holder"
+                    ));
+                }
+                if ["taper_angle", "tip_angle", "corner_radius"]
+                    .iter()
+                    .any(|key| tool[*key].as_f64().is_some_and(|v| v != 0.))
+                {
+                    return Err(format!(
+                        "tool {name}: Groove requires a square, untapered slot mill"
+                    ));
+                }
             }
             if kind == "thread_mill" && num(tool, "neck_diameter")? >= num(tool, "diameter")? {
                 return Err(format!(
@@ -219,6 +244,7 @@ impl<'a> Library<'a> {
         if !matches!(
             kind,
             OpKind::ParallelFinish
+                | OpKind::GuidedFinish
                 | OpKind::SteepShallowFinish
                 | OpKind::ScallopFinish
                 | OpKind::WaterlineFinish
@@ -426,6 +452,22 @@ impl<'a> Library<'a> {
             model,
             tool_preferences: shapes,
         } = CuttingSpec::for_operation(kind);
+        if model == CutModel::ThreadMill && target["external"] == true {
+            let major = target["major"].as_f64().ok_or("Missing boss diameter.")?;
+            if target["minor"]
+                .as_f64()
+                .is_none_or(|d| !(d > 0. && d < major))
+            {
+                return Err(CutDecline::CuttingData(format!(
+                    "Set an external root diameter greater than zero and smaller than the Ø{major} mm boss."
+                )));
+            }
+            if target["pitch"].as_f64().is_none_or(|p| p <= 0.) {
+                return Err(CutDecline::CuttingData(
+                    "Set a positive pitch for the single-start external thread.".into(),
+                ));
+            }
+        }
         let thread_pilot = target["thread"]["optional_thread"] != true
             && target["thread"]["start_diameter"]
                 .as_f64()
@@ -943,6 +985,9 @@ impl<'a> Library<'a> {
         };
         let tool = selected.ok_or_else(|| {
             if model == CutModel::ThreadMill {
+                if target["external"] == true {
+                    return CutDecline::NoTool("Choose a single-point thread mill with enough neck clearance and a matching pitch range for the boss.".into());
+                }
                 if target["start_diameter"].is_null() {
                     return CutDecline::CuttingData("Pick a reachable threaded hole with a pilot diameter.".into());
                 }
@@ -1013,20 +1058,37 @@ pub(crate) fn seat_fit(tool: &Value, target: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// A single-point cutter can follow several pitches, but at full thread
-/// depth its neck still has to fit inside the pilot on the entire orbit.
+/// A single-point cutter can follow several pitches. Its neck still has
+/// to clear the uncut pilot or outside crest on the entire orbit.
 fn thread_mill_fit(tool: &Value, target: &Value) -> Result<(), String> {
     if tool["type"] != "thread_mill" {
         return Err("Select a thread mill for this toolpath.".into());
     }
-    let pilot = target["start_diameter"]
-        .as_f64()
-        .ok_or("Pick a reachable threaded hole with a pilot diameter.")?;
+    let external = target["external"] == true;
+    let pilot = if external {
+        if tool["thread_form"] == "multi_form"
+            || (tool["thread_form"].is_null() && tool["pitch_mm"].is_number())
+        {
+            return Err("External threads require a single-point thread mill.".into());
+        }
+        if !matches!((tool["min_pitch_mm"].as_f64(),tool["max_pitch_mm"].as_f64()),
+            (Some(low),Some(high)) if low>0. && high>=low)
+        {
+            return Err("Set the supported pitch range of this single-point thread mill.".into());
+        }
+        target["minor"]
+            .as_f64()
+            .ok_or("Set the external root diameter.")?
+    } else {
+        target["start_diameter"]
+            .as_f64()
+            .ok_or("Pick a reachable threaded hole with a pilot diameter.")?
+    };
     let major = target["major"]
         .as_f64()
         .ok_or("Set the thread major diameter.")?;
     let cutter = diameter(tool);
-    if cutter >= pilot - 0.05 {
+    if !external && cutter >= pilot - 0.05 {
         return Err(format!(
             "The Ø{cutter} mm cutter needs more than 0.05 mm clearance inside the Ø{pilot} mm pilot."
         ));
@@ -1036,6 +1098,11 @@ fn thread_mill_fit(tool: &Value, target: &Value) -> Result<(), String> {
         .ok_or("Set the thread mill's neck diameter.")?;
     let limit = crate::plan::r(pilot - major + cutter - 0.02);
     if neck >= pilot - major + cutter - 0.02 {
+        if external {
+            return Err(format!(
+                "The Ø{neck} mm neck hits the boss at the requested root. Select a neck smaller than {limit} mm."
+            ));
+        }
         return Err(format!(
             "The Ø{neck} mm neck cannot clear the Ø{pilot} mm pilot at full thread depth. This cutter needs a neck smaller than {limit} mm."
         ));
@@ -1808,6 +1875,9 @@ impl CutContext<'_> {
             "authored_stepover_mm":if model == CutModel::Smallest(Roughing) { &Value::Null } else { &wanted[setting::STEPOVER.native] },
             "full_depth_finish":full_depth_finish,
         });
+        if kind == ThreadMill && target["external"] == true {
+            cut["internal"] = json!(false);
+        }
         let floor_key = if kind == Waterline {
             "bottom_z_mm"
         } else {
@@ -2012,7 +2082,9 @@ impl CutContext<'_> {
                 );
             }
         }
-        if kind == Slot {
+        if operation.kind == OpKind::Groove {
+            settings.resolve("roof_allowance_mm", wanted, &Value::Null, json!(0.));
+        } else if kind == Slot {
             settings.resolve("chip_clearance", wanted, &Value::Null, json!(true));
         }
         if kind == Flat {
@@ -2057,11 +2129,12 @@ impl CutContext<'_> {
                 _ => "right",
             };
             settings.resolve("thread_hand", wanted, &Value::Null, json!(hand));
-            let direction = if settings.values["thread_hand"] == "left" {
-                "top_down"
-            } else {
-                "bottom_up"
-            };
+            let direction =
+                if (settings.values["thread_hand"] == "left") != (target["external"] == true) {
+                    "top_down"
+                } else {
+                    "bottom_up"
+                };
             settings.resolve("thread_direction", wanted, &Value::Null, json!(direction));
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }

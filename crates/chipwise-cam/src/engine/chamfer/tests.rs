@@ -1232,3 +1232,235 @@ fn sharp_rim_mesh_tracks_the_job_budget_and_retained_step_faces() {
         expected.vertices()
     );
 }
+
+#[test]
+fn sloped_slot_picks_keep_their_receiver_and_protect_open_ends() {
+    use crate::operation_targets::{SurfaceTargets, geometry};
+    use chipwise_camcore::pattern::{Pass, Pattern, PatternCtx};
+    use chipwise_cutter::{Cutter, CutterShape};
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/sloped-rim-slot.step"
+    ))
+    .unwrap();
+    let (s, c) = chipwise_trig::sin_cos(27_f64.to_radians());
+    let setup = json!({"origin_model":[0.,0.,0.],"rotation":[[1.,0.,0.],[0.,c,s],[0.,-s,c]]});
+    let surface = SurfaceTargets::new(&part, &setup).finishing(0.02);
+    let slope = chipwise_trig::tan(15_f64.to_radians());
+    let mut seen = [false; 2];
+    for (id, edge) in part.mesh["edges"].as_array().unwrap().iter().enumerate() {
+        let raw: Vec<f64> = serde_json::from_value(edge.clone()).unwrap();
+        if !raw.chunks_exact(3).all(|p| {
+            let y = p[1] * c + p[2] * s;
+            let z = p[2] * c - p[1] * s;
+            (z - 12. - slope * p[0]).abs() < 0.001 && y.abs() <= 3.001 && p[0].abs() <= 8.001
+        }) {
+            continue;
+        }
+        let targets = OperationTargets {
+            edges: vec![id.to_string()],
+            ..Default::default()
+        };
+        let op = crate::Operation {
+            targets: Some(targets),
+            ..crate::Operation::new(OpKind::EdgeChamfer)
+        };
+        let picked = geometry(&op, &[], &surface).unwrap_or_else(|e| panic!("edge-{id}: {e}"));
+        let receiver = serde_json::from_value(picked["receiver"].clone()).unwrap();
+        let selection = Selection::default();
+        let edges = resolved_edges(&picked, &selection).unwrap();
+        assert_eq!(edges.len(), 1);
+        let curve = edges[0].curve;
+        seen[usize::from(curve.sweep() != 0.)] = true;
+        let pattern = Chamfer::new(
+            edges,
+            Settings {
+                width: 0.32,
+                tip_offset: Some(0.08),
+                max_pass_width: Some(0.16),
+                stock_to_leave: 0.02,
+            },
+            selection,
+        )
+        .with_receivers([(id.to_string(), receiver)].into())
+        .protect_sharp_caps();
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(chipwise_geom::glam::DQuat::IDENTITY, Point3::ZERO)
+                .unwrap(),
+        );
+        let cutter = Cutter::new(
+            CutterShape::Chamfer {
+                diameter: 4.,
+                tip_diameter: 0.5,
+                half_angle: std::f64::consts::FRAC_PI_4,
+            },
+            2.,
+        )
+        .unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("slot".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing().scaled_to(0.02).unwrap(),
+            stock: None,
+            depth: 0.,
+            cancellation: &Default::default(),
+        };
+        if curve.sweep() == 0. {
+            // A region clipped through the middle of the wall limits both
+            // granted material and the tool contact. Do not bridge its end.
+            let left = chipwise_geom::plane2d::Region2::rectangle(
+                Point2::new(-10., -10.),
+                Point2::new(0., 10.),
+            )
+            .unwrap();
+            let limited = PatternCtx {
+                region: Some(&left),
+                ..ctx
+            };
+            let cut = pattern.generate(&limited).unwrap();
+            assert_eq!(cut.len(), 2);
+            assert!(
+                pattern
+                    .notes()
+                    .iter()
+                    .any(|n| n.reason == SkipReason::Clearance && n.at.x > 0.)
+            );
+            for pass in cut {
+                let Pass::Chart { path, .. } = pass else {
+                    panic!()
+                };
+                assert!(
+                    path.segments
+                        .iter()
+                        .all(|seg| seg.from().x < 0. && seg.to().x < 0.)
+                );
+            }
+            let granted = pattern.authorized_removal(&limited).unwrap();
+            for x in [-2., 2.] {
+                let p = Point3::new(x, curve.from().y, 12. + slope * x);
+                assert_eq!(granted.contains(p), x < 0.);
+            }
+        }
+        let passes = pattern.generate(&ctx).unwrap();
+        assert_eq!(passes.len(), 2, "{:?}", pattern.notes());
+        assert_eq!(pattern.notes().len(), 2);
+        for (pass, width) in passes.iter().zip([0.15, 0.30]) {
+            let Pass::Chart { path, .. } = pass else {
+                panic!()
+            };
+            let z = path.depths.as_ref().unwrap();
+            // Sweep the actual strokes, including their interpolated depths.
+            // A radial offset alone misses the varying tangent on the ends.
+            let mut tips = Vec::new();
+            for (i, seg) in path.segments.iter().enumerate() {
+                for j in 0..=50 {
+                    let t = j as f64 / 50.;
+                    tips.push((seg.point_at(t), z[i] + t * (z[i + 1] - z[i])));
+                }
+            }
+            for t in [0., 0.2, 0.4, 0.6, 0.8, 1.] {
+                let p = curve.point_at(t);
+                let n = curve.tangent_at(t).unwrap().get().perp();
+                let floor = |w: f64| {
+                    tips.iter()
+                        .map(|(tip, z)| z + ((p + n * w).distance(*tip) - 0.25).max(0.))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                if t == 0. || t == 1. {
+                    assert!(floor(0.) > 12. + slope * p.x);
+                    continue;
+                }
+                assert!((floor(width) - (12. + slope * (p.x + n.x * width))).abs() < 0.004);
+            }
+        }
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+#[test]
+fn explicit_analytic_chamfer_has_no_step_in_width_at_level() {
+    use chipwise_camcore::pattern::{Pass, Pattern, PatternCtx};
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_ops_prismatic::chamfer::Receiver;
+    let chart = PlaneChart::new(
+        Rigid::from_rotation_translation(chipwise_geom::glam::DQuat::IDENTITY, Point3::ZERO)
+            .unwrap(),
+    );
+    let cutter = Cutter::new(
+        CutterShape::Chamfer {
+            diameter: 4.,
+            tip_diameter: 0.5,
+            half_angle: std::f64::consts::FRAC_PI_4,
+        },
+        2.,
+    )
+    .unwrap();
+    let ctx = PatternCtx {
+        op: &OpId("level boundary".into()),
+        chart: &chart,
+        region: None,
+        cutter: &cutter,
+        tolerance: &ToleranceBudget::finishing().scaled_to(0.1).unwrap(),
+        stock: None,
+        depth: 0.,
+        cancellation: &Default::default(),
+    };
+    // One line at Y0. The receiver rises along X. At X0 the exact leg
+    // can be read from the envelope of the emitted cone over that section.
+    for slope in [None, Some(-1e-5), Some(0.), Some(1e-5)] {
+        let edge = Edge {
+            id: "wall".into(),
+            curve: Seg2::Line {
+                from: Point2::new(-5., 0.),
+                to: Point2::new(5., 0.),
+            },
+            top: 0.,
+            faces: vec![FaceId(0), FaceId(1)],
+            modeled: None,
+            wall_draft: 0.,
+        };
+        let mut pattern = Chamfer::new(
+            vec![edge],
+            Settings {
+                width: 0.25,
+                tip_offset: Some(0.05),
+                stock_to_leave: 0.,
+                max_pass_width: None,
+            },
+            Selection::default(),
+        )
+        .with_planar_reserve(0.04);
+        if let Some(slope) = slope {
+            let plane = Receiver::Plane {
+                origin: Point3::ZERO,
+                normal: Vec3::new(-slope, 0., 1.).normalize(),
+            };
+            pattern = pattern.with_receivers([("wall".into(), plane)].into());
+        }
+        let passes = pattern.generate(&ctx).unwrap();
+        let [Pass::Chart { info, path, .. }] = passes.as_slice() else {
+            panic!()
+        };
+        let mut width = 0_f64;
+        for (i, seg) in path.segments.iter().enumerate() {
+            for f in 0..=100 {
+                let t = f as f64 / 100.;
+                let p = seg.point_at(t);
+                let z = path
+                    .depths
+                    .as_ref()
+                    .map_or(info.depth, |d| d[i] + t * (d[i + 1] - d[i]));
+                let r = 0.25 - z;
+                if p.x.abs() < r {
+                    width = width.max(p.y + (r * r - p.x * p.x).sqrt());
+                }
+            }
+        }
+        let expected = if slope.is_some() { 0.25 } else { 0.21 };
+        assert!(
+            (width - expected).abs() < 1e-6,
+            "slope {slope:?} width {width}"
+        );
+    }
+}

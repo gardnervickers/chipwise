@@ -51,6 +51,25 @@ pub(super) fn authored(
     straight(op, setup, [a, b], width, ends, points[0][2]).map(Some)
 }
 
+pub(super) fn levels(op: &Operation, setup: &Value, z: Option<f64>) -> Result<(f64, f64), String> {
+    let heights = heights::resolve_for(op.kind, &op.overrides, setup)?;
+    let floor = heights
+        .as_ref()
+        .and_then(|h| h.at(heights::Slot::Bottom))
+        .or_else(|| params::FLOOR_Z.decode(op.overrides.get(params::FLOOR_Z.key())))
+        .or(z)
+        .ok_or("Set the slot bottom Z in Heights for an XY guide.")?;
+    let top = heights
+        .as_ref()
+        .and_then(|h| h.at(heights::Slot::Top))
+        .or_else(|| setup["stock"]["max"][2].as_f64())
+        .ok_or("Missing slot stock top.")?;
+    if floor >= top {
+        return Err("The slot bottom must be below its top. Pick a bottom height or a centerline at the slot floor.".into());
+    }
+    Ok((top, floor))
+}
+
 /// A straight slot along `a`–`b`, its floor from the heights, the floor
 /// setting or `z`, and its top from the heights or the stock.
 pub(super) fn straight(
@@ -61,25 +80,20 @@ pub(super) fn straight(
     ends: [String; 2],
     z: f64,
 ) -> Result<Value, String> {
-    let heights = heights::resolve_for(op.kind, &op.overrides, setup)?;
-    let floor = heights
-        .as_ref()
-        .and_then(|h| h.at(heights::Slot::Bottom))
-        .or_else(|| params::FLOOR_Z.decode(op.overrides.get(params::FLOOR_Z.key())))
-        .unwrap_or(z);
-    let top = heights
-        .as_ref()
-        .and_then(|h| h.at(heights::Slot::Top))
-        .or_else(|| setup["stock"]["max"][2].as_f64())
-        .ok_or("Missing slot stock top.")?;
-    if floor >= top {
-        return Err("The slot bottom must be below its top. Pick a bottom height or a centerline at the slot floor.".into());
-    }
+    let (top, floor) = levels(op, setup, Some(z))?;
     // The tangential extension carries each open end on past the mouth.
     let extension = super::tangential_extension(op)?;
     let outward = (b - a) / a.distance(b).max(f64::MIN_POSITIVE);
-    let a = if ends[0] == "open" { a - outward * extension } else { a };
-    let b = if ends[1] == "open" { b + outward * extension } else { b };
+    let a = if ends[0] == "open" {
+        a - outward * extension
+    } else {
+        a
+    };
+    let b = if ends[1] == "open" {
+        b + outward * extension
+    } else {
+        b
+    };
     let overall = a.distance(b)
         + ends.iter().filter(|end| end.as_str() == "round").count() as f64 * width / 2.;
     Ok(
@@ -193,7 +207,9 @@ pub(super) fn between_rims(
     let (Some((a, axis)), Some((other, other_axis))) = (line(rims[0]), line(rims[1])) else {
         return Ok(None);
     };
-    if axis.perp_dot(other_axis).abs() > SAME || (rims[0].points[0][2] - rims[1].points[0][2]).abs() > SAME {
+    if axis.perp_dot(other_axis).abs() > SAME
+        || (rims[0].points[0][2] - rims[1].points[0][2]).abs() > SAME
+    {
         return Ok(None);
     }
     let width = (other - a).dot(axis.perp()).abs();
@@ -228,7 +244,15 @@ pub(super) fn between_rims(
         if on_outline { "open" } else { "square" }.to_owned()
     };
     let (from, to) = (at(start), at(end));
-    straight(op, setup, [from, to], width, [shape(from), shape(to)], floor).map(Some)
+    straight(
+        op,
+        setup,
+        [from, to],
+        width,
+        [shape(from), shape(to)],
+        floor,
+    )
+    .map(Some)
 }
 
 /// The first and last straight runs of an open chain round a slot's rim,
@@ -241,9 +265,15 @@ pub(super) fn opposing_runs(rim: &DirectedCurve) -> Option<[DirectedCurve; 2]> {
     // Split where the chain turns.
     let mut runs: Vec<Vec<[f64; 3]>> = vec![vec![*points.first()?]];
     for window in points.windows(3) {
-        let (u, v) = (xy(&window[1]) - xy(&window[0]), xy(&window[2]) - xy(&window[1]));
+        let (u, v) = (
+            xy(&window[1]) - xy(&window[0]),
+            xy(&window[2]) - xy(&window[1]),
+        );
         runs.last_mut()?.push(window[1]);
-        if u.length() > SAME && v.length() > SAME && u.perp_dot(v).abs() > SAME * u.length() * v.length() {
+        if u.length() > SAME
+            && v.length() > SAME
+            && u.perp_dot(v).abs() > SAME * u.length() * v.length()
+        {
             runs.push(vec![window[1]]);
         }
     }
@@ -259,7 +289,10 @@ pub(super) fn opposing_runs(rim: &DirectedCurve) -> Option<[DirectedCurve; 2]> {
     if direction(first)?.perp_dot(direction(last)?).abs() > SAME {
         return None;
     }
-    Some([first.clone(), last.clone()].map(|points| DirectedCurve { points, closed: false }))
+    Some([first.clone(), last.clone()].map(|points| DirectedCurve {
+        points,
+        closed: false,
+    }))
 }
 
 #[cfg(test)]
@@ -324,7 +357,9 @@ mod open_floor_tests {
             .iter()
             .find(|face| {
                 face["kind"] == "plane"
-                    && face["centroid"][2].as_f64().is_some_and(|z| (z - 8.).abs() < 1e-6)
+                    && face["centroid"][2]
+                        .as_f64()
+                        .is_some_and(|z| (z - 8.).abs() < 1e-6)
             })
             .unwrap()["id"]
             .as_u64()
@@ -349,15 +384,24 @@ mod open_floor_tests {
         )
         .unwrap();
         assert_eq!(slot["ends"], json!(["open", "open"]), "{slot}");
-        assert!((slot["width"].as_f64().unwrap() - 10.).abs() < 1e-6, "{slot}");
-        assert!((slot["length"].as_f64().unwrap() - 40.).abs() < 1e-6, "{slot}");
+        assert!(
+            (slot["width"].as_f64().unwrap() - 10.).abs() < 1e-6,
+            "{slot}"
+        );
+        assert!(
+            (slot["length"].as_f64().unwrap() - 40.).abs() < 1e-6,
+            "{slot}"
+        );
         assert_eq!(slot["floor_z"], 8.);
         assert_eq!(slot["top_z"], 20.);
         let ends: Vec<[f64; 2]> = ["a", "b"]
             .iter()
             .map(|key| serde_json::from_value(slot[key].clone()).unwrap())
             .collect();
-        assert!(ends.iter().all(|end| end[1].abs() < 1e-6 && (end[0].abs() - 20.).abs() < 1e-6));
+        assert!(
+            ends.iter()
+                .all(|end| end[1].abs() < 1e-6 && (end[0].abs() - 20.).abs() < 1e-6)
+        );
         // Picked instead by the top edges of its two walls: the same slot,
         // its floor where the walls end.
         let rims: Vec<crate::GeometryChain> = part.mesh["edges"]
@@ -367,9 +411,9 @@ mod open_floor_tests {
             .enumerate()
             .filter(|(_, edge)| {
                 let points: Vec<f64> = serde_json::from_value((*edge).clone()).unwrap();
-                points.chunks_exact(3).all(|p| {
-                    (p[2] - 20.).abs() < 1e-6 && (p[1].abs() - 5.).abs() < 1e-6
-                })
+                points
+                    .chunks_exact(3)
+                    .all(|p| (p[2] - 20.).abs() < 1e-6 && (p[1].abs() - 5.).abs() < 1e-6)
             })
             .map(|(id, _)| crate::GeometryChain {
                 edges: vec![format!("edge-{id}")],
@@ -392,8 +436,14 @@ mod open_floor_tests {
         )
         .unwrap();
         assert_eq!(picked["ends"], json!(["open", "open"]), "{picked}");
-        assert!((picked["width"].as_f64().unwrap() - 10.).abs() < 1e-6, "{picked}");
-        assert!((picked["floor_z"].as_f64().unwrap() - 8.).abs() < 1e-6, "{picked}");
+        assert!(
+            (picked["width"].as_f64().unwrap() - 10.).abs() < 1e-6,
+            "{picked}"
+        );
+        assert!(
+            (picked["floor_z"].as_f64().unwrap() - 8.).abs() < 1e-6,
+            "{picked}"
+        );
     }
 
     /// A rectangle with neither end on the part's outline is a pocket, not
@@ -401,15 +451,28 @@ mod open_floor_tests {
     #[test]
     fn an_enclosed_rectangle_is_not_an_open_slot() {
         let guide = DirectedCurve {
-            points: vec![[-5., -2., 3.], [5., -2., 3.], [5., 2., 3.], [-5., 2., 3.], [-5., -2., 3.]],
+            points: vec![
+                [-5., -2., 3.],
+                [5., -2., 3.],
+                [5., 2., 3.],
+                [-5., 2., 3.],
+                [-5., -2., 3.],
+            ],
             closed: true,
         };
-        let setup = json!({"stock":{"max":[20,20,10]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,10]}});
+        let setup =
+            json!({"stock":{"max":[20,20,10]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,10]}});
         let op = Operation::new(OpKind::Slot);
         assert!(open_floor(&op, &guide, &setup).unwrap().is_none());
         // Run out to one side, it is open there and square at its other end.
         let guide = DirectedCurve {
-            points: vec![[-20., -2., 3.], [5., -2., 3.], [5., 2., 3.], [-20., 2., 3.], [-20., -2., 3.]],
+            points: vec![
+                [-20., -2., 3.],
+                [5., -2., 3.],
+                [5., 2., 3.],
+                [-20., 2., 3.],
+                [-20., -2., 3.],
+            ],
             closed: true,
         };
         let slot = open_floor(&op, &guide, &setup).unwrap().unwrap();
@@ -427,17 +490,23 @@ mod rim_tests {
     /// 40 long, open at both ends, down to the floor the walls reach.
     #[test]
     fn two_rim_edges_make_a_slot_between_them() {
-        let setup = json!({"stock":{"max":[20,12,20]},"part_bounds":{"min":[-20,-12,0],"max":[20,12,20]}});
+        let setup =
+            json!({"stock":{"max":[20,12,20]},"part_bounds":{"min":[-20,-12,0],"max":[20,12,20]}});
         let op = Operation::new(OpKind::Slot);
         let rim = |y: f64, reversed: bool| {
             let mut points = vec![[-20., y, 20.], [0., y, 20.], [20., y, 20.]];
             if reversed {
                 points.reverse();
             }
-            DirectedCurve { points, closed: false }
+            DirectedCurve {
+                points,
+                closed: false,
+            }
         };
         let (near, far) = (rim(-5., false), rim(5., true));
-        let slot = between_rims(&op, [&near, &far], 8., &setup).unwrap().unwrap();
+        let slot = between_rims(&op, [&near, &far], 8., &setup)
+            .unwrap()
+            .unwrap();
         assert_eq!(slot["ends"], json!(["open", "open"]), "{slot}");
         assert_eq!(slot["width"], 10.);
         assert_eq!(slot["length"], 40.);
@@ -450,7 +519,11 @@ mod rim_tests {
             points: vec![[-20., -5., 20.], [20., 0., 20.]],
             closed: false,
         };
-        assert!(between_rims(&op, [&skew, &far], 8., &setup).unwrap().is_none());
+        assert!(
+            between_rims(&op, [&skew, &far], 8., &setup)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// The slots coupon's 12 mm open slot picked as one chain round its rim:
@@ -458,7 +531,8 @@ mod rim_tests {
     /// runs are the walls, and the slot is open where it leaves the part.
     #[test]
     fn one_rim_chain_round_an_open_slot_makes_the_slot() {
-        let setup = json!({"stock":{"max":[21,21,16]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,16]}});
+        let setup =
+            json!({"stock":{"max":[21,21,16]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,16]}});
         let op = Operation::new(OpKind::Slot);
         let rim = DirectedCurve {
             points: vec![
@@ -472,7 +546,9 @@ mod rim_tests {
             closed: false,
         };
         let [near, far] = opposing_runs(&rim).unwrap();
-        let slot = between_rims(&op, [&near, &far], 5., &setup).unwrap().unwrap();
+        let slot = between_rims(&op, [&near, &far], 5., &setup)
+            .unwrap()
+            .unwrap();
         assert_eq!(slot["width"], 12.);
         assert_eq!(slot["a"], json!([-20., -8.]));
         assert_eq!(slot["b"], json!([8., -8.]));
@@ -483,7 +559,9 @@ mod rim_tests {
         extended
             .overrides
             .insert(params::TANGENTIAL_EXTENSION.key().into(), json!(2.0));
-        let slot = between_rims(&extended, [&near, &far], 5., &setup).unwrap().unwrap();
+        let slot = between_rims(&extended, [&near, &far], 5., &setup)
+            .unwrap()
+            .unwrap();
         assert_eq!(slot["a"], json!([-22., -8.]));
         assert_eq!(slot["b"], json!([8., -8.]));
         // An L round a corner has no opposing walls.

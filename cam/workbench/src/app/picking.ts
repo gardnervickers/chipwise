@@ -28,7 +28,7 @@ import { S, editingOp, lensSig, litSig, redraw, tagsSig, toast, viewport } from 
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, chainPick, loopName, pauseChain } from './chains.ts';
-import { geometryAim, geometryCaps, geometryClick, geometryEditor, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
+import { geometryAim, geometryCaps, geometryClick, geometryEditor, geometryGroups, geometryLive, leaveBoundary, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, syncBoundary, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
 import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geometryGroups.ts';
 import type { FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
@@ -97,14 +97,16 @@ export function syncPicking() {
   // Drawn again only when what it shows can have changed, so the lines a
   // hover drew stay until the pointer moves.
   const key = shown ? JSON.stringify([op.id, box, finish?.key, S.job?.rev, targetsOf(op), S.geometryEditors.get(op.id)?.editor, S.geometrySaves.has(op.id), Boolean(S.valuePick), Boolean(S.orientPick),
-    contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : S.orientPick ? 'direction' : null;
+    syncBoundary(op), contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : S.orientPick ? 'direction' : null;
   if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }
 
 // Opening the Geometry tab lists what the toolpath has; nothing takes
 // clicks until a box is switched on or Add starts an item.
 export function onPickStep(op: any) {
+  const previous = S.geometryTab;
   S.geometryTab = op?.id ?? null;
+  if (previous && previous !== S.geometryTab) leaveBoundary(previous);
   if (!op) S.geoHover = null;
   if (S.valuePick?.pick === 'axialPoint' && S.valuePick.op !== op?.id) cancelAxialPointPick(S.valuePick.op, false);
   if ((S.valuePick?.pick === 'polylineStation' || S.valuePick?.pick === 'operationPoint')
@@ -221,6 +223,11 @@ export function aimAtCursor(detail: any): any {
     const wall = ladder.faceOf.get(hit?.face);
     const candidates = axialOwners(ladder, [hit?.face]);
     const owners = candidates.filter((feature) => takes(op, feature));
+    // An explicit cylinder can name an outside thread even when the
+    // hole recognizer has no owner. The server checks its actual side.
+    if (axial.bossFaces && wall?.shape === 'cylinder' && axialSettings(targetsOf(op)).mode === 'faces') {
+      return {hit, feature:wall, rung:'oneFace'};
+    }
     const round = wall?.shape === 'cylinder' || axial.conicalFaces && wall?.shape === 'cone';
     if (round && owners.some((owner) => owner.faces.some((id: any) => faceKey(id) === faceKey(hit.face)))) {
       return {hit, feature:wall, rung:'oneFace'};

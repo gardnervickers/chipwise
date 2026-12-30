@@ -32,6 +32,8 @@
 
 mod helix;
 mod parameters;
+mod schedule;
+pub use schedule::DrillSchedule;
 mod target;
 pub use target::{PreparedHoles, ResolvedHole, ResolvedHoles, SpotCut, point_height};
 mod stock;
@@ -81,7 +83,7 @@ fn machine_cycle_hit(
     })
 }
 
-/// Detected hole dimensions measured from the mouth along the inward axis.
+/// Axial feature measured from the mouth or upper boss rim toward the part.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Hole {
     /// Centre of the hole opening in part-frame millimetres.
@@ -90,19 +92,19 @@ pub struct Hole {
     pub axis: Unit3,
     /// Cylindrical feature or authored thread length in millimetres.
     pub depth_mm: f64,
-    /// Nominal diameter in millimetres.
+    /// Nominal hole diameter, or the specified external root diameter in millimetres.
     pub diameter_mm: f64,
     /// Whether the cylindrical feature exits into free space.
     pub through: bool,
     /// Thread pitch from the hole feature in millimetres per revolution.
     pub thread_pitch_mm: Option<f64>,
-    /// Recognized internal thread dimensions, when available.
+    /// Thread dimensions from recognition or an explicit cylindrical target.
     pub thread: Option<Thread>,
     /// An explicit final programmed tip depth from the mouth in millimetres.
     pub tip_depth_mm: Option<f64>,
 }
 
-/// Internal thread dimensions measured from the hole mouth.
+/// Thread dimensions measured from the mouth or upper boss rim.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
     /// Major diameter of the thread in millimetres.
@@ -113,10 +115,14 @@ pub struct Thread {
     pub pitch_mm: f64,
 }
 
-/// Internal thread milling parameters.
+/// Cylindrical single-start thread milling parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadMill {
-    /// Number of successive radial cuts up to the thread's major diameter.
+    /// Cut from the modeled major diameter inward to the specified root.
+    /// In this case Hole::diameter_mm denotes the root, never a pilot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
+    /// Number of successive radial cuts to the finish diameter.
     pub radial_passes: usize,
     /// Repeats at the final orbit radius.
     pub spring_passes: usize,
@@ -432,6 +438,11 @@ impl PreparedHoles {
                 .map_err(|error| invalid(job, Some(hole.mouth), error.to_string()))?;
             let mouth_level = (hole.mouth - zero.point).dot(axis);
             let mode = self.mode(job, site, env)?;
+            if let CutMode::ThreadMill { settings, .. } = mode
+                && settings.external
+            {
+                stock::check_boss(job, env, site)?;
+            }
             let radius = site.cut_diameter_mm / 2.;
             let tip_depth = site.tip_travel_mm;
             let drill_angle = self
@@ -688,6 +699,9 @@ impl PreparedHoles {
             // The cycle linker certifies the fixed scene. Check the machine
             // here, on the same strokes and transfer lines, then link.
             let machine = env.pose_obstacles.take();
+            // A fixture witness refers to a cycle item and stroke fraction.
+            // Refuse on contact before replacing the cycle with explicit moves.
+            let blocked = blocked.filter(|_| !self.schedule.explicit());
             let checked = machine_cycle_hit(machine, self.target.axis, &targets, finish_at)
                 .map_or(Ok(()), |hit| {
                     Err(PlanError::machine(&job.op, Stage::Linking, hit))
@@ -717,7 +731,7 @@ impl PreparedHoles {
             Toolpath {
                 op: job.op.clone(),
                 tool: job.tool.clone(),
-                spans: checked?,
+                spans: self.schedule.expand(job, env, checked?)?,
                 tolerance: Default::default(),
             }
         };

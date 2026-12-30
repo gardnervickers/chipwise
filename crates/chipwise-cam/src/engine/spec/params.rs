@@ -164,12 +164,14 @@ pub const LINK_ORDER: Param<str> = Param::new(&settings::LINK_ORDER);
 pub const CUT_DIRECTION: Param<str> = Param::new(&settings::CUT_DIRECTION);
 pub const CONTOUR_BOTH_WAYS: Param<bool> = Param::new(&settings::CONTOUR_BOTH_WAYS);
 pub const PASS_ANGLE: Param<f64> = Param::new(&settings::PASS_ANGLE);
+pub const CROSSOVER: Param<f64> = Param::new(&settings::CROSSOVER);
 pub const CROSSOVER_SLOPE: Param<f64> = Param::new(&settings::CROSSOVER_SLOPE);
 pub const SLOPE_OVERLAP: Param<f64> = Param::new(&settings::SLOPE_OVERLAP);
 
 pub const BREAKTHROUGH: Param<f64> = Param::new(&settings::BREAKTHROUGH);
 pub const LEAVE_FLOORS: Param<f64> = Param::new(&settings::LEAVE_FLOORS);
 pub const STARTING_STOCK: Param<f64> = Param::new(&settings::STARTING_STOCK);
+pub const LEAVE_ROOF: Param<f64> = Param::new(&settings::LEAVE_ROOF);
 pub const LEAVE_WALLS: Param<f64> = Param::new(&settings::LEAVE_WALLS);
 pub const LEAVE: Param<f64> = Param::new(&settings::LEAVE);
 pub const COMPENSATION: Param<str> = Param::new(&settings::COMPENSATION);
@@ -254,6 +256,7 @@ impl Param<usize> {
     }
 }
 
+pub const SLOT_GUIDE_MODE: Param<str> = Param::new(&settings::SLOT_GUIDE_MODE);
 pub const SLOT_WIDTH: Param<f64> = Param::new(&settings::SLOT_WIDTH);
 pub const SLOT_START_END: Param<str> = Param::new(&settings::SLOT_START_END);
 pub const SLOT_FINISH_END: Param<str> = Param::new(&settings::SLOT_FINISH_END);
@@ -262,6 +265,11 @@ pub const CHIP_CLEARANCE: Param<bool> = Param::new(&settings::CHIP_CLEARANCE);
 pub const DWELL: Param<f64> = Param::new(&settings::DWELL);
 pub const LEGACY_DWELL: Param<f64> = Param::new(&settings::LEGACY_DWELL);
 pub const PECK: Param<f64> = Param::new(&settings::PECK);
+pub const PECK_REDUCTION: Param<f64> = Param::new(&settings::PECK_REDUCTION);
+pub const MINIMUM_PECK: Param<f64> = Param::new(&settings::MINIMUM_PECK);
+pub const FULL_RETRACT_EVERY: Param<usize> = Param::new(&settings::FULL_RETRACT_EVERY);
+pub const BREAKTHROUGH_BAND: Param<f64> = Param::new(&settings::BREAKTHROUGH_BAND);
+pub const BREAKTHROUGH_FEED: Param<f64> = Param::new(&settings::BREAKTHROUGH_FEED);
 pub const CHIP_BREAK: Param<f64> = Param::new(&settings::CHIP_BREAK);
 pub const CYCLE: Param<str> = Param::new(&settings::CYCLE);
 pub const HELIX_PITCH: Param<f64> = Param::new(&settings::HELIX_PITCH);
@@ -282,6 +290,9 @@ pub const TRACE_DEPTH_FROM: Param<str> = Param::new(&settings::TRACE_DEPTH_FROM)
 pub const TRACE_DEPTH: Param<f64> = Param::new(&settings::TRACE_DEPTH);
 pub const TRACE_DEPTH_TO: Param<Value> = Param::new(&settings::TRACE_DEPTH_TO);
 pub const ROTARY_EXTENT: Param<str> = Param::new(&settings::ROTARY_EXTENT);
+pub const SECTOR_START: Param<f64> = Param::new(&settings::SECTOR_START);
+pub const SECTOR_END: Param<f64> = Param::new(&settings::SECTOR_END);
+pub const SECTOR_SENSE: Param<str> = Param::new(&settings::SECTOR_SENSE);
 pub const ROTARY_LAYOUT: Param<str> = Param::new(&settings::ROTARY_LAYOUT);
 pub const CONTACT_OFFSET: Param<f64> = Param::new(&settings::CONTACT_OFFSET);
 pub const BAND_START_FROM: Param<str> = Param::new(&settings::BAND_START_FROM);

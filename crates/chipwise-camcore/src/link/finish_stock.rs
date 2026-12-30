@@ -86,12 +86,50 @@ impl PassLimits {
     }
 }
 
+/// Successful directed moves on one stock view with a fixed cutter, wall
+/// policy and tolerance. Bound storage even for densely sampled contours.
+#[derive(Default)]
+pub(super) struct Lines(Mutex<HashSet<(LineKey, u64, u64, u64)>>);
+
+impl Lines {
+    const LIMIT: usize = 1024;
+
+    fn check<E>(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        limits: FinishStockLimits,
+        prove: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Curve3::Line { from, to } = curve else {
+            return prove();
+        };
+        let key = (
+            directed_line_key(from, to, axis),
+            limits.max_depth_mm.to_bits(),
+            limits.skin_mm.to_bits(),
+            limits.max_width_mm.to_bits(),
+        );
+        let lines = || self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if lines().contains(&key) {
+            return Ok(());
+        }
+        // No lock across a stock query. Concurrent misses can both prove it.
+        prove()?;
+        let mut lines = lines();
+        if lines.len() < Self::LIMIT {
+            lines.insert(key);
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Check<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock: &'a dyn StockView,
     scoped: Option<&'a LocalStockClearance<'a>>,
-    links: Mutex<HashSet<(LineKey, u64, u64)>>,
+    lines: &'a Lines,
     pass_limits: &'a PassLimits,
     limits: FinishStockLimits,
     wall: bool,
@@ -105,6 +143,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         scoped: Option<&'a LocalStockClearance<'a>>,
         limits: FinishStockLimits,
         pass_limits: &'a PassLimits,
+        lines: &'a Lines,
         wall: bool,
         witness: Option<Point3>,
     ) -> Result<Self, PlanError> {
@@ -122,7 +161,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             env,
             stock,
             scoped,
-            links: Mutex::default(),
+            lines,
             pass_limits,
             limits,
             wall,
@@ -166,17 +205,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             if let Span::ConstantAxis { axis, moves } = span {
                 for motion in moves {
                     if motion.kind.is_cutting() && motion.kind != MoveKind::Cut {
-                        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
                         let limits = self.pass_limits.limits(self.limits, motion.tag.pass);
-                        if let Curve3::Line { from, to } = motion.curve
-                            && self
-                                .links
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .contains(&Self::link_key(from, to, *axis, limits))
-                        {
-                            continue;
-                        }
                         self.curve(motion.curve, *axis, limits)?;
                     }
                 }
@@ -208,40 +237,13 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         }
     }
 
-    fn link_key(
-        from: Point3,
-        to: Point3,
-        axis: Unit3,
-        limits: FinishStockLimits,
-    ) -> (LineKey, u64, u64) {
-        (
-            directed_line_key(from, to, axis),
-            limits.max_depth_mm.to_bits(),
-            limits.skin_mm.to_bits(),
-        )
-    }
-
     pub(super) fn check_link(
         &self,
         curve: Curve3,
         axis: Unit3,
         pass: u32,
     ) -> Result<(), PlanError> {
-        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        let limits = self.limits_for(pass);
-        let key = match curve {
-            Curve3::Line { from, to } => Some(Self::link_key(from, to, axis, limits)),
-            _ => None,
-        };
-        let links = || self.links.lock().unwrap_or_else(|error| error.into_inner());
-        if key.is_some_and(|key| links().contains(&key)) {
-            return Ok(());
-        }
-        self.curve(curve, axis, limits)?;
-        if let Some(key) = key {
-            links().insert(key);
-        }
-        Ok(())
+        self.curve(curve, axis, self.limits_for(pass))
     }
 
     fn axial_stock(
@@ -341,6 +343,18 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         limits: FinishStockLimits,
     ) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        self.lines.check(curve, axis, limits, || {
+            self.prove_curve(curve, axis, limits)?;
+            self.env.cancellation.check(&self.job.op, Stage::Linking)
+        })
+    }
+
+    fn prove_curve(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        limits: FinishStockLimits,
+    ) -> Result<(), PlanError> {
         let tool = self.env.assembly.cutter();
         let cutter = tool.profile();
         let tolerance = self.env.tolerance.total();
@@ -580,4 +594,51 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         error.finish_stock = Some(evidence);
         error
     }
+}
+
+#[test]
+fn finish_proof_requires_the_same_directed_line_limits_and_stock() {
+    let incoming = Lines::default();
+    let limits = FinishStockLimits {
+        max_depth_mm: 0.6,
+        skin_mm: 0.2,
+        max_width_mm: 0.9,
+    };
+    let from = Point3::ZERO;
+    let to = Point3::X;
+    let line = Curve3::Line { from, to };
+    let refuses = || Err(());
+    assert!(incoming.check(line, Unit3::Z, limits, refuses).is_err());
+    incoming
+        .check(line, Unit3::Z, limits, || Ok::<_, ()>(()))
+        .unwrap();
+    assert!(incoming.check(line, Unit3::Z, limits, refuses).is_ok());
+    let reversed = Curve3::Line { from: to, to: from };
+    let split = Curve3::Line { from, to: to / 2.0 };
+    for different in [reversed, split] {
+        assert!(
+            incoming
+                .check(different, Unit3::Z, limits, refuses)
+                .is_err()
+        );
+    }
+    assert!(incoming.check(line, Unit3::X, limits, refuses).is_err());
+    for stricter in [
+        FinishStockLimits {
+            max_depth_mm: 0.5,
+            ..limits
+        },
+        FinishStockLimits {
+            skin_mm: 0.1,
+            ..limits
+        },
+        FinishStockLimits {
+            max_width_mm: 0.8,
+            ..limits
+        },
+    ] {
+        assert!(incoming.check(line, Unit3::Z, stricter, refuses).is_err());
+    }
+    let successor = Lines::default();
+    assert!(successor.check(line, Unit3::Z, limits, refuses).is_err());
 }

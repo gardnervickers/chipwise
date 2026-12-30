@@ -73,6 +73,7 @@ const MIN_FLOOR_CLEARANCE_MM: f64 = 0.005;
 /// The default fine stepdown in tool diameters: the shallow stepdown
 /// roughing used before it cut deep.
 const FINE_STEPDOWN_RATIO: f64 = 0.35;
+const SAME_LEVEL_MM: f64 = 1e-6;
 
 /// Only per-run dependencies. No path or timing data is stored in the objective.
 pub(super) struct Cutting<'a> {
@@ -92,7 +93,7 @@ pub(super) struct Recipe<'a> {
 pub(super) enum ScheduledSource {
     Refinement { slab: usize, kind: RefinementKind },
     Base { slab: usize },
-    StepUp,
+    StepUp { from_spacing: bool },
 }
 
 impl ScheduledSource {
@@ -220,7 +221,7 @@ pub(super) fn resolve<'a>(
     use chipwise_cam::spec::adaptive::{LABEL, OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
     let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
     let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
-    use chipwise_cam::spec::settings::{PREPARED_START, REQUIRE_PREPARED_START};
+    use chipwise_cam::spec::settings::{FINE_STEPDOWN, PREPARED_START, REQUIRE_PREPARED_START};
     let required = flag(
         parameter(REQUIRE_PREPARED_START.native),
         REQUIRE_PREPARED_START.label,
@@ -297,8 +298,17 @@ pub(super) fn resolve<'a>(
     }
     // A deep stepdown leaves stairs on a sloped wall. Levels between
     // fill them in from below, as the shallow default stepdown did.
-    let fine_stepdown = parameter("fine_stepdown_mm")
-        .as_f64()
+    let fine = input
+        .operation
+        .resolved(FINE_STEPDOWN.native)
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|step| step.is_finite() && *step > 0.0)
+                .ok_or("Fine step-up spacing must be a positive number in mm.")
+        })
+        .transpose()?;
+    let fine_stepdown = fine
         .or_else(|| {
             input
                 .tool
@@ -876,7 +886,11 @@ impl Recipe<'_> {
                             .map(|section| Scheduled {
                                 level,
                                 section,
-                                source: ScheduledSource::StepUp,
+                                source: ScheduledSource::StepUp {
+                                    from_spacing: !floors
+                                        .iter()
+                                        .any(|floor| (*floor - level.depth).abs() <= SAME_LEVEL_MM),
+                                },
                             })
                             .map_err(|error| schedule_failure(ctx, error))
                     })
@@ -2163,8 +2177,7 @@ fn step_ups(
     scheduled: usize,
 ) -> Result<Vec<(f64, Vec<RoughingLevel>)>, &'static str> {
     const OVER_BUDGET: &str =
-        "Roughing exceeds 10,000 levels. Increase the fine stepdown or split the operation.";
-    const SAME_MM: f64 = 1e-6;
+        "Roughing exceeds 10,000 levels. Increase Fine step-up spacing or split the operation.";
     let mut remaining = MAX_LEVELS.checked_sub(scheduled).ok_or(OVER_BUDGET)?;
     let mut ups = Vec::new();
     for level in base {
@@ -2182,14 +2195,14 @@ fn step_ups(
                 floors
                     .iter()
                     .copied()
-                    .filter(|&z| z > lower + SAME_MM && z < upper - SAME_MM),
+                    .filter(|&z| z > lower + SAME_LEVEL_MM && z < upper - SAME_LEVEL_MM),
             )
             .collect();
         if depths.is_empty() {
             continue;
         }
         depths.sort_by(f64::total_cmp);
-        depths.dedup_by(|a, b| *a - *b <= SAME_MM);
+        depths.dedup_by(|a, b| *a - *b <= SAME_LEVEL_MM);
         remaining = remaining.checked_sub(depths.len()).ok_or(OVER_BUDGET)?;
         let tops = depths[1..].iter().chain([&upper]);
         let levels = depths
@@ -2433,7 +2446,7 @@ mod tests {
         assert!(step_ups(&base, Some(0.001), &[], base.len() + 1).is_err());
         for fine in [1e-30, f64::MIN_POSITIVE] {
             let error = step_ups(&base, Some(fine), &[], base.len()).unwrap_err();
-            assert!(error.contains("fine stepdown"), "{error}");
+            assert!(error.contains("Fine step-up spacing"), "{error}");
         }
     }
 

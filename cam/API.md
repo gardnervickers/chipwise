@@ -388,6 +388,54 @@ signed `bottomZ` in the operation frame. Read `resolvedTargets.axialSites` and
 `resolvedTargets.axialOmissions` for the result. Preserve the authored rule
 on save so the next resolution can evaluate it again.
 
+For Thread mill, an axial role with `bossFaces` also accepts one explicit
+outward cylindrical wall in Faces mode. A complete STEP cylinder defines
+the **major** diameter. Prepare stock to that diameter first. Set the
+**root** diameter and pitch explicitly. For example, on a Ø28 mm boss
+with at least 4 mm of free wall, a left-hand single-start cut could use
+
+```json
+{"kind":"threadMill","toolId":"tm3","targets":{"faces":[0]},"params":{"threadMinor":27.4,"pitch":1,"threadHand":"left","threadDirection":"bottom_up","radialPasses":2,"springPasses":1,"heights":{"bottom":{"from":"holeTop","offset":-3.5}}}}
+```
+
+Use the actual face ID. Native overrides are `thread_minor_mm`, `pitch_mm`,
+`thread_hand`, `thread_direction`, `radial_passes` and `spring_passes`.
+The top rim and Bottom height bound tool-tip travel in the operation frame.
+Leave at least the finish tolerance above any shoulder for runout. The head approaches and leaves
+on tangent semicircles outside the root orbit. The default clockwise-spindle
+climb direction on a boss is top-down for right hand and bottom-up for left.
+The side follows the picked face. Clear the external root setting for a bore.
+Rims and automatic hole selections remain internal only.
+
+External cuts require a single-point mill with a documented pitch range
+and a full turn or more. Split
+or interrupted walls, taper and multiple starts are unsupported. Incoming
+stock is sampled at the crest. Replay models the cutting head envelope,
+so inspect thread form, pitch diameter, runout and fit independently.
+
+For Drill and Peck drill, choose G73 or G83 under Passes to schedule pecks.
+
+```json
+{"params":{"cycle":"G73","peck":3,"peckReduction":0.75,"minimumPeck":1.5,"fullRetractEvery":2,"breakthroughBand":2.25,"breakthroughFeed":75}}
+```
+
+In this example each site advances 3, 2.25, 1.5, 1.5… mm from its linked
+feed plane, shortening the last step to hit the programmed tip depth. A
+positive reduction requires a positive minimum no greater than the first
+step. A positive whole interval replaces the cycle's withdrawal pattern
+with full returns to the feed plane every N pecks and short lifts between
+them. Full returns rapid back to 0.254 mm above the previous depth, limited
+to half the first step. G83 uses this distance for short lifts too. G73
+keeps its chip-break lift. Blank or zero reduction and interval keep
+the fixed cycle when no breakthrough feed is specified.
+
+`breakthroughBand` and `breakthroughFeed` together set a separate feed in
+mm/min for the final length of tip travel in mm, including re-entries into
+that range. The band must fit between every hole mouth and its final tip
+depth. It also works on a single G81 stroke. Breakthrough in Heights
+controls extra distance separately. Custom schedules use explicit motion,
+require a cycle without dwell and allow up to 100,000 pecks per operation.
+
 A face picked for Face stock sets the facing level. Passes cover that face and run out over the stock around it, standing off any part material above the level. Only the stock connected to the picked face is faced.
 
 Under Clear material, choose **Adaptive Roughing** (client kind `adaptive`).
@@ -403,7 +451,19 @@ percentage of the cutter diameter. An operation limit takes precedence over
 keeps its requested value and includes `limitedToMm`. Adaptive Roughing also
 limits the radial width of a one-sided climb cut to the tool radius. When
 that limit governs, the readout includes `limitedBy: "oneSidedClimb"`.
-Helical entry has separate constraints. Set `params.traversal`
+Helical entry has separate constraints. Set `params.fineStepdown` to a
+positive distance in millimetres to limit the vertical spacing of step-up
+cuts that trim stock stairs after the main cuts. `params.stepdown` still
+limits the main cuts. A fine stepdown at or above the main stepdown adds no
+regular step-ups. Model floors and accessible hole mouths still set their
+own stops. Narrowing pockets can receive independent top-down entry and
+reach cuts. For a generated toolpath with an explicit fine stepdown,
+`readouts.roughingFineStepUpLevels` counts the spacing-driven levels
+that emitted cuts. Use `{"reset":["fineStepdown"]}` to restore the automatic
+value of 35% of the cutter diameter. The native override is
+`fine_stepdown_mm`.
+
+Set `params.traversal`
 to `levelFirst` (default), `depthFirst`, or `compare` to select the
 [roughing order](../docs/kernel.md#adaptive-roughing).
 For `depthFirst` and `compare`, `readouts.roughingOrder` counts groups of
@@ -433,6 +493,35 @@ wall pass with tangent arc leads. The default is 0.15 mm, capped at half the
 tool-center orbit radius. Set it to zero to omit the separate finish pass.
 `leaveWalls` and `leaveFloors` set stock remaining after machining.
 
+For Rotary finish (`rotary_finish`), `params.rotaryExtent` accepts `picked`,
+`full_turn` or `sector`. The sector limits **surface contact** on one
+uninterrupted outside STEP cylinder. Its axis must be parallel to the
+table axis and enclose that axis within the cylinder. Pick the cylinder
+without a separate boundary. For example, this edits the passes on an
+already selected face.
+
+```json
+{"params":{"rotaryExtent":"sector","sectorStart":350,"sectorEnd":10,
+           "sectorSense":"increasing","rotaryLayout":"around","linking":"zigzag"}}
+```
+
+Both angles are required in degrees from −360 to 360. Zero faces the spindle
+at setup home. Positive angles follow the right-hand rule about the positive
+table axis in part coordinates. This example crosses zero over 20°.
+`decreasing` instead selects the other 340°. To traverse the same 20° in
+reverse, swap the ends and choose `decreasing`. Equal directions modulo a
+turn are ambiguous and refused. Use `full_turn` for a complete revolution.
+The native keys are `rotary_extent`, `sector_start_deg`, `sector_end_deg`
+and `sector_sense`. The default sense is `increasing`.
+
+The direction chooses the first arc for `around` or the order of lines for
+`along`. `linking` separately controls alternating or one-way strokes.
+Use a ball, bull or flat mill and keep both axial band ends on the cylinder.
+The tool centre, flutes and stock removal can extend past the angular limits
+even with zero extra contact run-off. Allow space for the cutter footprint.
+Eccentricity and contact offset change the table motion required to touch
+an edge. Inspect the posted program and stock before release.
+
 Wrapped Pocket accepts several cylindrical floors about the same rotary axis
 in `targets.faces`. Each floor keeps its own boundary, angular extent and
 bottom radius, including across the zero angle. The wrap radius is the
@@ -443,6 +532,131 @@ and two half-round ends is cut as one region. A cutter that just fits the
 slot cannot also leave positive stock on both walls.
 
 `targetsAuthored` distinguishes an explicit request, including an intentional clear, from the absence of a request. Send `{"targets":{"empty":true}}` to clear the primary selection. Include any independent limits to keep. The operation waits for geometry even if its method supports whole-part scope. The saved job keeps the selection once, in `engine.operations[].targets`. Parallel, waterline and scallop finishes report their contact faces in `planFaces` when resolved.
+
+### Guided ball finishing
+
+Choose **Finish faces → Guided finish** (client `guided`, native
+`guided_finish`). Pick the continuous surface in `targets.faces` and two
+ordered STEP edge chains in `targets.chains`. Both must be open on opposite
+sides of the strip or closed and nested. Chains can contain unequal numbers
+of edges. The tool axis is fixed by the setup or the operation index. All
+selected faces must face the tool and support a single projected surface.
+Split the selection at holes, folds and inaccessible areas.
+
+On a curved face the current nominal mesh deflection must fit the
+tessellation share of the finishing budget. A refusal gives the current
+and required limits. Use **Model → Mesh precision** to compare and apply
+a finer import. For example, a 0.020 mm scallop with 0.010 mm finishing
+tolerance allows 0.003 mm nominal mesh deflection. A planar face has no
+normal chord error, so it keeps its existing mesh.
+
+Rows advance from the first guide to the second. **Swap guides** reverses
+that progression. The first guide fixes the zigzag start. The planner pairs
+projected lengths, aligns open ends or closed seams automatically and
+refuses ambiguous pairings. Pick a ball mill. Use `stepover` in mm as a
+ceiling on sampled transverse spacing at the contact and ball center.
+The first and last rows sit half a spacing inside the guides. The cutter
+and connecting moves can extend outside them. If no clear entry exists,
+prepare an opening or enable **Allow cutting ramps** to let the planner
+check a material-removing entry.
+
+Optional `scallopHeight` in mm can tighten the spacing. The operation
+checks linked cutting sweeps at the guides, row contacts and between rows
+against the selected mesh and normal allowance. A missed sample refuses
+the operation. `readouts.guided` reports `rows`, `samples`, `maxSpacingMm`
+and `maxResidualMm` for the current plan. The check samples the linked
+motion before posting. It cannot bound the entire surface or account for
+STEP tessellation error, machine motion or deflection.
+
+### Groove behind a lip
+
+Choose **Mill slot → Groove** (`kind: "groove"`) with the tool axis normal
+to the floor. Prepare the opening first using a previous operation or a
+shaped stock body. Pick the flat **floor** or **underside of the lip** in
+`targets.faces`. The connected STEP walls determine the whole feature,
+including both sides of a straight through T-slot. An internal retaining
+groove takes a circular bore. A blind rail, external ring, taper, dovetail
+or sculpted undercut needs a different method.
+
+```json
+{
+  "kind": "groove", "setup": "top", "toolId": "keyseat",
+  "targets": {"faces": ["face-5"]},
+  "params": {"leaveWalls": 0.2, "leaveRoof": 0.15, "leaveFloors": 0.3,
+             "stepover": 0.75, "stepdown": 0.5}
+}
+```
+
+Use a square `slot_mill`. Its `diameter` and `flute_length` describe the
+head diameter and thickness. Enter `neck_diameter`, `neck_length` above
+the head, `shank_diameter`, stickout and holder dimensions in mm. Check the
+dimensions and recipe of a new cutter before assigning it. Automatic
+feed calculation is unavailable for this cutter. Load estimates sample
+the mounted profile and use end-mill cutting coefficients.
+The head must
+enter the bore and return to its centre before withdrawal. On a through
+rail it descends beyond one end of the stock and runs clear at the other.
+The neck, shoulder and holder must clear the work over the entire path.
+
+The cutting feed applies to radial infeed and grooving. Plunge / ramp
+sets the feed on non-rapid connections through the access opening.
+The three allowances are independent distances in mm to the back wall,
+underside of the lip and floor. Stepover limits the spacing of successive
+radial tracks. Stepdown limits the axial shift between bands. Every pass
+uses the full head thickness. A head wider than the prepared rail mouth
+makes a centred first cut through both shoulders. No axial cut opens a
+passage for the head. Keep the cutter fixed in the setup or lock a rotary
+index for the operation.
+
+### Constant-width slots
+
+Use Slot geometry (`params.slotGuideMode`) to choose the interpretation.
+`outline` uses a keyway outline or a recognized slot. `centerline` takes one
+directed chain and a positive `slotWidth` in mm. `rims` measures the normal
+spacing of two compatible chains and reports it in
+`readouts.slot.widthsMm`. Clear `slotWidth` when switching to rims. The
+first rim sets direction and seam. The second may run backwards, divide
+a line or arc differently, or start elsewhere on a closed loop.
+
+Pick planar STEP chains in `targets.chains` or draw in `targets.slotGuides`.
+Each drawn vertex is `[x,y,bulge]` in operation XY from the setup origin.
+A zero bulge gives a line. A circular arc uses the tangent of a quarter
+of its signed sweep angle, positive counterclockwise. The editor displays
+degrees. The last point has zero bulge. Repeat the first XY to close a
+loop. Use two or more arcs for a circle. This example cuts a 4 mm wide
+annular channel with a 6 mm radius island and a floor 1 mm below stock top.
+
+```json
+{
+  "targets": {
+    "slotGuides": [
+      [[10,0,1],[-10,0,1],[10,0,0]],
+      [[6,0,-1],[-6,0,-1],[6,0,0]]
+    ]
+  },
+  "params": {
+    "slotGuideMode":"rims",
+    "heights":{"bottom":{"from":"stockTop","offset":-1}},
+    "leaveWalls":0,
+    "leaveFloors":0
+  }
+}
+```
+
+Set the bottom in Heights for drawings. For STEP, check the picked height
+or inferred floor and override it as needed. For open chains set both
+`slotStartEnd` and `slotFinishEnd`. Each `round` endpoint is a cap centre.
+A `square` wall is at the endpoint and needs a tangent straight approach
+at least half the width long. The tool leaves its radius in the corners.
+Use `open` only for a clear mouth. It extends the cut along the tangent
+to beyond the stock. Omit both settings on a loop.
+
+Join lines and circular arcs tangentially. Both walls must survive without
+folds, crossings or collapsing radii. Each layer opens at full tool width.
+A smaller flat end mill expands to both walls and cleans the ends. The
+tool must fit after both wall allowances. Use an area strategy for changing
+widths or a limited initial bite. Incomplete drawings are editable and
+produce no cut.
 
 ### Geometry groups
 
@@ -631,6 +845,8 @@ and reports an `invalid_selection` refusal with a reset action in the inspector.
 
 - `height:{"bottom":-8,"top":-1}` selects an inclusive interval along operation Z. Either end can be omitted. The resolver tests contact height on contact-resolved motion and tip height on tip-only motion. `floorZ` remains the strategy's depth setting.
 - `slopeMin` and `slopeMax` are in degrees from horizontal in the operation frame. The planner uses the contact normal. Workbench shading estimates slope from mesh triangles.
+- For a steep to shallow transition, give Waterline and Parallel the same faces and tool axis. Match Waterline `slopeMin` to Parallel `slopeMax`, for example 35°. Set Parallel `crossover` (native `crossover_mm`) to let its contacts extend up to that distance in mm onto the steep side. The distance follows connected front-facing mesh facets from their shared slope edges. Sampling and trimmed rows can leave less overlap. Cutter footprints and links can extend beyond the contact band. Use a slope below 90°, leave openings unfilled, and use face exclusions without a chart boundary, height range or volume exclusion. A missing transition or unsupported selection refuses. Zero or unset keeps ordinary slope selection.
+- The machining target reports the starting slope and maximum crossover. The operations are independent. A matching Waterline pass, coverage across the seam and achieved crest are all unchecked. A refusal on one operation can still leave the other available to post. Inspect omissions and verify stock.
 - `avoid:[{"name":"Step wall","faces":["face-17"],"clearance":2}]` keeps cutting surfaces clear of the named part faces. Clearance is in millimetres and defaults to zero, which still excludes touching. The native `geometry` form accepts `{"faces":[17]}`, `{"volume":<closed part-frame TriMesh>}` for whole-assembly clearance, or `{"boundary":{"contour":<closed operation-XY Contour2>,"tool":"exterior_only"}}` for a chart-space exclusion on cutting passes. All zones and applicable job fixtures apply together.
 - Generated finishing operations report `readouts.trimmed` with counts for `boundary`, `avoid`, `faces`, `height` and `slope`. These count resolver rejections of sampled poses or connecting chords. The `boundary` count includes chart-region exclusions from avoid zones. The `avoid` count is for 3D avoid checks, which can also refuse the entire operation. A zero is possible when pass generation already clipped the input. Counts depend on sampling and do not measure removed area or toolpath length.
 - Selected Parallel, Waterline and Scallop can also report

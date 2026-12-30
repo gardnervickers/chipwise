@@ -68,6 +68,26 @@ pub struct RotaryRoughIntent {
     pub allowance_mm: f64,
 }
 
+/// Directed range of surface contact angles about the operation's rotary axis.
+/// Zero points towards the spindle at setup home. A full turn is a different
+/// extent. Sweep is nonzero and strictly less than one turn in magnitude.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RotarySector {
+    pub start_rad: f64,
+    pub sweep_rad: f64,
+}
+
+impl RotarySector {
+    /// The same interval in increasing chart millimetres on a single branch.
+    pub(crate) fn increasing(self, radius: f64) -> [f64; 2] {
+        let start = self.start_rad + self.sweep_rad.min(0.);
+        [
+            start.rem_euclid(std::f64::consts::TAU) * radius,
+            self.sweep_rad.abs() * radius,
+        ]
+    }
+}
+
 /// Finish a band of the part defined by the selected surfaces. Axial
 /// zig-zag passes can also restrict cutting contact to those surfaces and
 /// follow an independent boundary.
@@ -77,6 +97,10 @@ pub struct RotaryFinishIntent {
     pub band: RotaryBandIntent,
     /// A full turn was selected independently of the picked faces' span.
     pub full_turn_requested: bool,
+    /// Independent of the face span and zigzag linking. Tangency is bounded,
+    /// while the cutter body may overhang either angular edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_sector: Option<RotarySector>,
     /// Start and sweep in chart mm, excluding run-off. None is one turn.
     /// The projected boundary and the selected faces keep their own identity.
     pub sector_mm: Option<[f64; 2]>,

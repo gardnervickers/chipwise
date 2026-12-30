@@ -45,6 +45,10 @@ pub(super) const SURFACE_COMMON: &[&Setting] = fields!(
     &[&MACHINE_OVER_OPENINGS, &STOCK_TO_LEAVE],
     super::FINISH_LINKS
 );
+pub(super) const GUIDED_COMMON: &[&Setting] =
+    fields!(PROFILE_COMMON, &[&STOCK_TO_LEAVE], super::GUIDED_LINKS);
+pub(super) const GUIDED_FIELDS: &[&Setting] =
+    &[&SCALLOP_HEIGHT, &STEPOVER, &LINKING, &CUT_DIRECTION, &TOOL];
 pub(super) const SWARF_COMMON: &[&Setting] = &[
     &SPINDLE_RPM,
     &FEED,
@@ -107,9 +111,11 @@ pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[
     &BAND_END,
     &TOOL,
 ];
-// Extent stays out of the pane until a full turn plans in seconds: it still
-// runs the slow ring path.
 pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
+    &ROTARY_EXTENT,
+    &SECTOR_START,
+    &SECTOR_END,
+    &SECTOR_SENSE,
     &ROTARY_LAYOUT,
     &LINKING,
     &STEPOVER,
@@ -125,6 +131,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &RAMP,
     &ENGAGEMENT,
     &STEPDOWN,
+    &FINE_STEPDOWN,
     &STEPOVER,
     &ADAPTIVE_TRAVERSAL,
     &STAY_DOWN,
@@ -144,6 +151,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
+    &SLOT_GUIDE_MODE,
     &SLOT_WIDTH,
     &SLOT_START_END,
     &SLOT_FINISH_END,
@@ -202,6 +210,7 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &RA,
     &SLOPE_MIN,
     &SLOPE_MAX,
+    &CROSSOVER,
     &CUT_DIRECTION,
     &TOOL,
     &BOUNDARY,
@@ -321,14 +330,16 @@ const DRILL_STROKE_FIELDS: &[&Setting] = &[
     &FULL_DIAMETER_DEPTH,
     &TOOL,
 ];
-pub(super) const DRILL_FIELDS: &[&Setting] = fields!(&[&CYCLE, &PECK], DRILL_STROKE_FIELDS);
+pub(super) const DRILL_FIELDS: &[&Setting] = fields!(DRILL_SCHEDULE, DRILL_STROKE_FIELDS);
 pub(super) const SPOT_FIELDS: &[&Setting] = fields!(&[&CYCLE], DRILL_STROKE_FIELDS);
 // Tap taps; thread milling is its own entry in the picker.
 pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
     &THREAD_MAJOR,
+    &THREAD_MINOR,
     &PITCH,
+    &THREAD_HAND,
     &DEPTH,
     &THREAD_DIRECTION,
     &RADIAL_PASSES,
@@ -374,7 +385,7 @@ pub(super) const PENCIL_FIELDS: &[&Setting] =
 
 // These kinds use the inspector's known-fields fallback and native readouts.
 pub(super) const SWARF_FIELDS: &[&Setting] = &[&STEPDOWN, &CUT_DIRECTION, &LEAVE_WALLS, &TOOL];
-pub(super) const DRILLING_FIELDS: &[&Setting] = &[&CYCLE, &PECK, &DWELL, &TOOL];
+pub(super) const DRILLING_FIELDS: &[&Setting] = fields!(DRILL_SCHEDULE, &[&DWELL, &TOOL]);
 pub(super) const REAMING_FIELDS: &[&Setting] = &[&FLOOR_Z, &CYCLE, &DWELL, &TOOL];
 
 // Essential tiers follow the preferred keys. The inspector fills its three
@@ -645,6 +656,32 @@ pub(super) const WATERLINE: &[(&str, SettingOverride)] = &[
     ),
 ];
 
+// Zig-zag rows cut both ways, so only one-way rows take a direction.
+const ROW_DIRECTION: (&str, SettingOverride) = (
+    "cutDirection",
+    SettingOverride {
+        visible_when: Some(VisibleWhen::In {
+            key: "linking",
+            values: &["oneWay", "one-way"],
+        }),
+        ..STANDARD
+    },
+);
+const ROW_LINKING: (&str, SettingOverride) = (
+    "linking",
+    SettingOverride {
+        label: Some("Rows"),
+        default: Some(DefaultValue::Text("zigzag")),
+        ..STANDARD
+    },
+);
+pub(super) const GUIDED: &[(&str, SettingOverride)] = &[
+    SURFACE_PLUNGE,
+    SURFACE_RAMP,
+    SURFACE_RAMP_ANGLE,
+    ROW_DIRECTION,
+    ROW_LINKING,
+];
 pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
     SURFACE_PLUNGE,
     SURFACE_RAMP,
@@ -653,25 +690,8 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("ra", STANDARD),
-    // Zig-zag rows cut both ways, so only one-way rows take a direction.
-    (
-        "cutDirection",
-        SettingOverride {
-            visible_when: Some(VisibleWhen::In {
-                key: "linking",
-                values: &["oneWay", "one-way"],
-            }),
-            ..STANDARD
-        },
-    ),
-    (
-        "linking",
-        SettingOverride {
-            label: Some("Rows"),
-            default: Some(DefaultValue::Text("zigzag")),
-            ..STANDARD
-        },
-    ),
+    ROW_DIRECTION,
+    ROW_LINKING,
 ];
 
 pub(super) const STEEP_SHALLOW: &[(&str, SettingOverride)] = &[

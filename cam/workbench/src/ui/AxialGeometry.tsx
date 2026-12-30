@@ -154,7 +154,8 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
     else if (value === 'faces') save({mode:'faces', exclude:[]});
     else if (value !== mode) choose(value);
   };
-  const choices = [...MODES, {value:'all' as const, label:capability.scopeLabel ?? (scope.label || 'All holes')}]
+  const faceLabel = capability.bossFaces ? 'Hole or boss faces' : 'Hole Faces';
+  const choices = [...MODES.map(item => item.value === 'faces' ? {...item, label:faceLabel} : item), {value:'all' as const, label:capability.scopeLabel ?? (scope.label || 'All holes')}]
     .filter(({value}) => value === shownMode || capability.modes.includes(value) && (value !== 'points' || !op.orientation));
   const features = S.features.get(S.doc.opSetup.get(op.id));
   const byId = new Map(features?.map((feature) => [feature.id, feature]));
@@ -199,13 +200,14 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
       <Select id={`${ids}-mode`} value={shownMode} choices={shownMode === 'savedScope' ? [...choices, {value:'savedScope', label:'Saved scope'}] : choices} onPick={selectMode} disabled={disabled} /></div>
     {(shownMode === 'all' || shownMode === 'savedScope') && shown.resolvedTargets?.scopeSummary && <p class="note">{shown.resolvedTargets.scopeSummary}</p>}
     {shownMode === 'faces' && <>
-      <div class="geo-sel"><span class="label">{same ? 'Seed holes' : 'Hole Faces'}</span><div class="acts">
+      {capability.bossFaces && !same && <p class="note">For an external thread, pick one complete cylindrical boss wall. Set the external root diameter and pitch in Passes. Leave clearance above the shoulder in Heights. Rim picks and hole matching apply to bores.</p>}
+      <div class="geo-sel"><span class="label">{same ? 'Seed holes' : faceLabel}</span><div class="acts">
         <button type="button" class="btn small" disabled={disabled || !editableMode} aria-pressed={picking && !pickingRims} onClick={() => pickSeeds(axialFacePick)}>
           {picking && !pickingRims ? 'Done' : 'Pick faces'}</button>
         {capability.rimEdges && <button type="button" class="btn small" disabled={disabled || !editableMode} aria-pressed={pickingRims} onClick={() => pickSeeds(axialRimPick)}>
           {pickingRims ? 'Done picking rims' : 'Pick rims'}</button>}
       </div></div>
-      {seeds.length > 0 && <AxialRows op={op} rows={seeds} label={same ? 'Seed holes' : 'Hole faces'} disabled={disabled}
+      {seeds.length > 0 && <AxialRows op={op} rows={seeds} label={same ? 'Seed holes' : capability.bossFaces ? faceLabel : 'Hole faces'} disabled={disabled}
         onRemove={removeSeed} />}
       {capability.modes.includes('sameDiameter') && <Check checked={same} disabled={disabled}
         onChange={(on) => save({mode:on ? 'sameDiameter' : 'faces'})}>Select Same Diameter</Check>}

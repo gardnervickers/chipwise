@@ -13,6 +13,8 @@
 
 mod edges;
 mod removal;
+mod rising;
+pub use rising::Receiver;
 
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -65,6 +67,8 @@ pub enum SkipReason {
     CutterMismatch,
     /// The offset collapsed before reaching the requested path.
     OffsetCollapse,
+    /// Reserved for the cutter footprint at an open end of a usable stroke.
+    ProtectedEnd,
     /// No stroke remains between the two protected ends of an open edge.
     TooShort {
         /// Length of the compensated path before trimming.
@@ -113,6 +117,8 @@ pub struct Chamfer {
     selection: Selection,
     source_target: Target,
     generated: Mutex<Generated>,
+    receivers: BTreeMap<String, Receiver>,
+    planar_reserve: f64,
     protect_sharp_caps: bool,
     local_sweeps: bool,
     guide_edges: BTreeMap<String, (usize, bool)>,
@@ -136,10 +142,27 @@ impl Chamfer {
             selection,
             source_target,
             generated: Mutex::new(Generated::default()),
+            receivers: BTreeMap::new(),
+            planar_reserve: 0.,
             protect_sharp_caps: false,
             local_sweeps: false,
             guide_edges: BTreeMap::new(),
         }
+    }
+
+    /// Leave the host's radial mesh reserve on unproved paths. Proved paths
+    /// intersect their two analytic supports directly. All paths undergo
+    /// the same subsequent protected-part and assembly checks.
+    pub fn with_planar_reserve(mut self, mm: f64) -> Self {
+        self.planar_reserve = mm;
+        self
+    }
+
+    /// Supply the analytic upper support of each proved sharp edge. The projected
+    /// wall is still directed with retained material on the left.
+    pub fn with_receivers(mut self, receivers: BTreeMap<String, Receiver>) -> Self {
+        self.receivers = receivers;
+        self
     }
 
     /// Leave room for the cutter footprint at the ends of an open sharp-edge
@@ -241,6 +264,9 @@ impl Chamfer {
         notes: &mut Vec<SkipNote>,
     ) -> Result<Vec<(Seg2, Placement)>, PlanError> {
         validate(ctx, &self.settings, &self.edges)?;
+        if !self.planar_reserve.is_finite() || self.planar_reserve < 0. {
+            return Err(error(ctx, None, "Invalid radial mesh reserve."));
+        }
         if self.edges.is_empty() {
             return Ok(Vec::new());
         }
@@ -254,6 +280,11 @@ impl Chamfer {
         }
         let mut ready = Vec::new();
         for edge in &self.edges {
+            let reserve = match self.receivers.get(&edge.id) {
+                Some(receiver) if !receiver.is_level() => continue,
+                Some(_) => 0.,
+                None => self.planar_reserve,
+            };
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             if let Target::Faces(faces) = &self.source_target
                 && !edge.faces.iter().any(|face| faces.contains(face))
@@ -263,7 +294,7 @@ impl Chamfer {
             let width = edge
                 .modeled
                 .map_or(self.settings.width, |bevel| bevel.width);
-            if self.settings.stock_to_leave >= width {
+            if self.settings.stock_to_leave + reserve >= width {
                 continue;
             }
             let Some((cone, depth, cut)) = cones.iter().find_map(|cone| {
@@ -281,6 +312,7 @@ impl Chamfer {
                 offset: cut.offset,
                 top: edge.top,
                 width,
+                reserve,
                 depth,
                 tip_below_wall: cut.tip_below_wall,
                 slope: cone.slope,
@@ -325,7 +357,7 @@ impl Chamfer {
                 }
                 continue;
             }
-            let width = placement.width - self.settings.stock_to_leave;
+            let width = placement.width - (self.settings.stock_to_leave + placement.reserve);
             let steps = (width / self.settings.max_pass_width.unwrap_or(width)).ceil();
             if steps > 4096.0 || steps * paths.len() as f64 + passes.len() as f64 > 100_000.0 {
                 return Err(error(
@@ -413,6 +445,7 @@ impl Chamfer {
                 }
             }
         }
+        self.rising(ctx, notes, &mut passes, None)?;
         Ok(passes)
     }
 }
@@ -427,7 +460,13 @@ impl Pattern for Chamfer {
         ctx: &PatternCtx<'_>,
     ) -> Result<chipwise_geom::removal::RemovalVolumes, PlanError> {
         let ready = self.prepared_edges(ctx, &mut Vec::new())?;
-        removal::volumes(ctx, ready)
+        let mut volumes = removal::volumes(ctx, ready)?;
+        if !self.receivers.is_empty() {
+            let mut cells = Vec::new();
+            self.rising(ctx, &mut Vec::new(), &mut Vec::new(), Some(&mut cells))?;
+            volumes.extend(chipwise_geom::removal::RemovalVolumes::new(cells));
+        }
+        Ok(volumes)
     }
 
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
@@ -459,6 +498,7 @@ impl Pattern for Chamfer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
+    reserve: f64,
     offset: f64,
     top: f64,
     width: f64,

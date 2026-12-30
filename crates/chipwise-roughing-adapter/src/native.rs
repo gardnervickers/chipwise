@@ -152,7 +152,19 @@ impl NativeAdapter {
                     planned = planned.with_roughing_vise_limit();
                 }
                 match gaps {
-                    Some(GapReport::Generated { gaps, used, floor_note, opening }) => {
+                    Some(GapReport::Generated {
+                        gaps,
+                        used,
+                        floor_note,
+                        opening,
+                        fine_step_up_levels,
+                    }) => {
+                        if op
+                            .resolved(chipwise_cam::spec::settings::FINE_STEPDOWN.native)
+                            .is_some()
+                        {
+                            planned = planned.with_roughing_step_ups(fine_step_up_levels);
+                        }
                         if let Some(start) = opening {
                             planned = planned.with_roughing_start(start);
                         }
@@ -177,6 +189,7 @@ enum GapReport {
         used: TraversalUse,
         floor_note: Option<String>,
         opening: Option<adaptive::StartUse>,
+        fine_step_up_levels: usize,
     },
     NoCuts(Vec<AdaptiveGap>),
 }
@@ -310,6 +323,7 @@ struct CutProgress {
     opening: Option<adaptive::StartUse>,
     passes: usize,
     withheld: usize,
+    fine_step_up_levels: usize,
     cut_depths: Vec<u64>,
     cut_above: Vec<Vec<Point>>,
     /// Stock below which an earlier pass could not arrive.
@@ -641,6 +655,7 @@ impl LivePattern<'_> {
             used,
             floor_note,
             opening: progress.opening,
+            fine_step_up_levels: progress.fine_step_up_levels,
         });
         Ok(prepared.stream)
     }
@@ -1483,6 +1498,12 @@ impl LivePattern<'_> {
             );
             prepared.add_gaps(&self.recipe.goal.frame, gaps.chain(uncut));
             if driven.passes > 0 {
+                if matches!(
+                    scheduled.source,
+                    inputs::ScheduledSource::StepUp { from_spacing: true }
+                ) {
+                    progress.fine_step_up_levels += 1;
+                }
                 progress.cut_depths.push(level.depth.to_bits());
                 progress.cut_above = level.section.stock_polylines.clone();
             }

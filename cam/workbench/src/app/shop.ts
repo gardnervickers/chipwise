@@ -205,8 +205,10 @@ export function addToJob(sec: any, record: any) {
 export function createTool(sec: any, record: any, then?: (id: string, job: any) => void) {
   if (!S.job || sec?.write?.route !== 'tool') return;
   const toolId = `tool-${Date.now().toString(36)}`;
+  const types = S.drawer?.types;
+  const draft = types?.length === 1 ? sec.newByType?.[types[0]] : null;
   void enqueue(sec.new ?? 'New', async (id) => {
-    const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : {name:'New tool', type:'end_mill', diameter:6});
+    const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : draft ?? {name:'New tool', type:'end_mill', diameter:6});
     S.shop.sel[sec.id] = toolId;
     then?.(toolId, result?.job ?? S.job);
     return result;

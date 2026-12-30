@@ -588,7 +588,16 @@ fn cell_bound(
                     .map(|(rho, z)| cylinder.meridian_signed_distance(rho, z))
                     .fold(f64::NEG_INFINITY, f64::max)
             } else {
-                let radial = rho - cylinder.radius_mm();
+                let mut radial = rho - cylinder.radius_mm();
+                if cylinder.inner_radius_mm() > 0.0 {
+                    // Every axis point of the tool slab projects onto this
+                    // radial segment. Bound its *least* distance from the
+                    // cylinder axis, then pay the full cutting radius.
+                    let a = from.cross(axis);
+                    let b = to.cross(axis);
+                    let least = a.length().max(b.length()) - (b - a).length() - cell.radius;
+                    radial = radial.max(cylinder.inner_radius_mm() - least.max(0.));
+                }
                 let axial = from
                     .dot(axis)
                     .max(to.dot(axis))
@@ -752,6 +761,46 @@ mod tests {
         for (x, z) in [(0.3, -2.), (0., -3.25), (3., -2.)] {
             let report = gouge(&scene, &tool, pose(x, z), tol).unwrap();
             assert!(report.gouging && report.depth > tol, "{report:?}");
+        }
+    }
+
+    #[test]
+    fn annular_motion_cannot_cross_the_protected_core() {
+        let part = box_mesh(Point3::new(-6., -6., -5.), Point3::new(6., 6., 0.));
+        let tool = Cutter::new(CutterShape::Flat { diameter: 1. }, 1.).unwrap();
+        let pose = |x| ToolPose {
+            tip: Point3::new(x, 0., -2.),
+            axis: Unit3::Z,
+        };
+        let cut = LinearMove::for_gouge(pose(-4.), pose(4.), &tool).unwrap();
+        let solid = RemovalCylinder::new(Point3::ZERO, Unit3::Z, 3., 5.).unwrap();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("target", &part, 0., 0.).unwrap();
+        for (permission, allowed) in [(solid, true), (solid.with_inner_radius(3.).unwrap(), false)]
+        {
+            scene.set_authorized_removal(chipwise_geom::removal::RemovalVolumes::from_cylinders(
+                vec![permission],
+            ));
+            let report = swept_gouge(
+                &scene,
+                &tool,
+                &cut,
+                SweepOptions {
+                    tolerance: 0.05,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                matches!(report.status, SweepStatus::Clear),
+                allowed,
+                "{report:?}"
+            );
+            assert_eq!(
+                gouge(&scene, &tool, pose(0.), 0.05).unwrap().gouging,
+                !allowed
+            );
+            assert!(!gouge(&scene, &tool, pose(4.), 0.05).unwrap().gouging);
         }
     }
 

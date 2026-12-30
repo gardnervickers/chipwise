@@ -2338,6 +2338,9 @@ pub fn has_explicit_targets(targets: &Value) -> bool {
         || targets["traceGuide"]
             .as_array()
             .is_some_and(|points| !points.is_empty())
+        || targets["slotGuides"]
+            .as_array()
+            .is_some_and(|guides| !guides.is_empty())
         || targets["chainSource"].is_string()
         || [
             "faces",
@@ -2573,7 +2576,9 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
     for (key, value) in &edit.params {
         // Selection limits are inputs to the planner even when malformed or
         // unsupported. Dropping one here could generate an unrestricted cut.
-        if is_finish_setting(client_param(key)) {
+        if is_finish_setting(client_param(key))
+            || op.kind == OpKind::Thread && fields::unsupported_thread_setting(key)
+        {
             op.overrides.insert(key.clone(), value.clone());
             continue;
         }

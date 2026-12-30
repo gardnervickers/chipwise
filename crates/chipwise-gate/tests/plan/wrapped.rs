@@ -10,7 +10,7 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedPocket, pocket};
-use chipwise_toolpath::Span;
+use chipwise_toolpath::{MoveKind, Span};
 use chipwise_tools::ToolKind;
 
 use super::{cut_spans, operation, tool};
@@ -54,6 +54,7 @@ fn part() -> Case {
         "gate/wrapped-pocket",
         "Bar with a radial-walled pocket",
         &angles,
+        |x, _| x,
         |lo, hi, j| lo >= POCKET_U[0] && hi <= POCKET_U[1] && j < POCKET_STEPS as usize,
         |lo, hi, j| {
             lo >= POCKET_U[0] + 2.0
@@ -72,6 +73,7 @@ fn grooved() -> Case {
         "gate/wrapped-groove",
         "Bar with a groove around it",
         &angles,
+        |x, _| x,
         |lo, hi, _| lo >= GROOVE_U[0] && hi <= GROOVE_U[1],
         |lo, hi, _| lo >= GROOVE_U[0] + 2.0 && hi <= GROOVE_U[1] - 2.0,
     )
@@ -84,6 +86,7 @@ fn bar(
     id: &str,
     name: &str,
     angles: &[f64],
+    station: impl Fn(f64, f64) -> f64,
     pocket_cell: impl Fn(f64, f64, usize) -> bool,
     core_cell: impl Fn(f64, f64, usize) -> bool,
 ) -> Case {
@@ -92,7 +95,8 @@ fn bar(
     let core_cell = |i: usize, j: usize| core_cell(stations[i], stations[i + 1], j);
     let radius = |i: usize, j: usize| if pocket_cell(i, j) { FLOOR } else { RADIUS };
     let at = |i: usize, j: usize, r: f64| {
-        Vec3::new(stations[i], 0.0, 0.0) + r * radial(angles[j % angles.len()])
+        let angle = angles[j % angles.len()];
+        Vec3::new(station(stations[i], angle), 0.0, 0.0) + r * radial(angle)
     };
     let mut vertices = Vec::new();
     let mut triangles = Vec::new();
@@ -452,4 +456,114 @@ fn wrapped_groove_runs_all_the_way_around() {
             "no flank pass at the wall at X{wall}"
         );
     }
+}
+
+#[test]
+fn wrapped_wavy_groove_finishes_both_flanks_across_the_seam() {
+    const FLUTE_LENGTH: f64 = 6.0;
+    const FLANK_TOLERANCE: f64 = 0.02;
+    let wave = |angle: f64| 0.9 * (2.0 * angle).sin();
+    let angles: Vec<_> = (0..GROOVE_STEPS)
+        .map(|j| TAU * f64::from(j) / f64::from(GROOVE_STEPS))
+        .collect();
+    let mut case = bar(
+        "gate/wrapped-wavy-groove",
+        "Cylinder with a full-turn wavy groove",
+        &angles,
+        |x, angle| {
+            if (6.0..=18.0).contains(&x) {
+                x + wave(angle)
+            } else {
+                x
+            }
+        },
+        |lo, hi, _| lo >= GROOVE_U[0] && hi <= GROOVE_U[1],
+        |lo, hi, _| lo >= GROOVE_U[0] + 2.0 && hi <= GROOVE_U[1] - 2.0,
+    );
+    let frame = WrapFrame::from_face(&case.part, FaceId(OUTER), Unit3::Z).unwrap();
+    // A wave in the two trim loops leaves the floor on one cylinder.
+    let loops = GROOVE_U.map(|wall| {
+        angles
+            .iter()
+            .map(|&angle| Vec3::X * (wall + wave(angle)) + FLOOR * radial(angle))
+            .collect()
+    });
+    let floor = frame.floor_loops(&loops, 0.01).unwrap();
+    assert!(floor.around);
+    assert!((floor.level - (FLOOR - RADIUS)).abs() < 1e-9);
+    let pattern = WrappedPocket {
+        region: floor.region,
+        around: floor.around,
+        ..pocket_pattern()
+    };
+    let run = |case: &Case| {
+        let mut op = operation(case, "wavy-groove", frame.chart(), &pattern, &SolverAxes);
+        op.allowance = 0.0;
+        op.depth = floor.level;
+        GateRun::run(&slice_for(case, &op, "xyza-table", "linuxcnc-pivot"))
+    };
+    let report = run(&case);
+    assert!(report.failure.is_none(), "{:?}", report.failure);
+    assert_eq!(report.metrics.unwrap().gouge_max_mm, 0.0);
+
+    // At the seam and around the turn, intersect the actual cutting
+    // cylinders with lines parallel to X above the floor. The extreme
+    // X coordinates must reach both walls without crossing them.
+    let mut sections: Vec<_> = (0..144)
+        .map(|i| {
+            let angle = TAU * f64::from(i) / 144.0;
+            let probe = (FLOOR + 0.75) * radial(angle);
+            (angle, probe, [f64::INFINITY, f64::NEG_INFINITY])
+        })
+        .collect();
+    let path = report.canonical.unwrap();
+    for span in cut_spans(&path) {
+        let Span::Simultaneous { samples, .. } = span else {
+            continue;
+        };
+        for pair in samples
+            .windows(2)
+            .filter(|pair| pair[1].kind == MoveKind::Cut)
+        {
+            for i in 0..=8 {
+                let t = f64::from(i) / 8.0;
+                let tip = pair[0].tip.lerp(pair[1].tip, t);
+                let axis = Unit3::new(pair[0].axis.get().lerp(pair[1].axis.get(), t))
+                    .unwrap()
+                    .get();
+                for (_, probe, [left, right]) in &mut sections {
+                    let offset = *probe - Vec3::new(0.0, tip.y, tip.z);
+                    let height = offset.dot(axis);
+                    if !(0.0..=FLUTE_LENGTH).contains(&height) {
+                        continue;
+                    }
+                    let transverse = (offset - axis * height).length_squared();
+                    if transverse <= CUTTER * CUTTER {
+                        let reach = (CUTTER * CUTTER - transverse).sqrt();
+                        *left = left.min(tip.x - reach);
+                        *right = right.max(tip.x + reach);
+                    }
+                }
+            }
+        }
+    }
+    for (angle, _, cuts) in sections {
+        for (nominal, actual) in GROOVE_U.into_iter().zip(cuts) {
+            let error = actual - (nominal + wave(angle));
+            assert!(
+                error.abs() <= FLANK_TOLERANCE,
+                "flank at X{nominal}, angle {angle:.4}: signed offset {error:.4} mm"
+            );
+        }
+    }
+
+    // The same region rejects a cutter beyond its radial limit at the
+    // pattern stage, before producing a path or a post.
+    case.tools[0] = tool(ToolKind::FlatEndmill, 9.0, FLUTE_LENGTH);
+    let oversized = run(&case);
+    assert!(oversized.canonical.is_none());
+    assert!(oversized.posted_text.is_none());
+    let failure = oversized.failure.unwrap();
+    assert_eq!(failure.stage, chipwise_gate::Stage::Plan);
+    assert!(failure.detail.contains("pocket floor radius"), "{failure}");
 }

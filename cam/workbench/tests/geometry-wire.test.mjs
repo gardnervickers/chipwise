@@ -16,7 +16,7 @@ const { applyDraft, closeDraft, flipDraftSide, heldFaces, offsetDraft, pickFaces
 const { api } = await import('../src/api.ts');
 const { opAction } = await import('../src/app/edits.ts');
 const { openTab, targetSpec } = await import('../src/app/inspect.ts');
-const { select } = await import('../src/app/select.ts');
+const { deselect, select, toggleMenu } = await import('../src/app/select.ts');
 const { onKey } = await import('../src/app/keys.ts');
 
 // A square floor 0..10 in X and Y, its rim as four edges, an upright wall
@@ -39,8 +39,8 @@ const view = {
   project:(p) => ({x:p[0] * 10, y:p[1] * 10}), seen:() => true, markAt:() => null,
   setPicking(on, picker) { this.picking = on; this.activePicker = picker; },
   setHighlight(saved = [], hover = [], draft = []) { this.lit = [saved, hover, draft]; },
-  setLines(saved = [], labels = [], draft = [], proposed = []) { this.lines = {saved, labels, draft, proposed}; },
-  setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, emphasize() {},
+  setLines(saved = [], labels = [], draft = [], proposed = [], boundary = []) { this.lines = {saved, labels, draft, proposed, boundary}; },
+  undive() {}, setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, emphasize() {},
 };
 setViewport(view);
 
@@ -1552,4 +1552,113 @@ test('the open area draft ignores late boundaries after a side flip, revision ch
   assert.equal(geo.partScene(op).boundary, undefined);
   assert.deepEqual(op.targets, {});
   third();
+});
+
+test('a late stock return from a closed tab cannot appear on re-entry', async (t) => {
+  const op = open();
+  S.manifest.kind('trace').schema.targets.geometry = geometry('area', 'Area', {chainClosures:['tangent','closest']});
+  start(op, 'chain');
+  click(pointer(5, 0));
+  const requests = [];
+  t.mock.method(api, 'boundaryPreview', (job, id, targets, rev) =>
+    new Promise(done => requests.push(() => done({rev, components:[{outer:[at[0], at[1], at[2]], holes:[]}]}))));
+  const started = geo.observeBoundary(geo.boundaryRequest(op));
+  t.after(started);
+  await new Promise(done => setTimeout(done, 95));
+  // The view changes synchronously. The component's layout effect may
+  // still be waiting to clean up the old request.
+  onPickStep(null);
+  requests[0]();
+  await flush();
+  onPickStep(op);
+  assert.equal(geo.partScene(op).boundary, undefined);
+  assert.equal(geo.geometryForApply(), null);
+});
+
+test('a replan clears visible stock returns before the next response', async (t) => {
+  const op = open();
+  S.manifest.kind('trace').schema.targets.geometry = geometry('area', 'Area', {chainClosures:['tangent','closest']});
+  start(op, 'chain');
+  click(pointer(5, 0));
+  t.mock.method(api, 'boundaryPreview', async (job, id, targets, rev) =>
+    ({rev, components:[{outer:[at[0], at[1], at[2]], holes:[]}]}));
+  t.after(geo.observeBoundary(geo.boundaryRequest(op)));
+  await new Promise(done => setTimeout(done, 95));
+  assert.equal(view.lines.boundary.length, 1);
+  S.job.planning = true;
+  onPickStep(op);
+  assert.deepEqual(view.lines.boundary, []);
+  assert.equal(geo.geometryForApply(), null);
+  S.job.planning = false;
+  onPickStep(op);
+  assert.deepEqual(view.lines.boundary, [], 'a ready snapshot cannot revive the retired return');
+  assert.equal(geo.geometryForApply(), null);
+});
+
+test('the receiving draft refreshes when another open chain from its source changes', async (t) => {
+  const op = open();
+  S.manifest.kind('trace').schema.targets.geometry = geometry('area', 'Area', {chainClosures:['tangent','closest']});
+  op.targets = {chainSource:'source'};
+  op.resolvedTargets = {chains:[{closed:false, edges:['edge-0']}, {closed:false, edges:['edge-1']}]};
+  geo.reverseSavedChain(op, 0);
+  const current = geo.boundaryRequest(op);
+  assert.deepEqual(JSON.parse(JSON.stringify(current.edit.targets.chainUses)), [{edges:['edge-0'], reversed:true}]);
+  const ask = [];
+  t.mock.method(api, 'boundaryPreview', (job, id, targets, rev) =>
+    new Promise(done => ask.push(outer => done({rev, components:[{outer, holes:[]}]}))));
+  t.after(geo.observeBoundary(current));
+  await new Promise(done => setTimeout(done, 95));
+  op.resolvedTargets = {chains:[op.resolvedTargets.chains[0], {closed:false, edges:['edge-2']}]};
+  const next = geo.boundaryRequest(op);
+  assert.deepEqual(next.edit, current.edit);
+  assert.notEqual(next.key, current.key);
+  t.after(geo.observeBoundary(next));
+  await new Promise(done => setTimeout(done, 95));
+  ask[0]([at[0], at[1], at[2]]);
+  await flush();
+  assert.deepEqual(view.lines.boundary, []);
+  ask[1]([at[0], at[2], at[3]]);
+  await flush();
+  assert.deepEqual(view.lines.boundary[0].outer, [at[0], at[2], at[3]]);
+  assert.deepEqual(op.targets, {chainSource:'source'});
+});
+
+test('editing a closed loop in an area with an open chain waits for the new area', () => {
+  const op = open();
+  S.manifest.kind('trace').schema.targets.geometry = geometry('area', 'Area', {chainClosures:['tangent','closest']});
+  op.targets = {chains:[{closed:false, edges:['edge-0']}, {closed:true, edges:['edge-1','edge-2','edge-3']}]};
+  const editor = geo.geometryEditor(op);
+  geo.setGeometryEditor(op, {...editor, draft:startDraft(geo.geometryItems(op), 'chain', 1)});
+  assert.equal(geo.boundaryOf(op).pending, true);
+  assert.equal(geo.geometryForApply(), null);
+});
+
+test('Escape closes Display before the editor, then dismissal drops empty capture and pauses real picks', () => {
+  const key = () => onKey({key:'Escape', target:{}, preventDefault() {}});
+  const op = open();
+  start(op, 'chain');
+  onPickStep(null);
+  toggleMenu('display');
+  const preview = S.preview;
+  key();
+  assert.equal(S.menu, null);
+  assert.equal(S.selected, op.id);
+  assert.equal(S.preview, preview);
+  assert.ok(draftOf(op));
+  key();
+  assert.equal(S.selected, null);
+  assert.equal(draftOf(op), null);
+
+  const reopened = open();
+  start(reopened, 'chain');
+  click(pointer(5, 0));
+  const picked = draftOf(reopened);
+  deselect();
+  assert.equal(draftOf(reopened), picked);
+  S.selected = reopened.id;
+  onPickStep(reopened);
+  assert.equal(geo.geometryLive(reopened), false);
+  geo.resumeGeometry(reopened);
+  assert.equal(geo.geometryLive(reopened), true);
+  assert.equal(draftOf(reopened), picked);
 });

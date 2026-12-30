@@ -33,10 +33,13 @@ export function Cutter({t, k, top, end}: {t: any, k: number, top: number, end: n
     tipEnd = end;
     body = `M${-r} ${f0}H${r}V${end}H${-r}Z`;
   }
+  const neck = Math.min(Math.max(0, f0-top), (+t.neck_length || 0)*k);
+  const nr = (+t.neck_diameter || shank)*k/2;
   let hatch = '';
   for (let y = f0; y + r <= tipEnd + .01; y += r*1.4) hatch += `M${-r} ${y}L${r} ${y+r}`;
   return <>
-    {f0 > top && <rect class="d-tool" x={-sr} y={top} width={sr*2} height={f0-top} />}
+    {f0-neck > top && <rect class="d-tool" x={-sr} y={top} width={sr*2} height={f0-neck-top} />}
+    {neck > 0 && <rect class="d-tool" x={-nr} y={f0-neck} width={nr*2} height={neck} />}
     <path class="d-tool" d={body} />
     {hatch && <path class="d-hatch" d={hatch} />}
   </>;
@@ -69,7 +72,7 @@ export function ToolDrawing({t}: {t: any}) {
       <Mounted t={t} k={k} />
       <path class="d-dim" d={`M${-d/2*k} ${end+16}H${d/2*k}M${-d/2*k} ${end+11}v10M${d/2*k} ${end+11}v10`} />
       <text class="d-txt" text-anchor="middle" y={end+36}>Ø{n1(d)}</text>
-      {vd(ex, end-fl*k, end)}<text class="d-txt" x={ex+10} y={end-fl*k/2+4}>Flute {n1(fl)}</text>
+      {vd(ex, end-fl*k, end)}<text class="d-txt" x={ex+10} y={end-fl*k/2+4}>{t.type === 'slot_mill' ? 'Head' : 'Flute'} {n1(fl)}</text>
       {vd(-ex, top, end)}<text class="d-txt" text-anchor="end" x={-ex-10} y={(top+end)/2+4}>Stickout {n1(stick)}</text>
     </g></svg>
     <figcaption><span class="label">Gauge length</span><span class="num">{n1(len)} mm</span></figcaption>

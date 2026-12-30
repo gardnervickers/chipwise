@@ -186,7 +186,7 @@ fn replay(
         .collect();
     Replay::build(ReplayInput {
         setup,
-        part: document.part().inner(),
+        part: plan.target(document),
         planned,
         operation_names: &operation_names,
         previous,

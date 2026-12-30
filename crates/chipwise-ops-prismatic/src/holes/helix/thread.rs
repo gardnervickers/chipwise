@@ -1,4 +1,4 @@
-//! Internal thread helices and tangent leads in the setup plane.
+//! Cylindrical thread helices and tangent leads in the setup plane.
 
 use std::f64::consts::TAU;
 
@@ -82,13 +82,24 @@ pub(super) fn passes(
         };
         let center = cut.center;
         let start_at = center + Vec2::X * radius;
+        // An outside lead turns opposite the helix. Its near end is
+        // tangent to the cutting circle. The far end clears the crest by
+        // a cutter radius, even on the deepest pass and at a partial turn.
+        let lead_end = |point| {
+            if settings.external {
+                center + (point - center) * ((pilot_orbit + feed.cutter_diameter_mm / 2.) / radius)
+            } else {
+                center
+            }
+        };
+        let entry = lead_end(start_at);
         let mut path = Chain::new(start);
         path.push(
             Seg2::Arc {
-                from: center,
+                from: entry,
                 to: start_at,
-                center: center + (start_at - center) / 2.0,
-                ccw,
+                center: entry + (start_at - entry) / 2.0,
+                ccw: ccw != settings.external,
             },
             start,
             MoveKind::Lead,
@@ -120,12 +131,13 @@ pub(super) fn passes(
             );
             at = finish;
         }
+        let exit = lead_end(at);
         path.push(
             Seg2::Arc {
                 from: at,
-                to: center,
-                center: center + (at - center) / 2.0,
-                ccw,
+                to: exit,
+                center: exit + (at - exit) / 2.0,
+                ccw: ccw != settings.external,
             },
             end,
             MoveKind::Lead,

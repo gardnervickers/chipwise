@@ -115,7 +115,9 @@ export function GeometryEditor(p: GeometryEditorProps) {
   const openSaved = rows.find((r) => r.kind === 'chain' && !r.chain!.closed);
   const openDraft = draft?.chain && !draft.chain.closed;
   const copy = Boolean(items.link && items.chains.length);
-  const fromFeature = items.origin === 'own' && hasChainSource(targets);
+  // A guided surface keeps its faces when its two explicit guides are cleared.
+  const guided = p.meaning?.purpose === 'guidedSurface';
+  const clearChains = items.origin === 'own' && (guided || hasChainSource(targets));
   const reset = Boolean(items.link) || !items.faceContours && !p.chainRoles && items.chains.length > 1;
   const save = (next: any) => p.onTargets({targets:next});
   if (!rows.length && !draft && !items.link && (!chains || sources.length === 0)) return null;
@@ -149,10 +151,10 @@ export function GeometryEditor(p: GeometryEditorProps) {
         {items.link && !sources.some((s) => s.id === items.link) && <option value={items.link}>Missing toolpath</option>}
       </select>
     </div>}
-    {(copy || fromFeature || reset) && <div class="acts">
+    {(copy || clearChains || reset) && <div class="acts">
       {items.link && targets?.chainUses?.length > 0 && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(linkChains(targets, items.link!))}>Reset local chain settings</button>}
       {copy && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(copyChains(targets, items))}>Make local copy</button>}
-      {fromFeature && chains && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(featureChains(targets))}>Use feature geometry</button>}
+      {clearChains && chains && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(featureChains(targets))}>{guided ? 'Clear guides' : 'Use feature geometry'}</button>}
       {reset && <button type="button" class="btn small quiet" disabled={busy} onClick={() => p.onTargets({targets:null})}>Clear selection</button>}
     </div>}
     {(openDraft || !draft && openSaved) && caps.closures.length > 0 && <div class="fld">
@@ -167,7 +169,9 @@ export function GeometryEditor(p: GeometryEditorProps) {
     </div>}
     {p.boundary && <p class={cx('geo-boundary', p.boundary.error && 'refused')} role="status">
       {p.boundary.error || (p.boundary.pending ? 'Resolving boundary…' :
-        'Teal shows the return and selected area before tool offsets.')}
+        (draft?.openClosure ?? targets?.openClosure) === 'join'
+          ? 'Teal shows the joined area and closing segments before tool offsets.'
+          : 'Teal shows the selected stock side and closing segments before tool offsets.')}
     </p>}
   </section>;
 }

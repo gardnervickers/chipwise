@@ -308,7 +308,7 @@ pub fn resolve_tool(
 ) -> Result<(&'static str, &'static ToolFamilyProfile, ToolProfile), String> {
     let family_name = match tool["type"].as_str() {
         Some("end_mill") if tool["flutes"].as_u64() == Some(1) => "single_flute_endmill",
-        Some("end_mill" | "thread_mill" | "barrel_mill") => "flat_endmill",
+        Some("end_mill" | "thread_mill" | "slot_mill" | "barrel_mill") => "flat_endmill",
         Some("ball_mill") => "ball_endmill",
         Some("bull_mill") => "bullnose_endmill",
         Some("drill" | "tap" | "reamer" | "boring_bar" | "counterbore") => "drill",
@@ -358,11 +358,13 @@ fn load_tool(
         ToolKind::Drill | ToolKind::SpotDrill if geometry.tip_angle.is_none() => {
             return Err("Load estimation requires a drill point angle".into());
         }
-        // Thread and barrel tools use end-mill cutting data, but their
+        // Slot, thread and barrel tools use end-mill cutting data, but their
         // actual meridians must come from the mounted assembly.
-        ToolKind::ThreadMill | ToolKind::BarrelEndmill | ToolKind::Drill | ToolKind::SpotDrill => {
-            LoadGeometry::Sampled
-        }
+        ToolKind::SlotMill
+        | ToolKind::ThreadMill
+        | ToolKind::BarrelEndmill
+        | ToolKind::Drill
+        | ToolKind::SpotDrill => LoadGeometry::Sampled,
         ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill | ToolKind::BallEndmill
             if geometry.taper_angle.is_some_and(|a| a > 0.0) =>
         {
@@ -821,6 +823,9 @@ fn calculate_with_kind(
     coolant: CoolantMode,
 ) -> Result<CutData, String> {
     validate_material(material)?;
+    if tool["type"] == "slot_mill" {
+        return Err("The calculator does not model a reduced-neck slot mill. Set the cutting recipe on the tool or edit the Groove feeds and increments.".into());
+    }
     let mut profile = profiles().materials[material].clone();
     if material == "titanium"
         && tool["tool_material"].as_str().unwrap_or("carbide") == "carbide"
@@ -1783,6 +1788,21 @@ mod tests {
         assert_eq!(load_tool(&row).unwrap().2, LoadGeometry::Sampled);
         row["type"] = json!("ball_mill");
         assert_eq!(load_tool(&row).unwrap().2, LoadGeometry::Sampled);
+        let slot = json!({
+            "id":"keyseat","type":"slot_mill","diameter":10.,"stickout":18.,"flutes":4,
+            "flute_length":2.,"neck_length":8.,"neck_diameter":4.,"shank_diameter":9.
+        });
+        assert_eq!(load_tool(&slot).unwrap().2, LoadGeometry::Sampled);
+        assert!(
+            calculate(
+                DEFAULT_MATERIAL,
+                DEFAULT_MACHINE,
+                &slot,
+                &json!({"kind":"slot"})
+            )
+            .unwrap_err()
+            .contains("reduced-neck")
+        );
         row["type"] = json!("thread_mill");
         assert!(load_tool(&row).unwrap_err().contains("cutting head"));
         row["type"] = json!("drill");

@@ -43,12 +43,13 @@ tsc -p cam/workbench
 python scripts/check_crate_layers.py
 ```
 
-A Node unit test cannot catch a clipped control or a shader issue. For live tests use an isolated server, workspace and compatible browser with Playwright installed. Set `CHIPWISE_WB_URL` to the server origin and `CHROMIUM_PATH` to the executable. Confirm the tests actually ran. Some browser tests skip when the server is absent.
+Run focused Workbench browser tests from the Mac using the workstation runner.
 
 ```sh
-node --test --test-concurrency=1 cam/workbench/tests/browser/geometry-workflows.browser.mjs cam/workbench/tests/browser/machine-openings.browser.mjs
-node --test cam/workbench/tests/browser/path-view.browser.mjs cam/workbench/tests/browser/stock-view.browser.mjs
+python3 scripts/workstation.py -- node scripts/workbench-browser.mjs cam/workbench/tests/browser/geometry-workflows.browser.mjs cam/workbench/tests/browser/machine-openings.browser.mjs
 ```
+
+The runner builds the locked quick server, installs the Lab's locked dependencies from the workstation's npm cache, and runs the requested files serially. It checks Chromium and WebGL against a fresh loopback server with a disposable workspace and empty Shop. A failed, skipped, or empty test file makes the run fail. Use `--timeout SECONDS` after the script name to adjust its 900-second run limit. To select a Chromium executable, put `env CHROMIUM_PATH=/absolute/path/to/chromium` after the workstation runner's `--` and before `node`. Include any untracked inputs with `--add`.
 
 For [Lab replay](../cam/lab/README.md#browser-checks), generate cases from the current registry. Use a control capture on the same hardware and browser for pixel comparisons. Check that playback changes the scene even when the reference images match.
 

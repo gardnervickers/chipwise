@@ -250,6 +250,14 @@ fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
             .find(|op| op["id"] == id)
             .unwrap();
         assert_eq!(geometry["edge_ids"], json!(edges));
+        let regions = geometry["regions"].as_array().unwrap();
+        let resolved: Vec<_> = regions
+            .iter()
+            .flat_map(|region| region["chamfer_paths"].as_array().unwrap())
+            .map(|path| path["edge_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(resolved, edges);
+        assert!(regions.iter().all(|region| region["receiver"].is_object()));
         let outcome = planned
             .operation_outcomes
             .iter()

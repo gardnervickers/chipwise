@@ -298,16 +298,15 @@ fn validate_tool(tool: &mut Value) -> Result<(), String> {
             }
             0.
         }
-        "thread_mill" => {
+        "slot_mill" | "thread_mill" => {
             let neck = length("neck_length")?;
             let neck_diameter = length("neck_diameter")?;
             if flute + neck > stickout || neck_diameter >= diameter || neck_diameter > shank {
-                return Err(
-                    "The thread mill's neck must fit the cutter and be exposed below the holder."
-                        .into(),
-                );
+                return Err("The neck must fit the cutter and be exposed below the holder.".into());
             }
-            tool["tooth_height"] = json!(flute);
+            if tool["type"] == "thread_mill" {
+                tool["tooth_height"] = json!(flute);
+            }
             0.
         }
         "end_mill" | "face_mill" => 0.,

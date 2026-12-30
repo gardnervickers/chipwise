@@ -74,6 +74,12 @@ pub const VERIFICATION_PENDING: Code = Code::new("release.verification_pending")
 /// The program about to leave differs from the one the replay decoded.
 pub const PROGRAM_DIFFERS: Code = Code::new("release.program_differs");
 
+/// The ball nose cannot cover this incoming stock sample without
+/// intersecting the model mesh. `observed` is the sample's distance to
+/// that surface and `limit` the finish band, both in mm. Independent of
+/// routing. Neither a measured residual nor a claim about other points.
+pub const BALL_OBSTRUCTION: Code = Code::new("plan.ball_obstruction");
+
 /// An authored keep-out is clear of both the setup's stock and its workholding.
 pub const DETACHED_KEEP_OUT: Code = Code::new("plan.detached_keep_out");
 

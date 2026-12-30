@@ -4,9 +4,9 @@ use chipwise_camcore::pipeline::OpInput;
 use chipwise_contact::ContactBackend;
 
 use super::{
-    NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, holes, next_floor,
-    next_slot, next_surface, next_swarf, rest, rotary_finish, rotary_rough, trace, wrapped_pocket,
-    wrapped_trace,
+    NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, groove, holes,
+    next_floor, next_slot, next_surface, next_swarf, rest, rotary_finish, rotary_rough, trace,
+    wrapped_pocket, wrapped_trace,
 };
 use crate::chain::PlanInput;
 
@@ -619,8 +619,16 @@ impl StrategySpec {
         self.finishing == FinishClass::Rest
     }
 
+    /// A pattern can share surface entry and exit rules even when
+    /// its guides replace ordinary containment controls.
+    pub(crate) fn uses_finish_links(&self) -> bool {
+        self.settings
+            .iter()
+            .any(|setting| setting.native == FINISH_LEADS.native)
+    }
+
     pub(crate) fn finish_link_condition(&self, field: &Setting) -> Option<FinishLinkCondition> {
-        if self.finishing != FinishClass::Surface {
+        if !self.uses_finish_links() {
             return None;
         }
         if field.native == RAMP.native || field.native == RAMP_ANGLE.native {
@@ -733,15 +741,9 @@ macro_rules! ui_kinds {
 use settings::*;
 
 const CLEARANCE_LAST: &[&Setting] = &[&CLEARANCE, &HEIGHTS];
-const FINISH_LINKS: &[&Setting] = fields!(
-    &[
-        &FINISH_START,
-        &FINISH_END,
-        &ALLOW_FINISH_RAMPS,
-        &RAMP_ANGLE,
-        &RAMP,
-        &FINISH_LEADS
-    ],
+const FINISH_LINKS: &[&Setting] = fields!(&[&FINISH_START, &FINISH_END], GUIDED_LINKS);
+const GUIDED_LINKS: &[&Setting] = fields!(
+    &[&ALLOW_FINISH_RAMPS, &RAMP_ANGLE, &RAMP, &FINISH_LEADS],
     LEAD_GEOMETRY,
 );
 const FINISH_SELECTION: &[&Setting] = fields!(
@@ -822,6 +824,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&RAMP],
                 &[
                     &STEPDOWN,
+                    &FINE_STEPDOWN,
                     &STEPOVER,
                     &FLOOR_Z,
                     &LEAVE_WALLS,
@@ -872,6 +875,7 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[
                     &SCALLOP_HEIGHT,
+                    &CROSSOVER,
                     &STEPOVER,
                     &PASS_ANGLE,
                     &LINKING,
@@ -883,6 +887,41 @@ static SPECS: &[StrategySpec] = &[
                 CLEARANCE_LAST
             ),
             capabilities::PARALLEL,
+            || Box::new(next_surface::FinishingPlanner),
+        )
+    },
+    StrategySpec {
+        client_kinds: client_aliases!("guided" => ClientDisplay::named("Guided finish")),
+        inspector_common: client::GUIDED_COMMON,
+        inspector_fields: client::GUIDED_FIELDS,
+        overrides: client::GUIDED,
+        chain: Chain::Finishing,
+        targets: targets::GUIDED,
+        cutting: cutting::GUIDED,
+        naming: naming::NamingSpec::Fixed("Guided finish"),
+        finishing: FinishClass::LimitedSelection,
+        trims_locally: false,
+        template: Some(TemplateSpec::new(&["part_chains", "resolved_chains"])),
+        ..StrategySpec::new(
+            ui_kinds!(
+                "Guided ball finishing",
+                Finishing,
+                OpKind::GuidedFinish.as_str()
+            ),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[
+                    &SCALLOP_HEIGHT,
+                    &STEPOVER,
+                    &LINKING,
+                    &CUT_DIRECTION,
+                    &STOCK_TO_LEAVE
+                ],
+                GUIDED_LINKS,
+                CLEARANCE_LAST
+            ),
+            capabilities::UNMAPPED,
             || Box::new(next_surface::FinishingPlanner),
         )
     },
@@ -1292,6 +1331,39 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
+        client_kinds: client_aliases!("groove"),
+        inspector_fields: &[
+            &STEPDOWN,
+            &STEPOVER,
+            &LEAVE_WALLS,
+            &LEAVE_ROOF,
+            &LEAVE_FLOORS,
+            &TOOL,
+        ],
+        seeds_rolling_stock: true,
+        coolant: CoolantLookup::Calculated,
+        targets: targets::GROOVE,
+        cutting: cutting::GROOVE,
+        naming: naming::NamingSpec::Fixed("Groove"),
+        ..StrategySpec::new(
+            ui_kinds!("Groove", Roughing, "groove"),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[
+                    &STEPDOWN,
+                    &STEPOVER,
+                    &LEAVE_WALLS,
+                    &LEAVE_ROOF,
+                    &LEAVE_FLOORS
+                ],
+                CLEARANCE_LAST
+            ),
+            capabilities::UNMAPPED,
+            || Box::new(groove::Planner),
+        )
+    },
+    StrategySpec {
         client_kinds: client_aliases!("slot"),
         inspector_fields: client::SLOT_FIELDS,
         overrides: client::SLOT,
@@ -1313,6 +1385,7 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[&RAMP],
                 &[
+                    &SLOT_GUIDE_MODE,
                     &SLOT_WIDTH,
                     &SLOT_START_END,
                     &SLOT_FINISH_END,
@@ -1354,7 +1427,7 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&THREAD_MAJOR, &PITCH],
+                &[&THREAD_MAJOR, &THREAD_MINOR, &PITCH],
                 THREAD_PASSES,
                 CLEARANCE_LAST
             ),
@@ -1370,7 +1443,6 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::CHAMFER,
         naming: naming::CHAMFER,
         display: DisplaySpec::params(CalculatedParams::Chamfer),
-        frame_basis: super::frame::FrameBasis::Mounted,
         ..StrategySpec::new(
             ui_kinds!("Chamfer edges", Edges, targets::EDGE_CHAMFER.as_str()),
             fields!(
@@ -1389,12 +1461,10 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::REST_FIELDS,
         overrides: client::REST,
         chain: Chain::Finishing,
-        app_supported: capabilities::SETUP_FIXED,
         targets: targets::REST,
         cutting: cutting::REST,
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
-        frame_basis: super::frame::FrameBasis::JobSetup,
         ..StrategySpec::new(
             ui_kinds!("Rest finishing", Rest, OpKind::Rest.as_str()),
             fields!(
@@ -1439,12 +1509,10 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::PENCIL_FIELDS,
         overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
-        app_supported: capabilities::SETUP_FIXED,
         targets: targets::REST,
         cutting: cutting::PENCIL,
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
-        frame_basis: super::frame::FrameBasis::JobSetup,
         ..StrategySpec::new(
             ui_kinds!("Pencil finishing", Rest, OpKind::Pencil.as_str()),
             fields!(
@@ -1596,6 +1664,9 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[
                     &ROTARY_EXTENT,
+                    &SECTOR_START,
+                    &SECTOR_END,
+                    &SECTOR_SENSE,
                     &ROTARY_LAYOUT,
                     &LINKING,
                     &STEPOVER,
@@ -1791,6 +1862,11 @@ mod tests {
             ("edge_chamfer", type_name::<chamfer::Planner>()),
             ("facing", type_name::<facing::Planner>()),
             ("flat_finish", type_name::<next_floor::Planner>()),
+            ("groove", type_name::<groove::Planner>()),
+            (
+                "guided_finish",
+                type_name::<next_surface::FinishingPlanner>(),
+            ),
             ("holes", type_name::<holes::Planner>()),
             ("outside_profile", type_name::<contour::Planner>()),
             (

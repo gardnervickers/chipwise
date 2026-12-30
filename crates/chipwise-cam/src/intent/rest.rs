@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::OperationFrame;
 
-/// A bounded operation in the setup's chart, before residual sampling.
+/// A bounded operation in the fixed tool chart, before residual sampling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RestIntent {
     pub frame: OperationFrame,

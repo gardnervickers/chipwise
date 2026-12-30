@@ -1,5 +1,9 @@
 //! Bounded axial slotting with a centreline opening and climb wall passes.
 
+mod channel;
+use channel::Channel;
+pub use channel::{between_rims, extend_mouths};
+use chipwise_geom::plane2d::Contour2;
 use std::sync::OnceLock;
 
 use chipwise_camcore::{
@@ -93,10 +97,11 @@ pub struct SlotReport {
     pub leftovers: Vec<CornerLeftover>,
 }
 
-/// Open a straight slot in bounded layers, cleaning its walls before descending.
+/// Open a constant-width slot in bounded layers, cleaning its walls before descending.
 pub struct Slotting {
     slot: Slot,
     options: SlotOptions,
+    guide: Option<Contour2>,
     mesh_reserve_mm: f64,
     report: OnceLock<SlotReport>,
 }
@@ -107,9 +112,17 @@ impl Slotting {
         Self {
             slot,
             options,
+            guide: None,
             mesh_reserve_mm: 0.0,
             report: OnceLock::new(),
         }
+    }
+
+    /// Replace the straight axis with a directed channel. Closed guides
+    /// carry no caps. The slot still supplies width, top and floor.
+    pub fn with_guide(mut self, guide: Option<Contour2>) -> Self {
+        self.guide = guide;
+        self
     }
 
     /// Reserve the tessellation error of curved walls when generating cuts.
@@ -236,7 +249,10 @@ impl Pattern for Slotting {
             ));
         }
         // Later refusals are about this slot: locate them at its middle.
-        let middle = slot.a.midpoint(slot.b);
+        let middle = self
+            .guide
+            .as_ref()
+            .map_or_else(|| slot.a.midpoint(slot.b), |g| g.point_at(g.length() / 2.));
         let refusal = |kind, detail: String| {
             PlanError::new(
                 ctx.op,
@@ -251,7 +267,12 @@ impl Pattern for Slotting {
             )
         };
         let at_slot = |detail| refusal(PlanErrorKind::InvalidInput, detail);
-        if finish < -tolerance / 2.0 {
+        let fit = if self.guide.is_some() {
+            channel::EPS
+        } else {
+            tolerance / 2.
+        };
+        if finish < -fit {
             return Err(at_slot(format!(
                 "The {:.3} mm cutter cannot fit the {:.3} mm slot with the programmed wall allowance.",
                 2.0 * radius,
@@ -268,26 +289,51 @@ impl Pattern for Slotting {
                 ),
             ));
         }
-        let full_width = 2.0 * finish <= tolerance;
+        let full_width = finish <= fit;
         let finish = if full_width { 0.0 } else { finish };
-        let along = if slot.ends.contains(&SlotEnd::Open) {
-            let axis = Unit3::new((slot.b - slot.a).extend(0.0)).ok_or_else(|| {
-                at_slot("The slot has no tool-centre travel between its ends.".into())
-            })?;
-            extent(axis)?
-        } else {
-            [0.0; 2]
-        };
-        let profile =
-            Profile::new(slot, radius, radial_allowance, along, tolerance).ok_or_else(|| {
-                at_slot("The slot has no tool-centre travel between its ends.".into())
-            })?;
         let has_end_walls = slot
             .ends
             .iter()
             .any(|end| matches!(end, SlotEnd::Square | SlotEnd::Filleted(_)));
         let tracks = track_offsets(finish, options, radius, has_end_walls)
             .ok_or_else(|| invalid("The slot stepover requires too many radial tracks."))?;
+        enum Axis {
+            Straight(Profile),
+            Curved(Channel),
+        }
+        let axis = if let Some(guide) = &self.guide {
+            let mut extra = [0.; 2];
+            for (i, (point, outward)) in Channel::mouths(guide).into_iter().enumerate() {
+                if slot.ends[i] == SlotEnd::Open {
+                    let axis = Unit3::new(outward.extend(0.))
+                        .ok_or_else(|| invalid("Invalid slot end direction."))?;
+                    extra[i] = (extent(axis)?[1] - point.dot(outward)).max(0.) + radius + tolerance;
+                }
+            }
+            let guide = extend_mouths(guide, extra).map_err(|e| at_slot(e.into()))?;
+            Axis::Curved(
+                Channel::new(guide, slot, &tracks, radius, radial_allowance, floor)
+                    .map_err(|e| at_slot(e.into()))?,
+            )
+        } else {
+            let along = if slot.ends.contains(&SlotEnd::Open) {
+                let axis = Unit3::new((slot.b - slot.a).extend(0.0)).ok_or_else(|| {
+                    at_slot("The slot has no tool-centre travel between its ends.".into())
+                })?;
+                extent(axis)?
+            } else {
+                [0.0; 2]
+            };
+            let profile = Profile::new(slot, radius, radial_allowance, along, tolerance)
+                .ok_or_else(|| {
+                    at_slot("The slot has no tool-centre travel between its ends.".into())
+                })?;
+            Axis::Straight(profile)
+        };
+        let open = match &axis {
+            Axis::Straight(p) => p.open(),
+            Axis::Curved(c) => c.open(),
+        };
         let top = stock_top.max(slot.top);
         let count = ((top - floor) / options.stepdown_mm).ceil();
         if count > MAX_LEVELS as f64 {
@@ -297,6 +343,7 @@ impl Pattern for Slotting {
         let mut passes = Vec::with_capacity(count as usize);
         let mut depths = Vec::with_capacity(count as usize);
         let mut previous = top;
+        let mut remaining = channel::MAX_SEGMENTS;
         for level in 1..=count as usize {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let depth = if level == count as usize {
@@ -305,44 +352,60 @@ impl Pattern for Slotting {
                 top - level as f64 * stepdown
             };
             let cavity = slot.top - depth;
-            let deep = !profile.open() && cavity > 5.0 * radius;
-            let (start, end) = profile.spine();
-            let middle = start.midpoint(end);
-            let mut path = Layer::new(
-                if profile.open() { start } else { middle },
-                if profile.open() {
-                    depth
-                } else {
-                    previous + tolerance
-                },
-            );
-            if !profile.open() {
-                if !path.ramp(start, end, depth, options.ramp_angle_deg) {
-                    return Err(at_slot(
-                        "The slot is too short to fit a centreline ramp at this stepdown.".into(),
-                    ));
-                }
-                path.line(start, depth, MoveKind::Cut);
-            }
-            if deep {
-                let stations = (start.distance(end) / CHIP_STATION_SPACING_MM).ceil() as usize;
-                for index in 1..stations {
+            let deep = !open && cavity > 5.0 * radius;
+            let path = match &axis {
+                Axis::Curved(c) => c
+                    .layer(
+                        previous + tolerance,
+                        depth,
+                        options.ramp_angle_deg,
+                        deep,
+                        &mut remaining,
+                    )
+                    .map_err(|e| at_slot(e.into()))?,
+                Axis::Straight(profile) => {
+                    let (start, end) = profile.spine();
+                    let middle = start.midpoint(end);
+                    let mut path = Layer::new(
+                        if profile.open() { start } else { middle },
+                        if profile.open() {
+                            depth
+                        } else {
+                            previous + tolerance
+                        },
+                    );
+                    if !profile.open() {
+                        if !path.ramp(start, end, depth, options.ramp_angle_deg) {
+                            return Err(at_slot(
+                                "The slot is too short to fit a centreline ramp at this stepdown."
+                                    .into(),
+                            ));
+                        }
+                        path.line(start, depth, MoveKind::Cut);
+                    }
+                    if deep {
+                        let stations =
+                            (start.distance(end) / CHIP_STATION_SPACING_MM).ceil() as usize;
+                        for index in 1..stations {
+                            path.line(
+                                start.lerp(end, index as f64 / stations as f64),
+                                depth,
+                                MoveKind::Cut,
+                            );
+                        }
+                    }
+                    path.line(end, depth, MoveKind::Cut);
+                    for &offset in &tracks {
+                        profile.track(&mut path, offset, depth);
+                    }
                     path.line(
-                        start.lerp(end, index as f64 / stations as f64),
+                        if profile.open() { start } else { middle },
                         depth,
                         MoveKind::Cut,
                     );
+                    path
                 }
-            }
-            path.line(end, depth, MoveKind::Cut);
-            for &offset in &tracks {
-                profile.track(&mut path, offset, depth);
-            }
-            path.line(
-                if profile.open() { start } else { middle },
-                depth,
-                MoveKind::Cut,
-            );
+            };
             let mut info = PassInfo::cut(passes.len() as u32, depth);
             info.prepared_entry = true;
             info.closed_cavity_depth_mm = deep.then_some(cavity);
@@ -357,7 +420,10 @@ impl Pattern for Slotting {
         let _ = self.report.set(SlotReport {
             depths_mm: depths,
             full_width,
-            leftovers: profile.leftovers(floor, finish),
+            leftovers: match axis {
+                Axis::Straight(p) => p.leftovers(floor, finish),
+                Axis::Curved(c) => c.leftovers(),
+            },
         });
         Ok(passes)
     }

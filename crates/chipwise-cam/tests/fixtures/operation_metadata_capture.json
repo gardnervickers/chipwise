@@ -1,5 +1,5 @@
 {
-  "caseCount": 233,
+  "caseCount": 238,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -13,6 +13,9 @@
     {"case":"name/facing/missing-geometry","input":{"kind":"facing","geometry":null},"result":"Face stock"},
     {"case":"name/flatFinish/missing-geometry","input":{"kind":"flatFinish","geometry":null},"result":"FlatFinish"},
     {"case":"name/flat_finish/missing-geometry","input":{"kind":"flat_finish","geometry":null},"result":"Finish floor"},
+    {"case":"name/groove/missing-geometry","input":{"kind":"groove","geometry":null},"result":"Groove"},
+    {"case":"name/guided/missing-geometry","input":{"kind":"guided","geometry":null},"result":"Guided"},
+    {"case":"name/guided_finish/missing-geometry","input":{"kind":"guided_finish","geometry":null},"result":"Guided finish"},
     {"case":"name/holes/missing-geometry","input":{"kind":"holes","geometry":null},"result":"Machine"},
     {"case":"name/outside_profile/missing-geometry","input":{"kind":"outside_profile","geometry":null},"result":"Mill outside profile"},
     {"case":"name/parallel/missing-geometry","input":{"kind":"parallel","geometry":null},"result":"Parallel"},
@@ -187,6 +190,8 @@
     {"case":"name_operation/edge_chamfer/override-dispatch","input":{"kind":"edge_chamfer","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"edge_chamfer","name":"Chamfer and deburr edges"}},
     {"case":"name_operation/facing/override-dispatch","input":{"kind":"facing","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"facing","name":"Face stock"}},
     {"case":"name_operation/flat_finish/override-dispatch","input":{"kind":"flat_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"flat_finish","name":"Finish floor"}},
+    {"case":"name_operation/groove/override-dispatch","input":{"kind":"groove","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"groove","name":"Groove"}},
+    {"case":"name_operation/guided_finish/override-dispatch","input":{"kind":"guided_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"guided_finish","name":"Guided finish"}},
     {"case":"name_operation/holes/override-dispatch","input":{"kind":"holes","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"holes","name":"Machine 1 × Ø5 mm"}},
     {"case":"name_operation/outside_profile/override-dispatch","input":{"kind":"outside_profile","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"outside_profile","name":"Mill outside profile"}},
     {"case":"name_operation/parallel_finish/override-dispatch","input":{"kind":"parallel_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"parallel_finish","name":"Waterline surface finish"}},

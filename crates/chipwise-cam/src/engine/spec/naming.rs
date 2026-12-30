@@ -241,6 +241,12 @@ fn tap(geometry: &Value) -> String {
 }
 
 fn thread(geometry: &Value) -> String {
+    if geometry["external"] == true {
+        return format!(
+            "Thread mill {}",
+            geometry["designation"].as_str().unwrap_or("boss")
+        );
+    }
     let designation = geometry["designation"]
         .as_str()
         .or_else(|| geometry["spec"].as_str());

@@ -176,14 +176,25 @@ const TABLE: &[(&str, PickerInfo)] = &[
         ),
     ),
     (
+        "groove",
+        info(
+            Stage::FlatFinishing,
+            "keyway-symbol",
+            "Cut behind a lip with a slot mill. Prepare the opening first.",
+            "Pick the floor of a through T-slot or an internal retaining groove",
+            None,
+            "groove t-slot keyseat slot mill retaining snap ring circlip undercut",
+        ),
+    ),
+    (
         "slot",
         info(
             Stage::FlatFinishing,
-            "groove",
+            "keyway-symbol",
             "Open a full-width slot in shallow layers.",
-            "Keyways and straight slots",
+            "Keyways, curved grooves and annular channels",
             None,
-            "slot keyway groove",
+            "slot keyway groove channel annulus seal",
         ),
     ),
     (
@@ -196,6 +207,20 @@ const TABLE: &[(&str, PickerInfo)] = &[
             Some("Steep walls: the passes spread apart there"),
             "3d finish raster zigzag shallow",
         ),
+    ),
+    (
+        "guided",
+        PickerInfo {
+            maturity: Maturity::Experimental,
+            ..info(
+                Stage::SurfaceFinishing,
+                "guided-rows",
+                "Follow two curves with a ball mill across a selected surface.",
+                "Curved strips and nested rims",
+                Some("Crossing edges, steep folds and interrupted surfaces"),
+                "3d finish guided morph strip ball surface rails",
+            )
+        },
     ),
     (
         "waterline",

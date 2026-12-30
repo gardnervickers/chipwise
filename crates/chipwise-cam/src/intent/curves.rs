@@ -134,6 +134,9 @@ pub struct ChamferIntent {
     /// Each edge carries its identity, supporting faces, top, draft and
     /// both legs of the modeled bevel when present.
     pub edges: Vec<Edge>,
+    /// Non-level upper supports for sharp edges, in the operation chart.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub receivers: BTreeMap<String, chipwise_ops_prismatic::chamfer::Receiver>,
     pub selection: Selection,
     /// Edge ID to directed guide index and reversal after compensation.
     pub guide_edges: BTreeMap<String, (usize, bool)>,

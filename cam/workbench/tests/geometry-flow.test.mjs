@@ -124,5 +124,8 @@ test('only independent axial rows can accept exact rotary boundaries', () => {
     assert.equal(meaning.boundaryProblem === null, clips);
     assert.equal(selectionWord(finish, params, 'faces', 'face'), clips ? 'Finish surface' : 'Set band limits');
     assert.equal(selectionMeaning({purpose:'rotaryBand'}, params).band, true);
+    const sector = {...params,rotaryExtent:{value:'sector'}};
+    assert.equal(selectionWord(finish, sector, 'faces', 'face'), 'Finish sector');
+    assert.match(selectionMeaning(finish, sector).boundaryProblem, /one uninterrupted cylinder/);
   }
 });

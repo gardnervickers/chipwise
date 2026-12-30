@@ -330,6 +330,8 @@ async fn next_kinds_are_listed_and_engine_routes_are_gone() {
             "edge_chamfer",
             "facing",
             "flat_finish",
+            "groove",
+            "guided_finish",
             "holes",
             "outside_profile",
             "parallel_finish",

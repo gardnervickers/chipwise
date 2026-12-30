@@ -62,7 +62,7 @@ fn replay(doc: &Document, engine: Engine, check_inputs: bool) -> (PreparedFinish
         panic!("unresolved replay finding {}", finding.text());
     }
     assert!(plan.retained_contacts().next().is_none());
-    let text = replay_text(doc.part(), &plan, &verification.setups()[0]).unwrap();
+    let text = replay_text(plan.target(doc), &plan, &verification.setups()[0]).unwrap();
     if check_inputs {
         changed_inputs(doc, &plan, setup);
     }

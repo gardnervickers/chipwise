@@ -58,6 +58,7 @@ pub fn starting_parameters(
         }
         CutModel::FlatFinish
         | CutModel::Slot
+        | CutModel::Fixed(CutKind::Slot)
         | CutModel::OutsideProfile
         | CutModel::Fixed(CutKind::Swarf) => {
             exposed(&fields::LEAVE_WALLS, NO_STOCK_ALLOWANCE_MM, "auto");
@@ -119,7 +120,7 @@ pub fn derived_parameters(
     mut add: impl FnMut(&'static Setting, &Value, &str),
 ) {
     let calculated = op.calculated.as_ref().unwrap_or(&Value::Null);
-    if op.kind.spec().finishing == spec::FinishClass::Surface {
+    if op.kind.spec().uses_finish_links() {
         let stock = geometry
             .get(fields::STOCK_TO_LEAVE.native)
             .and_then(Value::as_f64)

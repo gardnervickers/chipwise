@@ -1,5 +1,5 @@
 {
-  "caseCount": 47,
+  "caseCount": 50,
   "cases": [
     {"kind":"","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"Parallel_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
@@ -14,6 +14,9 @@
     {"kind":"facing","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
     {"kind":"flatFinish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"flat_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":["boundary","containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
+    {"kind":"groove","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
+    {"kind":"guided","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
+    {"kind":"guided_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":["containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Err":"unknown geometry field floor_z"},"userGeometryWithoutRoughing":{"Err":"unknown geometry field floor_z"}},
     {"kind":"holes","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"unknown geometry field floor_z"},"userGeometryWithoutRoughing":{"Err":"unknown geometry field floor_z"}},
     {"kind":"outside_profile","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
     {"kind":"parallel","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},

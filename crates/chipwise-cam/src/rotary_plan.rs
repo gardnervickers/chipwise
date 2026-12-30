@@ -813,13 +813,12 @@ mod three_axis_tests {
     fn setup_only_toolpaths_refuse_a_locked_angle() {
         use crate::{Operation, Orientation, spec::OpKind};
 
-        let kinds = [OpKind::SwarfFinish, OpKind::Rest, OpKind::Pencil];
         let part = analyse_step(include_bytes!(
             "../../../cam/fixtures/coupons/bar-flat.step"
         ))
         .unwrap();
-        let at = |kind: OpKind, id: &str| Operation {
-            id: id.into(),
+        let swarf = Operation {
+            id: "6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a01".into(),
             setup: "top".into(),
             targets: Some(crate::OperationTargets::default()),
             orientation: Some(Orientation::Rotary {
@@ -827,7 +826,7 @@ mod three_axis_tests {
                 b: None,
                 c: None,
             }),
-            ..Operation::new(kind)
+            ..Operation::new(OpKind::SwarfFinish)
         };
         let job = Job {
             machine: "pm728vt".into(),
@@ -840,33 +839,30 @@ mod three_axis_tests {
                 place: None,
             },
             setups: vec![Setup { ..Setup::default() }],
-            operations: kinds
-                .iter()
-                .enumerate()
-                .map(|(i, &kind)| at(kind, &format!("6f1e0f6a-0d1b-4c55-9e21-3c5c1b9b0a0{i}")))
-                .collect(),
+            operations: vec![swarf],
             ..Job::default()
         };
         let planned = Planner::default()
             .plan_preview_with_registry(&part, job, NextRegistry::production())
             .unwrap();
-        assert_eq!(planned.operation_outcomes.len(), kinds.len());
-        for outcome in &planned.operation_outcomes {
-            assert!(
-                outcome["reason"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("only along the setup Z")),
-                "{}",
-                outcome.value
-            );
-        }
+        assert_eq!(planned.operation_outcomes.len(), 1);
+        let outcome = &planned.operation_outcomes[0];
+        assert!(
+            outcome["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains("only along the setup Z")),
+            "{}",
+            outcome.value
+        );
         assert!(
             planned
                 .programs
                 .iter()
                 .all(|program| program.toolpaths.is_empty())
         );
-        assert!(OpKind::FlatFinish.spec().indexes());
+        for kind in [OpKind::FlatFinish, OpKind::Rest, OpKind::Pencil] {
+            assert!(kind.spec().indexes(), "{kind}");
+        }
     }
 
     /// Round stock on a machine with a rotary turns about the bar unless the

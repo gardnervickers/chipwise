@@ -126,6 +126,7 @@ pub struct PreparedHoles {
     pub(super) retract_mm: f64,
     pub(super) initial_clearance_mm: Option<f64>,
     pub(super) r_plane: Option<super::RPlane>,
+    pub(super) schedule: super::DrillSchedule,
     pub(super) peck_mm: Option<f64>,
     pub(super) chip_break_mm: Option<f64>,
     pub(super) dwell_s: Option<f64>,
@@ -149,6 +150,16 @@ impl Holes {
         job: &OpInput<'_>,
         shape: &CutterShape,
     ) -> Result<PreparedHoles, PlanError> {
+        self.resolve_with_schedule(job, shape, super::DrillSchedule::default())
+    }
+
+    /// Bind a drilling schedule to the same sites and cutter as the stroke.
+    pub fn resolve_with_schedule(
+        &self,
+        job: &OpInput<'_>,
+        shape: &CutterShape,
+        schedule: super::DrillSchedule,
+    ) -> Result<PreparedHoles, PlanError> {
         if !self.holes.is_empty() {
             self.validate(job)?;
         }
@@ -168,7 +179,12 @@ impl Holes {
             } else {
                 0.
             };
-            let allowed_diameter_mm = hole.diameter_mm - 2. * self.radial_stock_mm;
+            let external = self.thread_mill.is_some_and(|mill| mill.external);
+            let allowed_diameter_mm = if external {
+                hole.diameter_mm + 2. * self.radial_stock_mm
+            } else {
+                hole.diameter_mm - 2. * self.radial_stock_mm
+            };
             let (cut_diameter_mm, tip_travel_mm) = if self.kind == HoleKind::SpotDrill {
                 let spot = SpotCut::resolve(
                     allowed_diameter_mm,
@@ -183,6 +199,7 @@ impl Holes {
             } else {
                 let diameter = match self.kind {
                     HoleKind::Bore => allowed_diameter_mm,
+                    HoleKind::ThreadMill if external => allowed_diameter_mm,
                     HoleKind::ThreadMill => hole.thread.map_or(allowed_diameter_mm, |thread| {
                         thread.major_diameter_mm - 2. * self.radial_stock_mm
                     }),
@@ -200,7 +217,7 @@ impl Holes {
                 HoleKind::Tapping => hole
                     .thread
                     .map_or(self.tap_pilot_diameter_mm, |_| Some(hole.diameter_mm)),
-                HoleKind::ThreadMill => Some(hole.diameter_mm),
+                HoleKind::ThreadMill if !external => Some(hole.diameter_mm),
                 HoleKind::Reaming => Some(hole.diameter_mm - 2. * MAX_REAM_STOCK_MM),
                 _ => None,
             };
@@ -225,7 +242,9 @@ impl Holes {
             thread_mill: self.thread_mill,
             sites,
         });
+        schedule.validate(job, self, &target)?;
         Ok(PreparedHoles {
+            schedule,
             target,
             shape: shape.clone(),
             retract_mm: self.retract_mm,

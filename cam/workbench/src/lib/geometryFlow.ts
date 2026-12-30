@@ -8,7 +8,7 @@ export interface GeometryRole {
   id: string;
   label: string;
   inputs: string[];
-  purpose?: 'surface' | 'floor' | 'profile' | 'rotaryBand' | 'rotaryFinish' | 'flank' | 'wrappedFloor' | 'traceGuide';
+  purpose?: 'surface' | 'floor' | 'profile' | 'rotaryBand' | 'rotaryFinish' | 'flank' | 'guidedSurface' | 'wrappedFloor' | 'traceGuide' | 'slotGuide';
   min: number;
   max?: number;
   maxFacesWithChains?: number;
@@ -53,12 +53,16 @@ export function selectionMeaning(role: GeometryRole | undefined, params: any) {
   if (purpose === 'traceGuide' && stateOf(params?.depthFrom).value === 'surface') {
     return {purpose, name:'Receiver', heading:'Projected trace', action:'Receive the mark', boundary:'Trace the guide', band:false, boundaryProblem:null};
   }
+  if (purpose === 'rotaryFinish' && stateOf(params?.rotaryExtent).value === 'sector') {
+    return {purpose, name:'Cylinder', heading:'Outside cylinder', action:'Finish sector', boundary:undefined, band:false,
+      boundaryProblem:'An angular sector needs one uninterrupted cylinder without a separate boundary.'};
+  }
   const clips = purpose === 'rotaryFinish' && stateOf(params?.rotaryLayout).value === 'along'
     && stateOf(params?.linking).value === 'zigzag';
   const band = purpose === 'rotaryBand' || purpose === 'rotaryFinish' && !clips;
   const name = band ? 'Band reference' : purpose === 'profile' || purpose === 'flank' ? 'Wall'
     : purpose === 'floor' || purpose === 'wrappedFloor' ? 'Floor'
-    : purpose === 'surface' || clips ? 'Surface' : undefined;
+    : purpose === 'surface' || purpose === 'guidedSurface' || clips ? 'Surface' : undefined;
   const boundary = purpose === 'surface' ? 'Tool inside outline' : purpose === 'floor' ? 'Floor outlines'
     : purpose === 'profile' ? 'Follow contour' : undefined;
   const action = band ? 'Set band limits' : purpose === 'profile' ? 'Profile wall'

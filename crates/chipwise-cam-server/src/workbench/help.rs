@@ -18,6 +18,16 @@ impl Card {
     }
 }
 
+const PECK_STEPS: Card = Card(
+    "Decreasing pecks",
+    "peckMoves",
+    "Choose G73 or G83. Starting at the feed plane, reduce each new peck by this amount until it reaches Minimum peck. For example, start at 4 mm, reduce by 1 mm and stop at 2 mm for steps of 4, 3, 2, 2… The final step can be shorter. Leave reduction blank for fixed pecks.",
+);
+const BREAKTHROUGH_RATE: Card = Card(
+    "Feed near the exit",
+    "drillPoint",
+    "Set both the length and feed for the last part of tip travel, measured back from final tip depth. Include the point and extra travel in the length if the change should start before the tip exits. The length must fit below every mouth. Breakthrough in Heights sets extra travel separately. Use a cycle without dwell.",
+);
 const SLOPES: Card = Card(
     "Surface slope",
     "slopeRange",
@@ -31,7 +41,7 @@ const ROWS: Card = Card(
 const THREAD: Card = Card(
     "Thread dimensions",
     "threadSection",
-    "Major diameter spans the roots of an internal thread. Pitch is the axial distance between successive crests. Both describe the finished thread.",
+    "Major diameter spans the roots in a bore or the crests on a boss. The selected boss sets the major diameter. Enter the pitch in millimetres per turn.",
 );
 const SLOT_END: Card = Card(
     "Where the guide ends",
@@ -103,6 +113,11 @@ const LEAD_Z: Card = Card(
     "leadRise",
     "Round the approach down to cutting depth or the lift out of the cut. This arc lies in a vertical plane, independent of the turn seen from above.",
 );
+const SECTOR_CARD: Card = Card(
+    "Contact angles",
+    "cylinderPaths",
+    "Pick one complete outside cylinder. Zero faces the spindle at setup home. Angles increase by the right-hand rule about the positive table axis. From 350° to 10°, increasing covers 20° and decreasing covers 340°. Choose Full turn for a complete revolution. The limits apply to tangency. The tool centre and cutting edge can extend beyond them.",
+);
 const BAND_START_CARD: Card = Card(
     "Start of the band",
     "axisBand",
@@ -145,6 +160,14 @@ const COMMON: &[(&Setting, Card)] = &[
             "Stepdown",
             "levelDrop",
             "Limit how far the tool steps down between cutting levels. The planner can use smaller drops to meet a floor or the final depth.",
+        ),
+    ),
+    (
+        &FINE_STEPDOWN,
+        Card(
+            "Fine step-up spacing",
+            "fineStepUp",
+            "Limit the vertical spacing of cuts that work back up from a main cut to trim stairs left on slopes. Blank uses 35% of the tool diameter. At or above Stepdown, there are no regular step-up cuts. Floors, accessible hole mouths and cuts that fit into narrowing pockets keep their own levels.",
         ),
     ),
     (
@@ -433,6 +456,14 @@ const COMMON: &[(&Setting, Card)] = &[
         ),
     ),
     (
+        &SLOT_GUIDE_MODE,
+        Card(
+            "Slot geometry",
+            "slotSpan",
+            "Pick a keyway outline, one directed centerline with a width, or both rims to measure the width. A closed guide leaves its island intact.",
+        ),
+    ),
+    (
         &SLOT_WIDTH,
         Card(
             "Slot width",
@@ -440,10 +471,26 @@ const COMMON: &[(&Setting, Card)] = &[
             "Full width across a slot drawn by its centreline. The guide splits the width equally between both sides.",
         ),
     ),
+    (
+        &LEAVE_ROOF,
+        Card(
+            "Leave under lip",
+            "roofSkin",
+            "Stock left on the underside of the lip. The top of the slot mill stays this far below the roof. Leave on floors controls the opposite face.",
+        ),
+    ),
     (&SLOT_START_END, SLOT_END),
     (&SLOT_FINISH_END, SLOT_END),
     (&SLOPE_MIN, SLOPES),
     (&SLOPE_MAX, SLOPES),
+    (
+        &CROSSOVER,
+        Card(
+            "Crossover",
+            "slopeRange",
+            "Match “Slope to” here with “Slope from” on Waterline. Use the same faces and axis. Parallel can extend up to this distance along connected steep facets. Spacing and access can leave less. Avoid faces are supported. Clear boundaries, height limits and filled openings. Zero turns this off.",
+        ),
+    ),
     (
         &REST_SLOPE,
         Card(
@@ -619,9 +666,21 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Peck depth",
             "peckMoves",
-            "Distance advanced into fresh material in each drilling step. G83 returns to the retract plane between pecks. G73 makes a short lift to break the chip.",
+            "First step from the feed plane. Choose G73 or G83 to vary the step or schedule full withdrawals. Custom schedules use individual moves in the program.",
         ),
     ),
+    (&PECK_REDUCTION, PECK_STEPS),
+    (&MINIMUM_PECK, PECK_STEPS),
+    (
+        &FULL_RETRACT_EVERY,
+        Card(
+            "Clear the flutes",
+            "peckMoves",
+            "Enter 3 to return to the feed plane after every third peck, using short chip-breaking lifts in between. Counting restarts at each hole. Zero or blank keeps the cycle choice, short lifts for G73 or full withdrawals for G83.",
+        ),
+    ),
+    (&BREAKTHROUGH_BAND, BREAKTHROUGH_RATE),
+    (&BREAKTHROUGH_FEED, BREAKTHROUGH_RATE),
     (
         &DWELL,
         Card(
@@ -639,6 +698,22 @@ const COMMON: &[(&Setting, Card)] = &[
         ),
     ),
     (&THREAD_MAJOR, THREAD),
+    (
+        &THREAD_MINOR,
+        Card(
+            "External single-start thread",
+            "externalThread",
+            "Pick a complete boss at its crest diameter. Enter the diameter across the roots. Use a single-point cutter and leave axial room for runout. Replay checks the head envelope. Inspect the tooth form and fit separately.",
+        ),
+    ),
+    (
+        &THREAD_HAND,
+        Card(
+            "Thread hand",
+            "threadTravel",
+            "Viewed from the spindle, a rising right-hand helix turns counterclockwise. A rising left-hand helix turns clockwise. Reversing axial travel also reverses rotation.",
+        ),
+    ),
     (&PITCH, THREAD),
     (
         &THREAD_DIRECTION,
@@ -653,7 +728,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Radial passes",
             "finishRing",
-            "Cut the thread in successive passes at increasing radii. A spring pass repeats the last size without adding radial depth.",
+            "Each pass cuts deeper, outward in a bore or inward on a boss. A spring pass repeats the last size without adding radial depth.",
         ),
     ),
     (
@@ -680,12 +755,16 @@ const COMMON: &[(&Setting, Card)] = &[
             "Set how far the tool tip follows below the chosen reference. Stepdown limits the descent per pass.",
         ),
     ),
+    (&ROTARY_EXTENT, SECTOR_CARD),
+    (&SECTOR_START, SECTOR_CARD),
+    (&SECTOR_END, SECTOR_CARD),
+    (&SECTOR_SENSE, SECTOR_CARD),
     (
         &ROTARY_LAYOUT,
         Card(
             "Rotary passes",
             "cylinderPaths",
-            "Around follows the circumference at successive axial positions. Along runs parallel to the axis and indexes around the part between passes.",
+            "Around cuts arcs across a sector and a continuous helix on a full turn. Along cuts parallel lines and indexes between them. Sector direction sets the first arc or the order of the lines.",
         ),
     ),
     (&BAND_START_FROM, BAND_START_CARD),
@@ -797,7 +876,7 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         Card(
             "Rotary travel",
             "rowPaths",
-            "One-way keeps the travel direction from pass to pass. Zig-zag reverses it on successive passes.",
+            "One-way repeats the cutting direction. Zig-zag reverses successive arcs or lines. A full-turn helix always winds one way.",
         ),
     ),
     (
@@ -956,6 +1035,26 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         return;
     }
     use chipwise_cam::spec::{HoleCycle, operation_report};
+    if kind == "guided" {
+        if key == STEPOVER.client {
+            field["label"] = json!("Maximum stepover");
+            field["help"] = Card(
+                "Maximum stepover",
+                "",
+                "Limit the sampled spacing across the strip in mm, both at contact and at the ball center. The widest section determines the row count. Narrow ends get closer rows. The first and last rows run half a space inside the guides.",
+            ).value();
+            return;
+        }
+        if key == SCALLOP_HEIGHT.client {
+            field["unsetLabel"] = json!("Stepover only");
+            field["help"] = Card(
+                "Scallop height",
+                "",
+                "Set the residual height in mm above the normal stock allowance for the ball nose. A smaller target can add rows. The planner samples linked ball cuts on the selected mesh, including both guides. Verify the posted program and mesh precision before cutting.",
+            ).value();
+            return;
+        }
+    }
     if key == SCALLOP_HEIGHT.client {
         field["unsetLabel"] = json!("Fixed spacing");
         field["help"] = Card(
@@ -994,6 +1093,9 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         });
     }
     if kind == adaptive::KIND {
+        if key == FINE_STEPDOWN.client {
+            field["unsetLabel"] = json!("Automatic");
+        }
         if key == STAY_DOWN.client {
             field["help"] = Card(
                 "Stay down within",

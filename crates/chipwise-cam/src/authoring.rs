@@ -472,13 +472,17 @@ fn check_options(
         if names(&settings::SCALLOP_HEIGHT, key)
             && !matches!(
                 kind,
-                Some(spec::OpKind::ParallelFinish | spec::OpKind::WaterlineFinish)
+                Some(
+                    spec::OpKind::ParallelFinish
+                        | spec::OpKind::GuidedFinish
+                        | spec::OpKind::WaterlineFinish
+                )
             )
         {
             errors.push(OptionError {
                 field: key.clone(),
                 reason:
-                    "supported only by Parallel finish and Waterline finish. Clear the override."
+                    "supported only by Parallel finish, Guided finish and Waterline finish. Clear the override."
                         .into(),
             });
             continue;
@@ -780,6 +784,9 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
             if !unresolved.trace_guide.is_empty() {
                 entry.trace_guide = unresolved.trace_guide;
             }
+            if !unresolved.slot_guides.is_empty() {
+                entry.slot_guides = unresolved.slot_guides;
+            }
             if unresolved.swarf.is_some() {
                 entry.swarf = unresolved.swarf;
             }
@@ -841,6 +848,11 @@ fn split_targets(
         kept.trace_guide = targets.trace_guide;
     } else {
         moved.trace_guide = targets.trace_guide;
+    }
+    if kind == Some(spec::OpKind::Slot) {
+        kept.slot_guides = targets.slot_guides;
+    } else {
+        moved.slot_guides = targets.slot_guides;
     }
     if kind == Some(spec::OpKind::SwarfFinish) {
         kept.swarf = targets.swarf;

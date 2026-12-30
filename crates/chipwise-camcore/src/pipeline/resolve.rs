@@ -423,6 +423,31 @@ pub(super) fn resolve_passes_with_joins(
             "No selected drive facet is in the requested slope range.",
         ));
     }
+    let crossover = if let Some((domain, width)) = job
+        .pattern
+        .contact_domain()
+        .and_then(|d| Some((d, d.crossover_mm?)))
+    {
+        let Some(StandardChart::Plane(frame)) =
+            job.chart.standard().filter(|_| job.policy.is_constant())
+        else {
+            return Err(error(
+                Stage::Pattern,
+                "Crossover needs a fixed tool axis and a plane chart.",
+            ));
+        };
+        let axis = frame
+            .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
+            .into_inner();
+        let band =
+            crate::select::Crossover::build(domain, env.part, selection, axis, width, || {
+                env.cancellation.is_cancelled()
+            });
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        Some(band.map_err(|e| error(Stage::Pattern, e))?)
+    } else {
+        None
+    };
     let region = regions.get(&level_key(job.depth));
     pattern_ctx.region = region
         .and_then(|selection| selection.region.as_ref())
@@ -435,8 +460,18 @@ pub(super) fn resolve_passes_with_joins(
                 if let Some(region) = region.filter(|region| !region.on.is_empty()) {
                     job.pattern.generate_on(&pattern_ctx, &region.on)
                 } else if has_selection {
-                    job.pattern
-                        .generate_selected(&pattern_ctx, selection, job.region)
+                    // Include all possible extension facets in pitch demand.
+                    // Actual contacts still owe the narrow surface-distance proof.
+                    let expanded = crossover.as_ref().map(|band| {
+                        let mut extended = selection.clone();
+                        extended.slope.as_mut().unwrap().1 = band.steepest;
+                        extended
+                    });
+                    job.pattern.generate_selected(
+                        &pattern_ctx,
+                        expanded.as_ref().unwrap_or(selection),
+                        job.region,
+                    )
                 } else {
                     job.pattern.generate(&pattern_ctx)
                 }
@@ -572,6 +607,7 @@ pub(super) fn resolve_passes_with_joins(
         Vec::new()
     };
     let context = PassResolver {
+        crossover: crossover.as_ref(),
         context,
         preview_cuts,
         checker,
@@ -1289,6 +1325,7 @@ pub(super) struct ResolveCtx<'a, 'job, 'env> {
 
 pub(super) struct PassResolver<'a, 'job, 'env> {
     pub context: ResolveCtx<'a, 'job, 'env>,
+    crossover: Option<&'a crate::select::Crossover>,
     preview_cuts: bool,
     checker: ClearanceChecker<'a>,
     planar_clearance: planar_clearance::Levels,

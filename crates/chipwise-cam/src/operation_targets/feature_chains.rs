@@ -677,7 +677,9 @@ pub(super) fn chamfer_chains(
             .into_iter()
             .map(&transform)
             .collect::<Vec<_>>();
-        if points.iter().any(|p| (p[2] - points[0][2]).abs() > 0.001) {
+        if !path["rising"].as_bool().unwrap_or(false)
+            && points.iter().any(|p| (p[2] - points[0][2]).abs() > 0.001)
+        {
             return Err("A chamfer edge does not lie at one height in this setup.".into());
         }
         // ChamferPath follows the retained material on its left. Keep that orientation

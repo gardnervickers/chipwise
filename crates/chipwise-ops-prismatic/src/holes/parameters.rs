@@ -234,14 +234,38 @@ impl super::PreparedHoles {
                 return Err(invalid(
                     job,
                     Some(hole.mouth),
-                    "Thread milling requires a recognized internal thread.",
+                    "Thread milling requires a threaded bore or a cylindrical boss with a root diameter.",
                 ));
             };
-            let pilot_orbit = (hole.diameter_mm - tool) / 2.0;
-            let finish_orbit = (site.cut_diameter_mm - tool) / 2.0;
-            if pilot_orbit <= 0.0 || finish_orbit <= 0.0 || finish_orbit + 1e-8 < pilot_orbit {
-                return Err(invalid_diameter());
-            }
+            let (pilot_orbit, finish_orbit) = if settings.external {
+                if settings.form != ThreadMillForm::SinglePoint {
+                    return Err(invalid(
+                        job,
+                        Some(hole.mouth),
+                        "External threads require a single-point thread mill.",
+                    ));
+                }
+                let stock = (thread.major_diameter_mm + tool) / 2.;
+                let finish = (site.cut_diameter_mm + tool) / 2.;
+                if finish >= stock
+                    || stock - finish >= tool / 2.
+                    || site.tip_travel_mm + 1e-8 < thread.pitch_mm
+                {
+                    return Err(invalid(
+                        job,
+                        Some(hole.mouth),
+                        "Check the external root diameter and provide at least one full turn above the shoulder.",
+                    ));
+                }
+                (stock, finish)
+            } else {
+                let pilot_orbit = (hole.diameter_mm - tool) / 2.0;
+                let finish_orbit = (site.cut_diameter_mm - tool) / 2.0;
+                if pilot_orbit <= 0.0 || finish_orbit <= 0.0 || finish_orbit + 1e-8 < pilot_orbit {
+                    return Err(invalid_diameter());
+                }
+                (pilot_orbit, finish_orbit)
+            };
             let pitch = site.pitch_mm.ok_or_else(invalid_diameter)?;
             return Ok(CutMode::ThreadMill {
                 pilot_orbit,
@@ -250,7 +274,7 @@ impl super::PreparedHoles {
                     major_diameter_mm: thread.major_diameter_mm,
                     cutter_diameter_mm: tool,
                     pitch_mm: pitch,
-                    internal: true,
+                    internal: !settings.external,
                 },
                 settings,
             });

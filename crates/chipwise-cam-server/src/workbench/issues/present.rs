@@ -484,6 +484,10 @@ fn explain(
         }
     };
 
+    if row["kind"] == "finish_coverage" {
+        return ("Partial finish on the selected surface".into(), text.into());
+    }
+
     if row["kind"] == "finish_engagement" {
         let diagnostic = &row["diagnostic"];
         issue["diagnostic"] = diagnostic.clone();

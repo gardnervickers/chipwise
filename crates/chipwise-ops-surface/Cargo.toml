@@ -15,5 +15,6 @@ rayon.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+chipwise-trig = { path = "../chipwise-trig" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }

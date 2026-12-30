@@ -395,3 +395,55 @@ fn a_standalone_replay_checks_the_setup_fixtures_and_clearance() {
     };
     assert_eq!(fixture_contacts(&only_another), 0);
 }
+
+#[test]
+fn aligned_target_excludes_stock_and_fixture_in_the_work_frame() {
+    use serde_json::json;
+    let directory = tempfile::tempdir().unwrap();
+    let part =
+        chipwise_cam::analyse_step(include_bytes!("../../../cam/fixtures/coupons/bodies.step"))
+            .unwrap();
+    let mut job: Job = serde_json::from_value(json!({
+        "schema_version":2,"material":"aluminum","machine":"generic-mill",
+        "bodies":{"stock":"0.1","fixture":"0.2"},
+        "setups":[{"id":"top","axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
+         "work_offset":"G54","origin":{"custom":[6.,-3.,3.]}}],
+        "workholding":"none"
+    }))
+    .unwrap();
+    job.add_operation(
+        "facing",
+        "top",
+        Default::default(),
+        None,
+        [("tool".into(), json!("em6"))].into_iter().collect(),
+    )
+    .unwrap();
+    let planned = chipwise_cam_server::plan_for_part(&part, "bodies.step", job).unwrap();
+    chipwise_cam_server::write_aligned_parts(&part, &planned, directory.path()).unwrap();
+
+    // The stock and lower fixture stay in the manifest. Only the drilled
+    // plate, translated once by the work origin, belongs in the target STL.
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("alignment.json")).unwrap())
+            .unwrap();
+    let setup = &manifest["setups"][0];
+    assert_eq!(setup["stockMin"], json!([-28., -14., -4.]));
+    assert_eq!(setup["stockMax"], json!([16., 20., 8.]));
+    assert_eq!(setup["fixtures"][0]["min"], json!([-36., -7., -9.]));
+    let stl = fs::read_to_string(directory.path().join(setup["stl"].as_str().unwrap())).unwrap();
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for vertex in stl
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("vertex "))
+    {
+        for (i, v) in vertex.split_whitespace().enumerate() {
+            let value = v.parse().unwrap();
+            lo[i] = lo[i].min(value);
+            hi[i] = hi[i].max(value);
+        }
+    }
+    assert_eq!(lo, [-26., -12., -3.]);
+    assert_eq!(hi, [14., 18., 7.]);
+}

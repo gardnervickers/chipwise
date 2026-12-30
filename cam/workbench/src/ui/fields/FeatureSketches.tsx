@@ -129,6 +129,11 @@ export const featureSketches = {
     {dot(75,59,grey)}{span(108,59,122,59)}{line('M127 59H173',grey,1)}
     {note(219,54,'Last cut')}{note(219,71,'per side',gold)}
   </>),
+  externalThread: () => sketch(<>
+    {part('M66 10H186L171 22L186 34L171 46L186 58L171 70L186 82L171 94L186 106H66L81 94L66 82L81 70L66 58L81 46L66 34L81 22Z')}
+    {span(81,70,171,70)}{note(126,51,'Root Ø',blue)}
+    {guide('M190 10H243M190 34H243')}{span(238,10,238,34)}{note(243,54,'Pitch',blue)}
+  </>),
   threadSection: () => sketch(<>
     {part('M23 10H80L65 22L80 34L65 46L80 58L65 70L80 82L65 94L80 106H23Z')}
     {part('M171 10H221V106H171L186 94L171 82L186 70L171 58L186 46L171 34L186 22Z')}

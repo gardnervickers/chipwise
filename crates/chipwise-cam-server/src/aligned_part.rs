@@ -22,7 +22,8 @@ pub fn write_aligned_parts(
     out: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let labels = DiagnosticLabels::new(None, Some(planned));
-    write_alignment(part, planned, &labels, out)
+    let target = chipwise_cam::bodies::machined(part, &planned.job.bodies)?;
+    write_alignment(target.as_ref().unwrap_or(part), planned, &labels, out)
 }
 
 /// Plan an engine or saved workbench job and preserve its posted display labels.

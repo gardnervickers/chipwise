@@ -69,6 +69,9 @@ pub(super) const FACING: CuttingSpec =
 pub(super) const ROUGHING: CuttingSpec = CuttingSpec::new(CutModel::Roughing, END_MILL);
 pub(super) const PARALLEL: CuttingSpec =
     CuttingSpec::new(CutModel::Surface(CutKind::Parallel), SURFACE_MILLS);
+// Same ball-cut recipe and tip search as Parallel. The pattern is fixed.
+pub(super) const GUIDED: CuttingSpec =
+    CuttingSpec::new(CutModel::Fixed(CutKind::Parallel), &["ball_mill"]);
 pub(super) const WATERLINE: CuttingSpec =
     CuttingSpec::new(CutModel::Surface(CutKind::Waterline), SURFACE_MILLS);
 pub(super) const SWARF: CuttingSpec =
@@ -83,6 +86,8 @@ pub(super) const DRILLING: CuttingSpec = CuttingSpec::new(CutModel::Drilling, &[
 pub(super) const REAMING: CuttingSpec = CuttingSpec::new(CutModel::Reaming, &["reamer"]);
 pub(super) const HOLES: CuttingSpec = CuttingSpec::new(CutModel::Holes, &["drill", "end_mill"]);
 pub(super) const COUNTERBORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, END_MILL);
+pub(super) const GROOVE: CuttingSpec =
+    CuttingSpec::new(CutModel::Fixed(CutKind::Slot), &["slot_mill"]);
 pub(super) const SLOT: CuttingSpec = CuttingSpec::new(CutModel::Slot, END_MILL);
 pub(super) const THREAD: CuttingSpec = CuttingSpec::new(CutModel::ThreadMill, &["thread_mill"]);
 pub(super) const CHAMFER: CuttingSpec =

@@ -28,7 +28,7 @@ use chipwise_geom::{
     removal::RemovalVolumes,
 };
 use chipwise_ops_prismatic::holes::{
-    Hole, HoleKind, HoleNote, Holes, RPlane, Thread, ThreadMill, ThreadMillForm,
+    DrillSchedule, Hole, HoleKind, HoleNote, Holes, RPlane, Thread, ThreadMill, ThreadMillForm,
 };
 use chipwise_stockview::{Grid2, PlaneFrame, StockView};
 use chipwise_toolpath::{OpId, ToolId};
@@ -130,6 +130,7 @@ impl NextPlanner for Planner {
         } else {
             None
         };
+        let external = kind == HoleKind::ThreadMill && geometry["external"] == true;
         let mut thread_mill = if kind == HoleKind::ThreadMill {
             Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
         } else {
@@ -169,6 +170,10 @@ impl NextPlanner for Planner {
             .filter(|seconds| *seconds != 0.0);
         let peck = number(&params::PECK)?.filter(|distance| *distance != 0.0);
         let chip_break = number(&params::CHIP_BREAK)?;
+        let schedule = drill_schedule(operation).map_err(invalid)?;
+        if dwell.is_some() && schedule != DrillSchedule::default() {
+            return Err(invalid("Use a drill schedule without dwell.".into()));
+        }
         let (peck, chip_break, dwell, bore_stop) =
             cycle_parameters(operation, kind, peck, chip_break, dwell).map_err(invalid)?;
         let helix_pitch = number(&params::HELIX_PITCH)?.or(number(&params::STEPDOWN)?);
@@ -224,6 +229,16 @@ impl NextPlanner for Planner {
                 heights,
             )
             .map_err(invalid)?;
+            if external
+                && group["boss_shoulder"] == true
+                && dimensions.modeled_floor.is_some_and(|z| {
+                    dimensions.top - dimensions.depth - z < input.job().finish_tolerance_mm()
+                })
+            {
+                return Err(invalid(
+                    "Raise Bottom above the boss shoulder by at least the finish tolerance.".into(),
+                ));
+            }
             let selection_site = group
                 .get("axial_site")
                 .map(|site| serde_json::from_value::<crate::AxialSite>(site.clone()))
@@ -325,12 +340,20 @@ impl NextPlanner for Planner {
                 if !tool_fits {
                     incompatible.push((candidates.len(), mouth));
                 }
-                let faces = feature_id
-                    .and_then(|id| group["hole_faces"][id].as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| Some(FaceId(v.as_u64()?.try_into().ok()?)))
-                    .collect();
+                let faces = if external {
+                    selection_site
+                        .iter()
+                        .flat_map(|site| site.faces.iter())
+                        .map(|&id| FaceId(id as u32))
+                        .collect()
+                } else {
+                    feature_id
+                        .and_then(|id| group["hole_faces"][id].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| Some(FaceId(v.as_u64()?.try_into().ok()?)))
+                        .collect()
+                };
                 candidates.push(Candidate {
                     hole: Hole {
                         mouth,
@@ -572,8 +595,9 @@ impl NextPlanner for Planner {
             )
             .map_err(invalid)?;
             if let Some(settings) = &mut thread_mill {
+                settings.external = external;
                 settings.left_hand = hand == ThreadHand::Left;
-                settings.top_down = requested_top_down.unwrap_or(settings.left_hand);
+                settings.top_down = requested_top_down.unwrap_or(settings.left_hand != external);
             }
         }
         strategy.thread_mill = thread_mill;
@@ -581,12 +605,14 @@ impl NextPlanner for Planner {
         if thread_mill.is_some() {
             // Centreline approaches share the drilled pilot with the head.
             // Reserve half its nominal radial clearance for the stock check.
-            link_options.stock.margin = strategy
-                .holes
-                .iter()
-                .map(|hole| (hole.diameter_mm - tool_diameter) / 4.0)
-                .filter(|margin| *margin > 0.0)
-                .fold(link_options.stock.margin, f64::min);
+            if !external {
+                link_options.stock.margin = strategy
+                    .holes
+                    .iter()
+                    .map(|hole| (hole.diameter_mm - tool_diameter) / 4.0)
+                    .filter(|margin| *margin > 0.0)
+                    .fold(link_options.stock.margin, f64::min);
+            }
             let minimum = tool["min_pitch_mm"].as_f64().unwrap_or(0.0);
             let maximum = tool["max_pitch_mm"].as_f64().unwrap_or(f64::INFINITY);
             for hole in &strategy.holes {
@@ -623,7 +649,7 @@ impl NextPlanner for Planner {
                 references.push(reference);
             }
             let prepared = strategy
-                .resolve(&op, env_input.assembly.cutter().shape())
+                .resolve_with_schedule(&op, env_input.assembly.cutter().shape(), schedule)
                 .map_err(to_next_error)?;
             let cuts = prepared.target();
             // Removal permission derives from the witnessed model, never from
@@ -634,12 +660,21 @@ impl NextPlanner for Planner {
                 if hole.axis.angle_to(&axis) > 1e-4 {
                     return None;
                 }
-                RemovalCylinder::new(
+                let cylinder = RemovalCylinder::new(
                     hole.mouth,
                     axis,
-                    thread.depth_mm + site.tap_lead_mm,
+                    if external {
+                        site.tip_travel_mm.min(thread.depth_mm)
+                    } else {
+                        thread.depth_mm + site.tap_lead_mm
+                    },
                     thread.major_diameter_mm / 2.0,
-                )
+                )?;
+                if external {
+                    cylinder.with_inner_radius(site.cut_diameter_mm / 2.)
+                } else {
+                    Some(cylinder)
+                }
             }));
             let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
             let intent = HoleIntent {
@@ -1030,6 +1065,54 @@ fn optional_number(
         .transpose()
 }
 
+fn drill_schedule(operation: PlanOperation<'_>) -> Result<DrillSchedule, String> {
+    // A saved job can pin the client spelling as well as the native one.
+    fn value<'a, T>(
+        operation: PlanOperation<'a>,
+        param: &Param<T>,
+    ) -> Result<Option<&'a Value>, String> {
+        let native = param.get(operation.overrides()).filter(|v| !v.is_null());
+        let client = param
+            .get_client(operation.overrides())
+            .filter(|v| !v.is_null());
+        if let (Some(a), Some(b)) = (native, client)
+            && a != b
+        {
+            return Err(format!("Conflicting values for {}.", param.key()));
+        }
+        Ok(native.or(client).or_else(|| parameter(operation, param)))
+    }
+    let number = |param: &Param<f64>| {
+        value(operation, param)?
+            .map(|v| {
+                param
+                    .decode(Some(v))
+                    .ok_or_else(|| format!("Supply a finite {}.", param.key()))
+            })
+            .transpose()
+    };
+    Ok(DrillSchedule {
+        reduction_mm: number(&params::PECK_REDUCTION)?.unwrap_or_default(),
+        minimum_mm: number(&params::MINIMUM_PECK)?,
+        full_retract_every: value(operation, &params::FULL_RETRACT_EVERY)?
+            .map(|v| {
+                params::FULL_RETRACT_EVERY
+                    .decode(Some(v))
+                    .ok_or("Supply a whole number of pecks between full withdrawals.")
+            })
+            .transpose()?
+            .unwrap_or_default(),
+        breakthrough: match (
+            number(&params::BREAKTHROUGH_BAND)?,
+            number(&params::BREAKTHROUGH_FEED)?,
+        ) {
+            (None, None) => None,
+            (Some(length), Some(feed)) => Some((length, feed)),
+            _ => return Err("Supply both breakthrough feed length and breakthrough feed.".into()),
+        },
+    })
+}
+
 fn thread_choice(
     operation: PlanOperation<'_>,
     param: &Param<str>,
@@ -1119,6 +1202,7 @@ fn thread_mill_parameters(
         Some(_) => return Err("Choose a single_point or multi_form thread mill.".into()),
     };
     Ok(ThreadMill {
+        external: false,
         radial_passes: passes(&params::RADIAL_PASSES, 1)?,
         spring_passes: passes(&params::THREAD_SPRING_PASSES, 0)?,
         top_down: false,

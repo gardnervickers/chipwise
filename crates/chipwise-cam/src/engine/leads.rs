@@ -257,6 +257,7 @@ pub fn default_lead(operation: &Operation, tool: &Value) -> Option<DefaultLead> 
         }
         OpKind::WaterlineFinish
         | OpKind::ParallelFinish
+        | OpKind::GuidedFinish
         | OpKind::ScallopFinish
         | OpKind::SteepShallowFinish => {
             let mode = FINISH_LEADS

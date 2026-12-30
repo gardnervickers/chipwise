@@ -238,10 +238,20 @@ impl Engine {
         }));
         planner.set_stock_record(control.record_stock);
         let part = document.part().inner();
+        let job = document.job();
+        if !job.bodies.is_empty() {
+            job.check_step_frame(part).map_err(Error::plan)?;
+        }
+        // CAM applies stock and fixture roles to the job. Qualifying a
+        // rotary route and replaying it need the very same target as CAM.
+        // Restriction preserves the other solids for role resolution.
+        let target = chipwise_cam::bodies::machined(part, &job.bodies)
+            .map_err(Error::plan)?
+            .map(Arc::new);
         // A document can originate on a different engine.
         let planned = plan_with_machine(
             planner,
-            part,
+            target.as_deref().unwrap_or(part),
             || {
                 let mut job = document.job().clone();
                 job.machine_catalog = Some(self.machines.clone());
@@ -254,6 +264,7 @@ impl Engine {
         )?;
         Ok(Plan {
             snapshot: Arc::clone(document.snapshot()),
+            target,
             planned: Arc::new(planned),
         })
     }
@@ -265,7 +276,8 @@ impl Engine {
     }
 }
 
-/// Native host adapter. The job factory must reproduce the same prepared
+/// Native host adapter. Pass the machining target selected by
+/// [chipwise_cam::bodies::machined]. The job factory must reproduce the same prepared
 /// inputs for every attempt. The host owns the planner lease and observers.
 #[doc(hidden)]
 pub fn plan_with_machine(
@@ -292,6 +304,8 @@ pub fn plan_with_machine(
 #[derive(Clone)]
 pub struct Plan {
     snapshot: Arc<Rev>,
+    // None when the original document is already the machining target.
+    target: Option<Arc<chipwise_cam::Part>>,
     planned: Arc<Planned>,
 }
 
@@ -303,6 +317,13 @@ impl Plan {
 
     pub(crate) fn matches_document(&self, document: &Document) -> bool {
         Arc::ptr_eq(&self.snapshot, document.snapshot())
+    }
+
+    pub(crate) fn target<'a>(&'a self, document: &'a Document) -> &'a chipwise_cam::Part {
+        debug_assert!(self.matches_document(document));
+        self.target
+            .as_deref()
+            .unwrap_or_else(|| document.part().inner())
     }
 
     /// Setup ids, in machining order.

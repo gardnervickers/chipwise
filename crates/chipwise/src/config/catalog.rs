@@ -512,6 +512,7 @@ pub fn tool_description(tool: &Value) -> String {
         Some("bull_mill") => "corner-radius end mill",
         Some("barrel_mill") => "barrel end mill",
         Some("chamfer_mill") => "chamfer mill",
+        Some("slot_mill") => "slot mill",
         Some("thread_mill") => "thread mill",
         Some("spot_drill") => "spot drill",
         Some("drill") => "drill",

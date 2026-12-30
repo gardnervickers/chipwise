@@ -9,6 +9,8 @@ use crate::{
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 
+mod boss;
+
 struct Candidate {
     site: AxialSite,
     group: Value,
@@ -203,6 +205,23 @@ pub(crate) fn geometry(
             )
         })
         .collect();
+    if operation.kind == OpKind::Thread
+        && let Some(boss) = boss::resolve(
+            operation,
+            part,
+            &cx.frames[name],
+            targets,
+            selection,
+            &references,
+        )?
+    {
+        return Ok(output(
+            vec![boss],
+            &[],
+            selection,
+            operation.orientation.is_some(),
+        ));
+    }
     let mut candidates = Vec::new();
     let mut diagnostics = SeedDiagnostics::default();
     if operation.kind == OpKind::Counterbore {

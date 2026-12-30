@@ -24,6 +24,7 @@ export function onKey(e: KeyboardEvent) {
   if (S.shop.open) { if (e.key === 'Escape') hideShop(); return; }
   if (e.key === 'Escape' && S.drawer?.open) { closeDrawer(); return; }
   if (S.ctxMenu && e.key === 'Escape') { S.ctxMenu = null; redraw(); return; }
+  if (e.key === 'Escape' && S.menu === 'display') { e.preventDefault(); closeMenu(); return; }
   if (e.key === 'Escape' && closeDial()) { e.preventDefault(); return; }
   const target = e.target as HTMLElement;
   if (e.key === 'Escape' && S.inspection && !target.closest?.('input,select,textarea')) {

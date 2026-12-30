@@ -23,6 +23,7 @@ impl PassResolver<'_, '_, '_> {
         normal: Unit3,
         ends: [Point3; 2],
         error: f64,
+        tri: Option<u32>,
     ) -> Result<(), TrackBreak> {
         let job = self.context.job;
         let selection = job.selection();
@@ -38,12 +39,22 @@ impl PassResolver<'_, '_, '_> {
             return Err(TrackBreak::Outside);
         }
         if selection.slope.is_some() || selection.height.is_some() {
-            limits::Run::new(
+            let check = limits::Run::new(
                 job.chart.standard().ok_or(TrackBreak::Unresolved)?,
                 ends,
                 normal,
             )
-            .check(selection, error)?;
+            .check(selection, error);
+            // Height and protection have already passed. A source arc, an
+            // unowned trim neighbor or a lower-slope miss cannot borrow an
+            // extension from nearby material.
+            if check == Err(TrackBreak::Slope)
+                && let (Some(band), Some(tri)) = (self.crossover, tri)
+                && band.covers(tri, ends)
+            {
+                return Ok(());
+            }
+            check?;
         }
         Ok(())
     }
@@ -111,8 +122,8 @@ impl PassResolver<'_, '_, '_> {
                 env.part_bvh,
                 ends,
                 limit,
-                |face, normal, run, error| {
-                    let check = self.eligible_run(face, normal, run, error);
+                |face, normal, run, error, tri| {
+                    let check = self.eligible_run(face, normal, run, error, tri);
                     accepted |= check.is_ok();
                     if matches!(check, Err(TrackBreak::Height | TrackBreak::Slope))
                         && let Some(model) = chart
@@ -141,8 +152,8 @@ impl PassResolver<'_, '_, '_> {
                         env.part_bvh,
                         ends,
                         limit,
-                        |face, normal, run, error| {
-                            let check = self.eligible_run(face, normal, run, error);
+                        |face, normal, run, error, tri| {
+                            let check = self.eligible_run(face, normal, run, error, tri);
                             accepted |=
                                 !matches!(check, Err(TrackBreak::Protected | TrackBreak::Outside));
                             Ok(())

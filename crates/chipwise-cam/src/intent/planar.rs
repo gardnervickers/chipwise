@@ -101,7 +101,7 @@ pub struct FloorIntent {
     pub direction: FloorDirection,
 }
 
-/// Straight slots in source order, each with its own rim and bottom.
+/// Constant-width slots in source order, each with its own rim and bottom.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SlotIntent {
     /// Maps chart coordinates to the part.
@@ -134,6 +134,9 @@ pub struct SlotRegionIntent {
     /// Endpoints, end conditions, width, local rim and selected lower
     /// surface (after applying the limit, before floor allowance).
     pub slot: Slot,
+    /// Directed slot axis, including seam and orientation. Absent for straight keyways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<chipwise_geom::plane2d::Contour2>,
     /// Local modeled bottom or exit, before applying the limit.
     pub nominal_floor_z: f64,
     /// Whether the modeled bottom is known to be a through exit.
@@ -147,4 +150,37 @@ impl SlotIntent {
     pub fn cut_z(&self, region: &SlotRegionIntent) -> f64 {
         region.slot.floor + self.floor_allowance_mm
     }
+}
+
+/// Closed section behind a lip, in operation XY. A rail uses both sides,
+/// an internal groove runs outwards from the bore.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrooveAccess {
+    /// The two ends are both open. Half widths are measured from the centre line.
+    Rail {
+        start: chipwise_geom::Point2,
+        end: chipwise_geom::Point2,
+        half_width: f64,
+        throat: f64,
+    },
+    /// The head enters and exits along the centre of the known opening.
+    Bore {
+        center: chipwise_geom::Point2,
+        radius: f64,
+        aperture: f64,
+    },
+}
+
+/// Prismatic side groove with independent allowances for the three cut surfaces.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GrooveIntent {
+    pub frame: OperationFrame,
+    pub faces: Vec<u64>,
+    pub access: GrooveAccess,
+    pub floor_z: f64,
+    pub roof_z: f64,
+    pub wall_allowance_mm: f64,
+    pub floor_allowance_mm: f64,
+    pub roof_allowance_mm: f64,
 }

@@ -2511,7 +2511,7 @@ fn plan_job(
                 && outcome["status"] != "planned"
                 && outcome["status"] != "planning"
                 && outcome["diagnostic"]["code"] != "breakthrough_fixture";
-            let finding = finish_planning(&mut outcome, refusal, switch_off);
+            let mut finding = finish_planning(&mut outcome, refusal, switch_off);
             if switch_off {
                 operation.enabled = false;
                 target["enabled"] = json!(false);
@@ -2585,6 +2585,11 @@ fn plan_job(
                     operation.readouts[limit_notes] = json!(lines);
                 }
                 if let Some(path) = published {
+                    if finding.is_none()
+                        && let Some(limit) = planned.coverage_limit
+                    {
+                        finding = Some(*limit);
+                    }
                     // What the plan used for each height, beside any heights the user set.
                     if let Some(report) = engine::heights::report(
                         operation.kind,
@@ -3098,6 +3103,28 @@ fn plan_job(
         bar_blank,
     ));
     notes.extend(engagement_notes);
+    notes.extend(operation_outcomes.iter().filter_map(|outcome| {
+        let limit = outcome.planning_finding.as_ref()?;
+        if outcome["status"] != "planned" || limit.code != chipwise_finding::code::BALL_OBSTRUCTION
+        {
+            return None;
+        }
+        let at = geometry["setups"]
+            .as_array()?
+            .iter()
+            .find(|setup| setup["id"] == outcome["setup"])
+            .and_then(|setup| plan::setup_transform(setup).ok())
+            .zip(limit.at)
+            .map(|(work, point)| chipwise_finding::At {
+                frame: chipwise_finding::Frame::Setup,
+                xyz: work(point.xyz),
+            });
+        Some(json!({
+            "kind":"finish_coverage", "severity":limit.severity, "text":limit.text(),
+            "target":{"op":limit.op, "setup":limit.setup},
+            "diagnostic":{"at":at,"findingEvidence":chipwise_finding::FindingEvidence::from(limit)},
+        }))
+    }));
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
         && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");
     notes.extend(job.operations.iter().filter_map(|op| {
@@ -4353,6 +4380,14 @@ fn index_frame_templates(
     // pick of a hole the setup also drills selects it in the chart.
     let holes = plan::holes_along_axis(part, &setup)?;
     let edges = plan::indexed_edges(part, &setup)?;
+    // A bevel and its projected wall both belong to the orientation that
+    // qualified them. Never mix paths from the flat setup into this index.
+    if operation.kind == spec::OpKind::EdgeChamfer {
+        return Ok(IndexTemplates {
+            templates: edges,
+            setup,
+        });
+    }
     let templates = templates
         .iter()
         .filter(|template| template.get("centers").is_none() && template.get("hole").is_none())

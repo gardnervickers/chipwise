@@ -521,3 +521,27 @@ fn air_links_follow_the_cutting_feed_across_the_machine_limit() {
         "differs from a fresh plan"
     );
 }
+
+#[test]
+fn crossover_changes_the_selected_rows_and_round_trips_across_warm_edits() {
+    let (mut dome, cold) = Dome::new(
+        json!({"stepover_mm":3.0,"tool":"bm6","slope_to_deg":14.}),
+        false,
+    );
+    let key = crate::spec::settings::CROSSOVER.native;
+    let edited = dome.edited(&[(key, json!(4.0))]);
+    let (warm, replanned) = dome.replans(&edited);
+    assert!(replanned);
+    assert_ne!(dome.motion(&warm), dome.motion(&cold));
+    assert!(bytes(&warm) == dome.fresh(&edited));
+    let restored = crate::authoring::read_job(&serde_json::to_vec(&edited).unwrap()).unwrap();
+    let (reopened, _) = dome.replans(&restored);
+    assert_eq!(dome.motion(&reopened), dome.motion(&warm));
+    assert_eq!(dome.intent(&reopened), dome.intent(&warm));
+    assert!(bytes(&reopened) == dome.fresh(&restored));
+    let zero = dome.edited(&[(key, json!(0.))]);
+    let (reset, _) = dome.replans(&zero);
+    assert_eq!(dome.motion(&reset), dome.motion(&cold));
+    let (undo, _) = dome.replans(&cold.job);
+    assert!(bytes(&undo) == bytes(&cold));
+}

@@ -43,6 +43,7 @@ mod holes;
 pub mod leads;
 mod modeled_wall;
 pub(crate) use holes::{breakthroughs, drilling_depth, hole_notes};
+mod groove;
 pub(crate) mod indexed;
 mod intent;
 mod next_floor;
@@ -493,6 +494,10 @@ pub struct PlannedOperation {
     /// Cuts the linker left out of the path, with why and where.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) omitted: Vec<chipwise_camcore::pipeline::OmittedCut>,
+    /// A geometric limit on the requested contact, independent of how the
+    /// retained cuts were linked. Publish only with their accepted path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) coverage_limit: Option<Box<chipwise_finding::Finding>>,
     /// Keep a corrective action available when the path can be inspected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preview_diagnostic: Option<Value>,
@@ -606,6 +611,12 @@ impl PlannedOperation {
     /// Report the orders used by this path without replacing the requested order.
     pub fn with_roughing_order(mut self, used: spec::adaptive::TraversalUse) -> Self {
         self.execution_mut().readouts["roughingOrder"] = serde_json::json!(used);
+        self
+    }
+
+    /// Count emitted spacing-driven step-ups in the accepted roughing order.
+    pub fn with_roughing_step_ups(mut self, levels: usize) -> Self {
+        self.execution_mut().readouts["roughingFineStepUpLevels"] = serde_json::json!(levels);
         self
     }
 

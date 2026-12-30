@@ -48,6 +48,10 @@ pub struct SurfaceIntent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceFinish {
+    Guided {
+        selection: Selection,
+        rows: chipwise_ops_surface::guided::GuidedRows,
+    },
     Parallel {
         selection: Selection,
         rows: ParallelRows,
@@ -75,6 +79,10 @@ pub enum SurfaceFinish {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParallelRows {
+    /// Extend the high end of the selected slope range by at most this
+    /// surface distance on connected steep facets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossover_mm: Option<f64>,
     pub angle_rad: f64,
     pub stepover_mm: f64,
     pub direction: CuttingDirection,

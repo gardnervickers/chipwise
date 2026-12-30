@@ -62,39 +62,83 @@ interface Boundary {
   components?: {outer:Position[], holes:Position[][]}[],
   returns?: {chainIndex:number, points:Position[], end:number}[],
 }
-const boundaries = new WeakMap<Draft, {key:string, result:Boundary}>();
+type BoundaryObservation = {key:string, abort:AbortController, result?:Boundary};
+const boundaries = new WeakMap<Draft, BoundaryObservation>();
+let boundaryVisit = 0;
+
+// A different pane or operation can take the view before Preact disposes
+// of the old observer. Retire its result synchronously.
+export function leaveBoundary(opId: string) {
+  boundaryVisit++;
+  const draft = S.geometryEditors.get(opId)?.editor.draft;
+  if (!draft) return;
+  boundaries.get(draft)?.abort.abort();
+  boundaries.delete(draft);
+}
 
 export function boundaryRequest(op: any) {
   const {draft} = geometryEditor(op);
   const job = S.job;
-  if (!job || !draft?.chain || draft.chain.closed || !geometryCaps(op).closures.length) return null;
-  const edit = applyDraft(targetsOf(op), geometryItems(op), draft);
-  const key = JSON.stringify([job.jobId, job.rev, job.planning, geometryContext(op), edit]);
-  return {draft, key, edit, job, id:op.id};
+  if (!job || !draft?.chain || !geometryCaps(op).closures.length) return null;
+  const items = geometryItems(op);
+  // The method applies to every open chain in the resulting operation.
+  // A closed row can still alter the area bounded by a different open row.
+  if (draft.chain.closed && !items.chains.some((chain, i) => i !== draft.index && !chain.closed)) return null;
+  const edit = applyDraft(targetsOf(op), items, draft);
+  const visible = S.geometryTab === op.id && viewport.active === S.doc.opSetup.get(op.id);
+  const waiting = Boolean(job.planning || Math.max(S.phase?.rev ?? -1, S.progress?.rev ?? -1,
+    S.gen?.rev ?? -1, S.targetRevision?.rev ?? -1, S.ready ?? -1) > job.rev);
+  const key = JSON.stringify([boundaryVisit, visible, job.jobId, job.rev, waiting, geometryContext(op), items.chains, edit]);
+  return {draft, key, edit, job, visible, waiting, id:op.id};
+}
+
+// The viewport also sees snapshot changes that can be batched into a
+// single render. Once retired, a result cannot reappear on that revision.
+export function syncBoundary(op: any) {
+  const request = boundaryRequest(op);
+  if (!request) return;
+  const entry = boundaries.get(request.draft);
+  if (entry && entry.key !== request.key) {
+    entry.abort.abort();
+    boundaries.delete(request.draft);
+    boundaryVisit++;
+    return boundaryRequest(op)?.key;
+  }
+  return request.key;
 }
 
 export function boundaryOf(op: any): Boundary | null {
   const request = boundaryRequest(op);
   if (!request) return null;
-  const {draft, key, edit} = request;
+  const {draft, key, edit, visible, waiting} = request;
   if ('error' in edit) return {error:edit.error};
   const entry = boundaries.get(draft);
-  return entry?.key === key ? entry.result : {pending:true};
+  if (visible && !waiting && entry?.key === key && entry.result) return entry.result;
+  return {pending:true};
 }
 
 export function observeBoundary(request: ReturnType<typeof boundaryRequest>) {
-  if (!request || request.job.planning || 'error' in request.edit) return;
+  if (!request?.visible) return;
+  // Some planning events redraw the pane before the next snapshot reaches
+  // the viewport. Clear any invalidated overlay in the same layout pass.
+  showPicks();
+  if (request.waiting || 'error' in request.edit) return;
   const {draft, key, job, id} = request;
   const {targets} = request.edit;
   const abort = new AbortController();
+  const observation: BoundaryObservation = {key, abort};
+  boundaries.get(draft)?.abort.abort();
+  boundaries.set(draft, observation);
   const publish = (result:Boundary) => {
     const current = S.doc?.ops.get(id);
-    if (abort.signal.aborted || !current || draft !== geometryEditor(current).draft || boundaryRequest(current)?.key !== key) return;
-    boundaries.set(draft, {key, result});
+    if (abort.signal.aborted || boundaries.get(draft) !== observation || !current
+        || draft !== geometryEditor(current).draft || boundaryRequest(current)?.key !== key) return;
+    observation.result = result;
     showPicks();
     update();
   };
   const timer = setTimeout(() => {
+    if (abort.signal.aborted) return;
     void api.boundaryPreview(job.jobId, id, targets, job.rev, abort.signal).then((reply) => {
       if (reply.rev === job.rev && reply.components?.length) publish({components:reply.components, returns:reply.returns});
       else publish({error:'Boundary unavailable. Check the current geometry.'});
@@ -103,7 +147,11 @@ export function observeBoundary(request: ReturnType<typeof boundaryRequest>) {
       publish({error:Number.isInteger(tie) ? `Chain ${tie + 1} · ${e.message}` : e.message});
     });
   }, 80);
-  return () => { clearTimeout(timer); abort.abort(); boundaries.delete(draft); };
+  return () => {
+    clearTimeout(timer);
+    abort.abort();
+    if (boundaries.get(draft) === observation) boundaries.delete(draft);
+  };
 }
 
 export function geometryDraftOperations() {
@@ -248,6 +296,19 @@ export function resumeGeometry(op: any) {
 export function pauseGeometry(op: any) {
   if (!geometryLive(op)) return;
   setGeometryEditor(op, {...geometryEditor(op), paused:true});
+}
+
+// Closing the editor abandons an empty capture. Real selections wait
+// with their pick history intact and require an explicit resume.
+export function dismissGeometry(op: any) {
+  const entry = S.geometryEditors.get(op.id);
+  if (!entry?.editor.draft || geometrySaving(op)) return;
+  const draft = entry.editor.draft;
+  const retained = draft.index != null || draft.chain || draft.faces.length || draft.wallFloor
+    || draft.alignment || draft.steps.length || draft.redo.length;
+  if (retained) entry.editor = {...entry.editor, paused:true};
+  else if (entry.editor.hideSaved) entry.editor = {...entry.editor, draft:null};
+  else S.geometryEditors.delete(op.id);
 }
 
 // Esc: the draft goes, saved geometry as it was. Not while it is saving.
@@ -949,6 +1010,8 @@ export function reverseSavedChain(op: any, index: number) {
 
 export function saveDraft(op: any, edit: TargetEdit, draft: Draft, alignment?: Draft['alignment']) {
   if (geometrySaving(op) || geometryEditor(op).draft !== draft) return;
+  const boundary = boundaryRequest(op);
+  if (boundary && !boundaryOf(op)?.components) return;
   const baseRev = S.preview ? null : S.job?.rev;
   const save = {accepted:false};
   S.geometrySaves.set(op.id, save);
@@ -964,6 +1027,14 @@ export function saveDraft(op: any, edit: TargetEdit, draft: Draft, alignment?: D
     try {
       if (baseRev != null && S.preview?.baseRev !== baseRev) throw new Error('The job changed while this geometry was being picked.');
       if (!currentGeometry()) throw new Error('The job changed. Pick the geometry again.');
+      if (boundary) {
+        const current = S.job;
+        const sameFork = baseRev != null && S.preview?.baseId === boundary.job.jobId
+          && S.preview.baseRev === boundary.job.rev && current?.jobId === S.preview.jobId;
+        if (!current || current.planning || !sameFork && (current.jobId !== boundary.job.jobId || current.rev !== boundary.job.rev)) {
+          throw new Error('The job changed. Review the new boundary before saving.');
+        }
+      }
       if (alignment) {
         if (baseRev == null && S.job?.rev !== alignment.revision) throw new Error('The job changed. Pick the floor again.');
         return await writeDirection(id, op.id, {face:`face-${faceKey(alignment.face)}`}, {active:currentGeometry, also:edit});

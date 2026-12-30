@@ -37,7 +37,7 @@ pub(super) fn intervals(schedule: &[Scheduled], stops: &[f64]) -> Vec<(Range<usi
             let mut end = i + 1;
             while schedule
                 .get(end)
-                .is_some_and(|cut| cut.source == ScheduledSource::StepUp)
+                .is_some_and(|cut| matches!(cut.source, ScheduledSource::StepUp { .. }))
             {
                 end += 1;
             }

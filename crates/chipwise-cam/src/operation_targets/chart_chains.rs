@@ -145,6 +145,29 @@ pub(super) fn geometry(
     let targets = operation.targets.as_ref().expect("selected geometry");
     let kind = operation.kind;
     match kind {
+        OpKind::GuidedFinish => {
+            if !targets.edges.is_empty()
+                || !targets.features.is_empty()
+                || !targets.stock_chains.is_empty()
+                || targets.filter.is_some()
+                || targets.whole
+                || targets.face_contours.is_some()
+            {
+                return Err("Pick the faces to finish and two connected edge chains.".into());
+            }
+            if targets.chains.len() > 2 {
+                return Err("Guided finish takes exactly two edge chains.".into());
+            }
+            // Keep partial picks editable. The planner requires all three roles.
+            let mut geometry = if targets.faces.is_empty() {
+                json!({})
+            } else {
+                super::geometry_without_chains(operation, templates, surface)?
+            };
+            geometry["resolved_chains"] = json!(targets.chains);
+            geometry["part_chains"] = json!(resolve_paths(surface.part, &targets.chains)?);
+            Ok(Some(geometry))
+        }
         OpKind::SwarfFinish if !targets.chains.is_empty() => {
             swarf(targets, surface, rules).map(Some)
         }

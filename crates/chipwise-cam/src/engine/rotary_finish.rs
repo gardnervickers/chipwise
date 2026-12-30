@@ -1,6 +1,8 @@
 //! Finishing passes around the rotary axis that carries the part.
 
+mod coverage;
 mod cylinder;
+mod sector;
 
 use chipwise_camcore::{
     axis::ChartNormal,
@@ -770,18 +772,42 @@ impl NextPlanner for Planner {
             None => true,
             value => LINKING.decode(value) != Some("zigzag"),
         };
-        let can_clip_passes = along && !one_way;
+        let calculated = operation.calculated();
+        // A suggested finish around the whole bar is a full turn unless the
+        // operation says otherwise.
+        let suggested = ROTARY_EXTENT
+            .get(calculated)
+            .filter(|value| !value.is_null());
+        let extent = match parameter(operation, &ROTARY_EXTENT).or(suggested) {
+            None => "picked",
+            value => ROTARY_EXTENT
+                .decode(value)
+                .filter(|v| matches!(*v, "picked" | "full_turn" | "sector"))
+                .ok_or_else(|| {
+                    invalid("Choose picked faces, an angular sector or a full turn.".into())
+                })?,
+        };
+        let contact_sector = (extent == "sector")
+            .then(|| sector::request(operation))
+            .transpose()
+            .map_err(invalid)?;
+        let can_clip_passes = along && !one_way && contact_sector.is_none();
         if !can_clip_passes
             && (input.geometry.get("resolved_chains").is_some()
                 || input.geometry.get("part_chains").is_some())
         {
+            if contact_sector.is_some() {
+                return Err(invalid(
+                    "Remove the separate machining boundary before choosing a contact sector."
+                        .into(),
+                ));
+            }
             return Err(invalid(
                 "This layout cannot follow a machining boundary. Choose passes along the axis with zig-zag linking, or remove the machining boundary."
                     .into(),
             ));
         }
         let tool = input.require_tool_id("Select a cutter for this rotary finish")?;
-        let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
             param.first_number([
                 operation.overrides().get(param.key()),
@@ -811,17 +837,16 @@ impl NextPlanner for Planner {
         let seam = Unit3::new(Vec3::new(x, y, z))
             .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
         let picked = PickedBand::measure(&input, &machine, &mount, seam, "the finish")?;
+        if contact_sector.is_some() && picked.faces.len() != 1 {
+            return Err(invalid(sector::ONE_FACE.into()));
+        }
         // Finish only the faces the tool reaches held radial to the axis;
         // the rest are named once for an indexed finish.
         // The tool's axis held beside the rotary axis, so a ball touches a
         // round off its centre; within the cutter's radius.
         let offset = number(&CONTACT_OFFSET).unwrap_or(0.0);
-        let cutter = input
-            .assembly(tool)
-            .map_err(invalid)?
-            .cutter()
-            .profile()
-            .max_radius();
+        let assembly = input.assembly(tool).map_err(invalid)?;
+        let cutter = assembly.cutter().profile().max_radius();
         if !(offset.is_finite() && offset.abs() <= cutter) {
             return Err(invalid(format!(
                 "The contact offset must be within the cutter's radius of {} mm",
@@ -839,25 +864,14 @@ impl NextPlanner for Planner {
                 seam,
                 "the finish",
             )?
-            .clear_of_chuck(
-                &input,
-                &machine,
-                &mount,
-                seam,
-                &input.assembly(tool).map_err(invalid)?,
-                "the finish",
-            )?;
-        // A suggested finish around the whole bar is a full turn unless the
-        // operation says otherwise.
-        let suggested = ROTARY_EXTENT
-            .get(calculated)
-            .filter(|value| !value.is_null());
-        let extent = match parameter(operation, &ROTARY_EXTENT).or(suggested) {
-            None => "picked",
-            value => ROTARY_EXTENT
-                .decode(value)
-                .ok_or_else(|| invalid("Choose picked faces or a full turn".into()))?,
-        };
+            .clear_of_chuck(&input, &machine, &mount, seam, &assembly, "the finish")?;
+        if contact_sector.is_some()
+            && let Some(note) = &picked.chuck_note
+        {
+            return Err(invalid(format!(
+                "The requested contact band is obstructed. {note}. Move the band ends clear."
+            )));
+        }
         // The reference cylinder is the smallest one around the picked faces.
         let envelope = picked.radial[1];
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
@@ -867,22 +881,29 @@ impl NextPlanner for Planner {
             .map_err(invalid)?;
         let period = std::f64::consts::TAU * envelope;
         let full_turn_requested = extent == "full_turn";
-        let sector = finish_sector(&band, full_turn_requested, envelope);
-        let [start_arc, sweep] = sector.unwrap_or([0.0, period]);
-        frame
-            .check_reachable(
-                &machine,
-                &mount,
-                start_arc..=start_arc + sweep,
-                REACH_TOLERANCE_RAD,
-            )
-            .map_err(|error| invalid(error.to_string()))?;
+        let sector = match contact_sector {
+            Some(bounds) => Some(bounds.increasing(envelope)),
+            None => finish_sector(&band, full_turn_requested, envelope),
+        };
+        if contact_sector.is_none() {
+            // Radial guides turn with the chart. On an eccentric contact
+            // sector an offset tool may need more or less rotation than the
+            // polar angles. The chain checks the actual solved axes there.
+            let [start_arc, sweep] = sector.unwrap_or([0.0, period]);
+            frame
+                .check_reachable(
+                    &machine,
+                    &mount,
+                    start_arc..=start_arc + sweep,
+                    REACH_TOLERANCE_RAD,
+                )
+                .map_err(|error| invalid(error.to_string()))?;
+        }
         // Rows are placed from the cutter's own profile: each as far from
         // the last as the ridge limit allows where the tool sits on a face
         // being finished. A stepover the operation gives is the largest
         // step; otherwise the cutter's width bounds it.
-        let bottom = rows::Bottom::of(input.assembly(tool).map_err(invalid)?.cutter().profile())
-            .map_err(invalid)?;
+        let bottom = rows::Bottom::of(assembly.cutter().profile()).map_err(invalid)?;
         let ridge = number(&MAX_CUSP_HEIGHT)
             .unwrap_or_else(|| bottom.ridge([0.0, 0.0], stepover).max(DEFAULT_RIDGE_MM));
         if !(ridge.is_finite() && ridge > 0.0) {
@@ -892,6 +913,7 @@ impl NextPlanner for Planner {
             frame: RotaryFrame::resolved(&frame, seam),
             band,
             full_turn_requested,
+            contact_sector,
             sector_mm: sector,
             contact_offset_mm: offset,
             ridge_mm: ridge,
@@ -904,6 +926,11 @@ impl NextPlanner for Planner {
             let envelope = frame.radius();
             let sector = target.sector_mm;
             let [start_arc, sweep] = sector.unwrap_or([0.0, std::f64::consts::TAU * envelope]);
+            let support = target
+                .contact_sector
+                .map(|range| sector::Support::resolve(input.part, target, range))
+                .transpose()
+                .map_err(invalid)?;
             let axial = target.band.axial_mm;
             let offset = target.contact_offset_mm;
             let ridge = target.ridge_mm;
@@ -916,16 +943,15 @@ impl NextPlanner for Planner {
                 Default::default()
             };
             let selected: Vec<_> = target.band.faces.iter().map(|face| face.0).collect();
-            // A sector's arcs run on past an open edge by the cutter's radius
-            // before turning back, as Fusion's passes run off, and turn back at
-            // a wall. The faces they run onto are cut there too.
+            // Picked arcs can run onto the next face by a cutter radius at
+            // an open edge. Authored contact limits never gain that extension.
             let cutter_radius = input
                 .tool
                 .and_then(|tool| tool["diameter"].as_f64())
                 .unwrap_or(0.0)
                 / 2.0;
             let mut run_off = [0.0; 2];
-            if !along && sector.is_some() && cutter_radius > 0.0 {
+            if support.is_none() && !along && sector.is_some() && cutter_radius > 0.0 {
                 let mesh = input.part_mesh().map_err(invalid)?;
                 let edges = [start_arc, start_arc + sweep];
                 let open = open_edges(
@@ -1001,7 +1027,11 @@ impl NextPlanner for Planner {
             .map_err(invalid)?;
             // The cost of these rows, from the map alone: shown on the
             // toolpath so a poor tool for the surface is visible as such.
-            let estimate = rows::estimate(&map, &placed, sector.map(|_| sweep / envelope));
+            let mut estimate = rows::estimate(&map, &placed, sector.map(|_| sweep / envelope));
+            let sweep = support.map_or(sweep, sector::Support::length);
+            if support.is_some() {
+                estimate.cut_mm = sweep * placed.len() as f64;
+            }
             // A full turn adds a ring at the far end. Arcs that cut one way
             // travel back across the sector. All at the cutting feed.
             let turn_mm = std::f64::consts::TAU * envelope;
@@ -1010,7 +1040,6 @@ impl NextPlanner for Planner {
                 Some(_) => estimate.cut_mm / feed,
                 None => (estimate.cut_mm + turn_mm) / feed,
             };
-            let mut estimate = estimate;
             if along {
                 // Lines along the axis, `stepover` apart on the envelope.
                 let span = sector.map_or(std::f64::consts::TAU * envelope, |_| sweep);
@@ -1058,7 +1087,27 @@ impl NextPlanner for Planner {
             let mut cylinder = None;
             let lines;
             let one_way_lines;
-            let pattern: &dyn Pattern = match sector {
+            let bounded;
+            let pattern: &dyn Pattern = match (support, sector) {
+                (Some(support), _) => {
+                    bounded = sector::ContactRows {
+                        support,
+                        layout: RotaryFinish {
+                            style: if along {
+                                FinishStyle::Axial
+                            } else {
+                                FinishStyle::Rings
+                            },
+                            ..layout
+                        },
+                        rows: &placed,
+                        offset,
+                        clear_radius: clear + envelope,
+                        feed,
+                        plunge,
+                    };
+                    &bounded
+                }
                 // Lines along the axis both ways, each with the rotary still.
                 _ if along && !one_way => {
                     lines = RotaryFinish {
@@ -1079,7 +1128,7 @@ impl NextPlanner for Planner {
                 }
                 // Arcs across the sector, each row entered by a ramp along it
                 // from just above the stock.
-                Some(_) => {
+                (_, Some(_)) => {
                     let start = start_arc - layout.run_off[0];
                     let entries = placed
                         .iter()
@@ -1097,7 +1146,7 @@ impl NextPlanner for Planner {
                     &sector_rows
                 }
                 // One continuous helix with a turn of ramp in: no seam.
-                None => {
+                (_, None) => {
                     turning = HelicalFinish {
                         finish: layout,
                         top_level,
@@ -1128,7 +1177,9 @@ impl NextPlanner for Planner {
                 direction: frame.axis(),
                 offset,
             };
-            let policy: &dyn chipwise_camcore::axis::AxisPolicy = if cylinder.is_some() {
+            let policy: &dyn chipwise_camcore::axis::AxisPolicy = if support.is_some() {
+                &chipwise_camcore::axis::SolverAxes
+            } else if cylinder.is_some() {
                 &cylinder::Radial
             } else if offset == 0.0 {
                 &ChartNormal
@@ -1137,7 +1188,11 @@ impl NextPlanner for Planner {
             };
             // An offset tool is located along its own axis, not the chart normal.
             let along_tool = AlongTool(pattern);
-            let pattern: &dyn Pattern = if offset == 0.0 { pattern } else { &along_tool };
+            let pattern: &dyn Pattern = if support.is_some() || offset == 0.0 {
+                pattern
+            } else {
+                &along_tool
+            };
             let job = OpInput {
                 op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
@@ -1154,9 +1209,9 @@ impl NextPlanner for Planner {
                     cut: feed,
                     lead: feed,
                     plunge,
-                    // A ramp onto the surface is shallow: it cuts at the
-                    // cutting feed, as Fusion's ramp feed does by default.
-                    ramp: feed,
+                    // Explicit sectors approach a solved edge within the
+                    // axial band. The short descent can be steep.
+                    ramp: if support.is_some() { plunge } else { feed },
                     link: feed,
                     retract: feed,
                     rapid: None,
@@ -1179,6 +1234,16 @@ impl NextPlanner for Planner {
                     notes: Vec::new(),
                 });
             execution.readouts[ROTARY_ESTIMATE] = estimate_readout;
+            // This finish cuts to the model. An offset surface would need
+            // its own contact objective and protected envelope.
+            if planned.path.is_some()
+                && planned.allowance == 0.
+                && planned.authorized_removal.is_empty()
+                && explicitly_picked(&input)
+            {
+                planned.coverage_limit =
+                    coverage::check(&input, target, &frame, assembly.cutter()).map(Box::new);
+            }
             Ok(picked.annotate(planned))
         })
     }

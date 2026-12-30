@@ -76,9 +76,7 @@ impl<'a> Source<'a> {
         .bounded(projection)
     }
 
-    /// A rim proof requires each picked edge to have a mate and occur once
-    /// on that face. A guide or independent boundary has no such owner.
-    pub fn route(&self, chain: &GeometryChain, owner: Option<FaceId>) -> Result<Route<'a>, String> {
+    fn placed_edge(&self, slot: usize) -> Result<usize, String> {
         let index = self.edges.get_or_init(|| {
             let mut slots = std::collections::HashMap::new();
             for i in 0..self.placed.edges.len() {
@@ -91,6 +89,40 @@ impl<'a> Source<'a> {
             }
             slots
         });
+        let missing = || format!("No unique placed trim for edge {slot}.");
+        let entity = self.part.edge_reference(slot).ok_or_else(missing)?;
+        let i = (*index.get(&entity.0.topology).ok_or_else(missing)?).ok_or_else(missing)?;
+        if self.placed.unresolved_edges().contains(&i) {
+            return Err(missing());
+        }
+        Ok(i)
+    }
+
+    fn mated_use(&self, i: usize, face: FaceId) -> Result<super::Span, String> {
+        let missing = || {
+            format!(
+                "No unique mated trim for placed edge {i} on face {}.",
+                face.0
+            )
+        };
+        let mut uses = self.incidence[i].iter().filter(|s| s.face == face);
+        let (Some(&span), None) = (uses.next(), uses.next()) else {
+            return Err(missing());
+        };
+        self.mate(span)?.ok_or_else(missing)?;
+        Ok(span)
+    }
+
+    /// Use the owning loop's sense, independent of the user's traversal.
+    /// The mate on the adjacent face runs in the opposite direction.
+    pub fn rim_span(&self, slot: usize, owner: FaceId) -> Result<super::Span, String> {
+        self.uses(owner)?;
+        self.mated_use(self.placed_edge(slot)?, owner)
+    }
+
+    /// A rim proof requires each picked edge to have a mate and occur once
+    /// on that face. A guide or independent boundary has no such owner.
+    pub fn route(&self, chain: &GeometryChain, owner: Option<FaceId>) -> Result<Route<'a>, String> {
         let mut steps = self
             .part
             .chain_steps(chain)
@@ -105,27 +137,16 @@ impl<'a> Source<'a> {
         let mut start = None;
         let mut last = None;
         for (slot, sense) in steps {
-            let missing = || format!("No unique placed trim for edge {slot}.");
-            let entity = self.part.edge_reference(slot).ok_or_else(missing)?;
-            let i = (*index.get(&entity.0.topology).ok_or_else(missing)?).ok_or_else(missing)?;
-            if self.placed.unresolved_edges().contains(&i) {
-                return Err(missing());
-            }
+            let i = self.placed_edge(slot)?;
             if let Some(face) = owner {
-                let mut uses = self.incidence[i].iter().filter(|s| s.face == face);
-                let (Some(&span), None) = (uses.next(), uses.next()) else {
-                    return Err(missing());
-                };
-                if self.mate(span)?.is_none() {
-                    return Err(missing());
-                }
+                self.mated_use(i, face)?;
             }
             let edge = &self.placed.edges[i];
             let forward = sense != chain.reversed;
             let (a, b) = edge.vertices;
             let (a, b) = if forward { (a, b) } else { (b, a) };
             if last.is_some_and(|p| p != a) {
-                return Err(missing());
+                return Err(format!("No unique placed trim for edge {slot}."));
             }
             start.get_or_insert(a);
             last = Some(b);

@@ -6,7 +6,7 @@ import { api } from '../api.ts';
 import { previewEdit } from '../app/preview.ts';
 import { compound } from '../../contracts/compound.js';
 import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
-import { stateOf, widgetOf } from '../../contracts/fields.js';
+import { matchesVisibility, stateOf, widgetOf } from '../../contracts/fields.js';
 import { timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { changedFrom, operationSteps, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
 import { chamferGaps, cutDepthComparison, cutGaps, depthLine, firstCutGap, pathNotes } from '../../contracts/planes.js';
@@ -330,6 +330,12 @@ export function OpPane({op: raw}: {op: any}) {
       const resultLine = `Entered at operation X${num(x, 3)} Y${num(y, 3)} Z${num(z, 3)} mm.`;
       values.preparedStart = {...values.preparedStart, resultLine};
     }
+    const fineStepUpLevels = op.readouts?.roughingFineStepUpLevels;
+    if (values.fineStepdown && Number.isInteger(fineStepUpLevels)) {
+      const resultLine = fineStepUpLevels === 0 ? 'No cuts at fine step-up levels.'
+        : `${fineStepUpLevels} fine step-up ${fineStepUpLevels === 1 ? 'level' : 'levels'} cut.`;
+      values.fineStepdown = {...values.fineStepdown, resultLine};
+    }
     const order = values.traversal;
     if (order && op.readouts?.roughingOrder) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
     // Keep the outcome beside both inputs. The bottom reference can be on
@@ -380,7 +386,7 @@ export function OpPane({op: raw}: {op: any}) {
   const cutter = S.job!.toolLibrary?.find((tool: any) => tool.id === op.toolId);
   const siblings = S.job!.setups.find(s => s.id === setup)?.ops ?? [];
   const length = fluteLength(cutter);
-  const mount = [length != null && `${num(length, 2)} mm flute length`,
+  const mount = [length != null && `${num(length, 2)} mm ${cutter?.type === 'slot_mill' ? 'head thickness' : 'flute length'}`,
     sharesMount(siblings, op) && 'Shared stickout in this setup'].filter(Boolean).join(' · ');
   const programmed = currentPath ? programmedFeeds(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
@@ -402,12 +408,19 @@ export function OpPane({op: raw}: {op: any}) {
       const surfaceSettings = surfaceGroupRole(op)?.membership === 'modelFaces'
         ? rest.filter(f => f.family === 'geometry') : [];
       const switches = rest.filter(f => !surfaceSettings.includes(f) && isGeometrySwitch(f));
-      const datum = geometryWorkflow(op).primary?.purpose === 'traceGuide'
+      const purpose = geometryWorkflow(op).primary?.purpose;
+      const datum = purpose === 'traceGuide' || purpose === 'slotGuide'
         ? rest.filter(f => f.family === 'geometry' && !switches.includes(f)) : [];
+      // A pinned guide dimension can outlive its source. Let the user
+      // remove it without offering an inapplicable width or end control.
+      const stale = purpose === 'slotGuide' ? datum.filter(f => f.visibleWhen?.authoredOr &&
+        !matchesVisibility(f.visibleWhen.authoredOr, (key:string) => key in values ? stateOf(values[key]).value : context[key])) : [];
       const otherFields = rest.filter(f => !switches.includes(f) && !surfaceSettings.includes(f) && !datum.includes(f));
       body = <>
         {tilts && <Direction op={op} />}
-        {datum.length > 0 && <div class="sec">{fields(datum)}</div>}
+        {datum.length > 0 && <div class="sec">{fields(datum.filter(f => !stale.includes(f)))}
+          {stale.map(f => <button key={f.key} type="button" class="btn small"
+            onClick={() => onEdit(f,null,true)}>Clear {f.label.toLowerCase()}</button>)}</div>}
         <GeometryWorkflow key={op.kind} op={op}
           switches={switches.map(field => ({field, state:stateOf(values[field.key]), onEdit}))}
           surfaceSettings={surfaceSettings.length > 0 && <div class="sec">{fields(surfaceSettings)}</div>} />

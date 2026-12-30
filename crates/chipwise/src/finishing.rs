@@ -214,7 +214,7 @@ impl PreparedFinish {
         {
             return Err("inconsistent controller timing".into());
         }
-        let text = replay_text(document.part(), plan, setup)?;
+        let text = replay_text(plan.target(document), plan, setup)?;
         let hex = |v: [u8; 32]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         Ok(Self {
             snapshot: Arc::clone(document.snapshot()),
@@ -341,7 +341,7 @@ impl Proposal {
 // Reuse the shared lowering to hash the same preparation prefix as the
 // previous experiments. Replay identity excludes comments and whitespace.
 fn replay_text(
-    part: &crate::Part,
+    part: &chipwise_cam::Part,
     plan: &Plan,
     setup: &crate::Simulation,
 ) -> Result<String, String> {
@@ -366,7 +366,7 @@ fn replay_text(
             .collect(),
     };
     let text = post::post_setup_reusing(
-        part.inner(),
+        part,
         planned,
         program,
         dialect.as_ref(),

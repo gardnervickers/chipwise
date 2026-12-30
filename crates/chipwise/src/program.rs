@@ -545,7 +545,8 @@ impl<'a> Prepared<'a> {
             if let Some(post) = post.as_deref_mut()
                 && matches!(
                     operation.kind.as_str(),
-                    "thread"
+                    "groove"
+                        | "thread"
                         | "thread_mill"
                         | "tap"
                         | "tapping"

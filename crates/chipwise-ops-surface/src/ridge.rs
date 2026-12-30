@@ -286,6 +286,34 @@ impl<'a> RidgeProbe<'a> {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    /// Test all cutting passes at a lower-limit witness. The index is
+    /// padded by at least the radius. A pass outside the height search
+    /// window or bearing another pass ID can still remove this point.
+    pub(crate) fn cut_contains(&self, point: Point3) -> bool {
+        self.cells.get(&self.key(point)).is_some_and(|indices| {
+            indices.iter().any(|&i| {
+                let s = &self.segments[i as usize];
+                let d = point - s.start;
+                let t = d.dot(s.direction).clamp(0., s.length);
+                (d - t * s.direction).length_squared() < self.options.radius_mm.powi(2)
+            })
+        })
+    }
+
+    /// Test a given design station against actual cuts, optionally requiring
+    /// a specific generated pass to supply the witness.
+    pub(crate) fn guided_height(
+        &self,
+        point: Point3,
+        normal: Unit3,
+        pass: Option<u32>,
+    ) -> Option<f64> {
+        self.height(point, normal.get(), true, |i| {
+            pass.is_none() || self.segments[i].pass == pass
+        })
+        .map(|(height, _)| height)
+    }
+
     fn same_pass(&self, a: usize, b: usize, relative: bool) -> bool {
         let (a, b) = (&self.segments[a], &self.segments[b]);
         if relative && let (Some(x), Some(y)) = (a.pass, b.pass) {

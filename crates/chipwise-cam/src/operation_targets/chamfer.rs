@@ -1,5 +1,7 @@
 //! Directed bevel sources on qualified STEP edges.
 
+mod rising;
+
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
@@ -23,7 +25,7 @@ pub(super) fn geometry(
     } else {
         templates
     };
-    if targets.chains.is_empty() {
+    let mut selected = if targets.chains.is_empty() {
         let mut selected = geometry_without_chains(operation, templates, surface)?;
         match feature_chains::chamfer_chains(&selected, surface) {
             Ok(chains) if !chains.is_empty() => {
@@ -33,16 +35,32 @@ pub(super) fn geometry(
                 {
                     // Keep only the paths qualified for the selected features
                     // when binding their directed STEP guides.
-                    return directed(operation, regions_of(&selected), surface, &chains);
+                    selected = directed(operation, regions_of(&selected), surface, &chains)?;
+                } else {
+                    selected["resolved_chains"] = json!(chains);
                 }
-                selected["resolved_chains"] = json!(chains);
             }
             Ok(_) => {}
             Err(reason) => selected["chain_resolution_error"] = json!(reason),
         }
-        return Ok(selected);
+        selected
+    } else {
+        directed(operation, templates, surface, &targets.chains)?
+    };
+    if let Some(regions) = selected["regions"].as_array() {
+        // Resolved IDs belong to the operation even when each proof has its own
+        // region. An upper trim pick can resolve to a different lower edge.
+        let mut seen = BTreeSet::new();
+        let edge_ids = regions
+            .iter()
+            .flat_map(|region| ids(region, "edge_ids"))
+            .filter(|id| seen.insert(*id))
+            .collect::<Vec<_>>();
+        if !edge_ids.is_empty() {
+            selected["edge_ids"] = json!(edge_ids);
+        }
     }
-    directed(operation, templates, surface, &targets.chains)
+    Ok(selected)
 }
 
 fn picked_templates(
@@ -50,13 +68,42 @@ fn picked_templates(
     targets: &OperationTargets,
     surface: &SurfaceTargets<'_>,
 ) -> Option<Vec<Value>> {
-    let edges = targets
+    let edges: BTreeSet<usize> = targets
         .edges
         .iter()
         .chain(targets.chains.iter().flat_map(|chain| &chain.edges))
-        .filter_map(|edge| edge.trim_start_matches("edge-").parse().ok());
-    let mut picked =
-        plan::picked_planar_chamfers(surface.part, surface.setup, &targets.faces, edges);
+        .filter_map(|edge| edge.trim_start_matches("edge-").parse().ok())
+        .collect();
+    let mut picked = plan::picked_planar_chamfers(
+        surface.part,
+        surface.setup,
+        &targets.faces,
+        edges.iter().copied(),
+    );
+    // Preserve modeled seats. A sharp explicit trim can be proved from
+    // both supports even as the upper face approaches horizontal. Keep
+    // the existing eligibility rules for an exactly level edge.
+    let sharp = edges
+        .into_iter()
+        .filter_map(|id| {
+            let key = id.to_string();
+            let mut qualified = false;
+            for t in picked.iter().chain(templates) {
+                if t["kind"] == crate::spec::OpKind::EdgeChamfer
+                    && ids(t, "edge_ids")
+                        .chain(ids(t, "upper_edge_ids"))
+                        .any(|e| e == key)
+                {
+                    if t["modeled"] == true {
+                        return None;
+                    }
+                    qualified = true;
+                }
+            }
+            Some((id, qualified))
+        })
+        .collect::<Vec<_>>();
+    picked.extend(rising::picked(surface, &sharp));
     if picked.is_empty() {
         return None;
     }
@@ -137,7 +184,14 @@ fn directed(
     let mut regions = Vec::new();
     for (group, chain) in chains.iter().enumerate() {
         let guide = surface.part.resolve_curve(chain)?.in_frame(&transform);
-        guide.planar_profile()?;
+        if !chain.edges.iter().all(|id| {
+            templates.iter().any(|template| {
+                template["chamfer_paths"][0]["rising"] == true
+                    && ids(template, "edge_ids").any(|edge| edge == id.trim_start_matches("edge-"))
+            })
+        }) {
+            guide.planar_profile()?;
+        }
         guides.push(
             guide
                 .points

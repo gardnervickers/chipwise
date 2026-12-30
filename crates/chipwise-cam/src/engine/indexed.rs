@@ -281,7 +281,10 @@ pub(crate) fn prepare(
                     fields.shift_remove("web_mm");
                 }
             }
-            OpKind::ParallelFinish | OpKind::WaterlineFinish | OpKind::ScallopFinish => {
+            OpKind::ParallelFinish
+            | OpKind::GuidedFinish
+            | OpKind::WaterlineFinish
+            | OpKind::ScallopFinish => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
             }

@@ -46,9 +46,11 @@ enum GeometryPurpose {
     Profile,
     RotaryBand,
     RotaryFinish,
+    GuidedSurface,
     Flank,
     WrappedFloor,
     TraceGuide,
+    SlotGuide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -197,6 +199,8 @@ const FLAT: GeometryRole = GeometryRole {
 };
 const SLOTS: GeometryRole = GeometryRole {
     label: "Slots",
+    purpose: Some(GeometryPurpose::SlotGuide),
+    ordered: true,
     chain_closures: &[],
     ..ROUGHING
 };
@@ -431,6 +435,11 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
             "setup-floors",
             "Setup floors",
         ),
+        Groove => declared(&[GeometryRole {
+            label: "Groove floor or underside of lip",
+            inputs: &[Faces],
+            ..EMPTY
+        }]),
         Slot => scoped(&[SLOTS], "recognized-slots", "All slots"),
         OutsideProfile => scoped(&[CONTOUR, WALL_GROUPS], "part-outline", "Part outline"),
         Trace => declared(&[TRACE]),
@@ -450,6 +459,25 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
         },
         Spot => declared(&[AXIAL, HOLE_CENTERS]),
         EdgeChamfer => scoped(&[CHAMFER], "recognized-edges", "Recognized edges"),
+        GuidedFinish => GeometryDeclaration {
+            alternatives: &[&[Primary, LowerGuide, UpperGuide]],
+            ..declared(&[
+                GeometryRole {
+                    label: "Surface between guides",
+                    purpose: Some(GeometryPurpose::GuidedSurface),
+                    inputs: &[Faces],
+                    ..EMPTY
+                },
+                GeometryRole {
+                    label: "First guide",
+                    ..LOWER_GUIDE
+                },
+                GeometryRole {
+                    label: "Second guide",
+                    ..UPPER_GUIDE
+                },
+            ])
+        },
         SwarfFinish => GeometryDeclaration {
             alternatives: &[
                 &[Primary],

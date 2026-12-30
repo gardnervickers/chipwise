@@ -233,3 +233,88 @@ fn trace_is_not_an_area_and_a_vertical_pick_is_not_a_tie() {
     );
     assert!(reason.contains("projected length"), "{reason}");
 }
+
+#[test]
+fn two_open_returns_resolve_to_separate_stock_sides_in_a_tight_rotated_blank() {
+    let (part, mut job, id) = pocket(30.);
+    // The top and bottom margins are flush with the part. The asymmetric
+    // X allowance makes the independently known stock chart non-symmetric.
+    job.stock = Stock::grown([3., 0., 0.], [0.; 3]);
+    let baseline = Planner::default().plan_preview(&part, job.clone()).unwrap();
+    let top = part.bbox.max[2];
+    let (sin, cos) = chipwise_trig::sin_cos(30_f64.to_radians());
+    let mut lips: Vec<_> = (0..part.mesh["edges"].as_array().unwrap().len())
+        .filter_map(|i| part.geometry_chain(&[format!("edge-{i}")], false).ok())
+        .filter_map(|mut chain| {
+            let points = part.resolve_chain(&chain).ok()?;
+            let a = points.first()?;
+            let b = points.last()?;
+            if (b[1] - a[1]).abs() > 1e-6
+                || ((b[0] - a[0]).abs() - 14.).abs() > 1e-6
+                || points.iter().any(|p| (p[2] - top).abs() > 1e-6)
+            {
+                return None;
+            }
+            // Look from the tool along -Z. A counterclockwise return
+            // selects the material on the left, outward from the pocket.
+            let upper = a[1] > (part.bbox.min[1] + part.bbox.max[1]) * 0.5;
+            chain.reversed = (b[0] > a[0]) != upper;
+            Some((upper, chain))
+        })
+        .collect();
+    assert_eq!(lips.len(), 2);
+    lips.sort_by_key(|(upper, _)| *upper);
+    let target = job.operations[0].targets.as_mut().unwrap();
+    target.chains = lips.into_iter().map(|(_, chain)| chain).collect();
+    let boundary = baseline
+        .open_area_boundary(job.clone(), &id, &part)
+        .unwrap()
+        .unwrap();
+    let (actual, stock) = applied(&part, job.clone(), &id);
+    assert_eq!(boundary.area, actual);
+    assert_eq!(actual.components().len(), 2);
+    assert_eq!(boundary.returns.len(), 2);
+    let [xmin, ymin, _] = part.bbox.min;
+    let [xmax, ymax, _] = part.bbox.max;
+    let exact_width = (xmax - xmin + 3.) * cos + (ymax - ymin) * sin;
+    // The MinMin origin is the stock's low corner. The plan serializes
+    // each setup bound to four decimals in millimetres.
+    let serialized_width = (exact_width * 10_000.).round() / 10_000.;
+    assert_eq!([stock.min[0], stock.max[0]], [0., serialized_width]);
+    let in_area = |x, y| {
+        let p = [x, y, top];
+        let [u, v, _] = boundary.frame.rotation.map(|row| {
+            (0..3)
+                .map(|i| row[i] * (p[i] - boundary.frame.origin_model[i]))
+                .sum()
+        });
+        actual.signed_clearance(chipwise_geom::Point2::new(u, v)) > 0.
+    };
+    let x = (xmin + xmax) * 0.5;
+    assert!(in_area(x, ymin + 1.));
+    assert!(in_area(x, ymax - 1.));
+    assert!(!in_area(x, (ymin + ymax) * 0.5));
+    for (index, ret) in boundary.returns.iter().enumerate() {
+        assert_eq!(ret.chain_index, index);
+        assert_eq!(ret.points.first(), ret.points.last());
+        assert!(ret.points.len() > ret.end + 2);
+        for p in [ret.points[ret.end + 1], ret.points[ret.points.len() - 2]] {
+            assert!((0..2).any(|i| {
+                (p[i] - stock.min[i]).abs() < 1e-6 || (p[i] - stock.max[i]).abs() < 1e-6
+            }));
+        }
+    }
+    // Flip the lower lip into the stock side already selected by the
+    // upper lip. The crossing perimeter routes cannot define an area.
+    job.operations[0].targets.as_mut().unwrap().chains[0].reversed ^= true;
+    let refusal = baseline
+        .open_area_boundary(job.clone(), &id, &part)
+        .unwrap_err();
+    let OpenAreaError::Other(reason) = refusal else {
+        panic!("{refusal:?}")
+    };
+    assert_eq!(
+        baseline.validate_target_edit(job, &id, &part).unwrap_err(),
+        reason
+    );
+}

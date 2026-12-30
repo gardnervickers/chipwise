@@ -100,8 +100,9 @@ targets! {
     Trace(TraceIntent) => Trace,
     Facing(FacingIntent) => Facing,
     Floor(FloorIntent) => FlatFinish,
+    Groove(GrooveIntent) => Groove,
     Slots(SlotIntent) => Slot,
-    Surface(SurfaceIntent) => ParallelFinish | WaterlineFinish | SteepShallowFinish | ScallopFinish,
+    Surface(SurfaceIntent) => ParallelFinish | GuidedFinish | WaterlineFinish | SteepShallowFinish | ScallopFinish,
     Swarf(SwarfIntent) => SwarfFinish,
     Holes(HoleIntent) => Spot | Drilling | Holes | Bore | Counterbore | Reaming | Tap | Thread,
 }

@@ -2,7 +2,7 @@
 //!
 //! Maps the selected tool, feeds, width, axial tip offset, radial pass limit,
 //! stock to leave, clearance and Selection. A modeled bevel uses its measured
-//! legs. The setup mount establishes the chart and fixed tool axis. Legacy
+//! legs. The operation orientation establishes the chart and fixed tool axis. Legacy
 //! radial tip clearance is interpreted using the selected cone angle.
 //!
 //! Legacy diameter screens, pre-clipped machining paths, fixed edge stop
@@ -120,8 +120,9 @@ impl NextPlanner for Planner {
         input: NextPlanInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
-        let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
-            .map_err(|error| config(&input, None, format!("Setup origin: {error}")))?;
+        let origin: [f64; 3] =
+            serde_json::from_value(input.operation_setup["origin_model"].clone())
+                .map_err(|error| config(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| config(&input, Some(origin), message);
         let resolved = input.frame.clone().map_err(invalid)?;
         let operation = input.operation;
@@ -143,6 +144,7 @@ impl NextPlanner for Planner {
             return Err(invalid("Chamfer width must be positive".into()));
         }
         let mut edges = Vec::new();
+        let mut receivers = std::collections::BTreeMap::new();
         let guides: Vec<Vec<[f64; 2]>> = input
             .geometry
             .get("chamfer_guides")
@@ -186,6 +188,13 @@ impl NextPlanner for Planner {
                             tangent.dot(segment.to() - segment.from()) < 0.,
                         ),
                     );
+                }
+            }
+            if let Some(value) = region.get("receiver") {
+                let receiver = chipwise_ops_prismatic::chamfer::Receiver::deserialize(value)
+                    .map_err(|err| invalid(format!("Chamfer receiver: {err}")))?;
+                for edge in &selected {
+                    receivers.insert(edge.id.clone(), receiver);
                 }
             }
             edges.extend(selected);
@@ -235,10 +244,14 @@ impl NextPlanner for Planner {
         if stock_to_leave < 0.0 {
             return Err(invalid("Chamfer stock to leave must be nonnegative".into()));
         }
-        let mesh_reserve = input.part.mesh["deflection_mm"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .clamp(0.0, input.job().finish_tolerance_mm() * 0.4);
+        let mesh_reserve = if edges.iter().all(|e| receivers.contains_key(&e.id)) {
+            0.
+        } else {
+            input.part.mesh["deflection_mm"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, input.job().finish_tolerance_mm() * 0.4)
+        };
         if tip_offset.is_some_and(|offset| !offset.is_finite()) {
             return Err(invalid("Chamfer tip offset must be finite.".into()));
         }
@@ -247,6 +260,7 @@ impl NextPlanner for Planner {
             sources: crate::intent::CurveSources::resolve(input.geometry, operation.targets())
                 .map_err(invalid)?,
             edges,
+            receivers,
             selection,
             guide_edges,
             sharp_width_mm: width,
@@ -286,7 +300,7 @@ impl NextPlanner for Planner {
                 link.stock.linking = chipwise_camcore::link::StockLinking::Rolling;
             }
             let count = count.or_else(|| inward_passes(input.geometry, operation).map(f64::from));
-            let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
+            let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
                 .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
             if let Some(clearance) = settings(&[&params::CLEARANCE])? {
                 if clearance <= stock.max[2] {
@@ -300,9 +314,7 @@ impl NextPlanner for Planner {
                 width: target.sharp_width_mm,
                 tip_offset: target.tip_offset_mm,
                 max_pass_width,
-                // Leave a small radial reserve for the authored mesh's chordal
-                // error. This also keeps the sweeps off exact cone tangency.
-                stock_to_leave: target.radial_allowance_mm + target.mesh_reserve_mm,
+                stock_to_leave: target.radial_allowance_mm,
             };
             let policy = target.frame.policy();
             let run_as = |pattern: &Chamfer,
@@ -413,6 +425,8 @@ impl NextPlanner for Planner {
                         Some(settings.max_pass_width.map_or(step, |max| max.min(step)));
                 }
                 Chamfer::new(target.edges.clone(), settings, target.selection.clone())
+                    .with_planar_reserve(target.mesh_reserve_mm)
+                    .with_receivers(target.receivers.clone())
                     .protect_sharp_caps()
                     .with_guide_edges(target.guide_edges.clone())
             };
@@ -819,6 +833,7 @@ pub(crate) fn notes_json(notes: &[SkipNote]) -> Value {
             SkipReason::UnpreparedStock => ("unprepared_stock", "Prepare the wall and top at this edge before chamfering."),
             SkipReason::CutterMismatch => ("cutter_mismatch", "The selected tool cannot reach the bevel at its width and angle."),
             SkipReason::OffsetCollapse => ("offset_collapse", "The cutter cannot fit the compensated edge."),
+            SkipReason::ProtectedEnd => ("protected_end", "Reserved for the cutter at the end of an open stroke."),
             SkipReason::TooShort { path_mm, end_mm } => {
                 short = format!("The {path_mm:.2} mm chamfer path is too short. The cutter needs {end_mm:.2} mm at each end.");
                 ("too_short", short.as_str())

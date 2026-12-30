@@ -169,6 +169,12 @@ static COMMANDS: &[Command] = &[
                 &["parallel", "raster", "3d"],
             ),
             method(
+                "guided",
+                "Guided finish",
+                "guided",
+                &["ball", "guides", "morph", "strip", "rails"],
+            ),
+            method(
                 "waterline",
                 "Waterline finish",
                 "waterline",
@@ -217,7 +223,15 @@ static COMMANDS: &[Command] = &[
         id: CommandId::MillSlot,
         label: "Mill slot",
         search: &["slot", "keyway", "groove"],
-        methods: &[method("slot", "Slot", "slot", &["slot"])],
+        methods: &[
+            method("slot", "Slot", "slot", &["slot"]),
+            method(
+                "groove",
+                "Groove",
+                "groove",
+                &["groove", "retaining ring", "t-slot"],
+            ),
+        ],
     },
     Command {
         id: CommandId::MachineHoles,

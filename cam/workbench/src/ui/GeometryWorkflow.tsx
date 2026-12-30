@@ -20,7 +20,7 @@ import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
 import { AxialGeometry } from './AxialGeometry.tsx';
 import { GroupAllowances } from './GeometryGroups.tsx';
-import { TraceGuide } from './TraceGuide.tsx';
+import { TraceGuide, SlotGuides } from './TraceGuide.tsx';
 import { SwarfGuides } from './SwarfGeometry.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { ResetButton, type FieldCtx } from './fields/Fields.tsx';
@@ -117,11 +117,17 @@ function Selection({op, role, showMethods, setShowMethods, children}: {
   const {scope, whole} = selectionScope(op);
   const area = scope.id === 'setup-model' && geometryWorkflow(op).stockOutline;
   const {heading, band} = selectionMeaning(role, op.params);
-  const help = role.purpose === 'traceGuide' ? {
+  const help = role.purpose === 'slotGuide' ? {
+    title:'Slot geometry',
+    text:'Choose a keyway outline, a centerline and width, or two matching rims. Use tangent lines and arcs. The first guide sets the end order. Closed channels preserve the island. The opening cut engages the full tool diameter.',
+  } : role.purpose === 'traceGuide' ? {
     title:heading!,
     text:stateOf(op.params?.depthFrom).value === 'surface'
       ? 'Pick the receiving faces. Use a chain or draw a guide. Projection stops at openings, folds and hidden faces. Split the guide or change the tool axis to resolve these.'
       : 'Edges follow a directed chain. Faces and Face Contours follow their borders. Choose Project onto faces to engrave a separate guide on a curved surface.',
+  } : role.purpose === 'guidedSurface' ? {
+    title:'Guided finish',
+    text:'Use a ball mill on a continuous surface facing the tool. Pick opposite open edge chains or two nested loops. The rows progress from the first guide to the second. Set the tool axis separately. Split the strip at openings or folds.',
   } : role.purpose === 'surface' ? {
     title:heading!, figure:'surfaceSelection',
     text:'Pick faces for cutter contact. The tip can travel beyond a tilted face. Use Edges to keep the cutter inside a closed outline. Use Face Contours to replace previous picks with projected borders.',
@@ -153,7 +159,7 @@ function Selection({op, role, showMethods, setShowMethods, children}: {
   return <div class="geo-sel">
     {help && <FieldHelp id={helpId!} help={help} control={scopeId} />}
     {scope.whole && <div class="seg full geo-choice geometry-scope" role="group" aria-label="Scope">
-      <button id={scopeId} type="button" aria-pressed={whole && !showMethods} aria-describedby={helpId} disabled={geometrySaving(op)}
+      <button id={scopeId} type="button" aria-pressed={whole && !showMethods} aria-describedby={helpId} disabled={geometrySaving(op) || !!targetsOf(op).slotGuides?.length}
         onClick={() => { setShowMethods(false); chooseScope(op); }}>{scope.label}</button>
       <button type="button" aria-pressed={showChoices} aria-describedby={helpId}
         onClick={() => {
@@ -168,7 +174,7 @@ function Selection({op, role, showMethods, setShowMethods, children}: {
 }
 
 const SelectChoice = ({op, pressed, label}: {op: any, pressed: boolean, label: string}) =>
-  <button type="button" aria-pressed={pressed} disabled={drafting(op) || geometrySaving(op) || Boolean(targetsOf(op).faceContours)}
+  <button type="button" aria-pressed={pressed} disabled={drafting(op) || geometrySaving(op) || !!targetsOf(op).slotGuides?.length || Boolean(targetsOf(op).faceContours)}
     title={targetsOf(op).faceContours ? 'Remove Face Contours before selecting features' : undefined}
     onClick={() => choosePicking(op)}>{label}</button>;
 
@@ -182,7 +188,7 @@ function ItemChoices({op, role, disabled, section}: {op: any, role: GeometryRole
   const choices = (['faces', 'chain', 'faceContours'] as const)
     .filter(kind => allowed.includes(kind) && (!section || (section === 'faces') === (kind === 'faces')));
   return <>{choices.map((kind) =>
-    <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && (linked || Boolean(targets.traceGuide?.length))}
+    <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || !!targets.slotGuides?.length || kind === 'chain' && (linked || Boolean(targets.traceGuide?.length))}
       aria-describedby={role.inputs.includes('faceContours') ? `selection-${op.id}` : undefined}
       title={kind === 'chain' && !role.inputs.includes('faceContours') && role.chainKinds?.length === 1 ? `Pick edges to form ${role.chainKinds[0] === 'closed' ? 'a closed contour' : 'an open chain'}` : undefined}
       onClick={() => choosePicking(op, kind)}>
@@ -195,7 +201,7 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
   const known = geometryKnown(op);
   const sets = draft && draft.kind !== 'chain' ? faceSources(S.job?.setups ?? [], op.id, known.faces) : [];
   return <GeometryEditor boundary={boundaryOf(op)} faceSources={sets} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={known}
-    sources={chainRoles || targetsOf(op).traceGuide?.length ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} onWallRun={(run) => chooseWallRun(op.id, run)}
+    sources={chainRoles || targetsOf(op).slotGuides?.length || targetsOf(op).traceGuide?.length ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} onWallRun={(run) => chooseWallRun(op.id, run)}
     onWallPicking={canPickWallRun(op) ? (enabled) => setWallPicking(op, enabled) : undefined}
     meaning={selectionMeaning(geometryWorkflow(op).primary, op.params)} faceDetail={(ids) => geometryFaceDetail(op, ids)}
     saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
@@ -416,8 +422,16 @@ function PrimarySelection({op, w}: EditorProps) {
         onClick={() => choosePicking(op, 'chain')}>Pick {guides[chains.length].toLowerCase()}</button>
     </div>}
     <Items op={op} chainRoles={guides.length ? guides : undefined} chainTitle={w.rotaryBoundary?.label} />
+    {role.purpose === 'slotGuide' && <SlotGuides key={op.id} op={op} disabled={busy} />}
     {role.purpose === 'traceGuide' && <TraceGuide key={op.id} op={op} disabled={busy} />}
-    {guides.length > 0 && <SwarfGuides key={op.id} op={op} disabled={busy} />}
+    {role.purpose === 'guidedSurface' && <>
+      <span class="faint">Pick the surface and two opposite edge chains or nested loops. Cuts follow the guides. Rows advance from the first guide to the second.</span>
+      {targets.chains?.length === 2 && !targets.chainSource && <div class="acts">
+        <button type="button" class="btn small" disabled={busy}
+          onClick={() => geometryTargets(op, {targets:{...targets, chains:[...targets.chains].reverse()}})}>Swap guides</button>
+      </div>}
+    </>}
+    {role.purpose === 'flank' && guides.length > 0 && <SwarfGuides key={op.id} op={op} disabled={busy} />}
   </GeometryRoleCard>;
 }
 

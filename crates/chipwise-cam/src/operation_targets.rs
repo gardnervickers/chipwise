@@ -37,6 +37,7 @@ pub(crate) use roughing_limit::RoughingLimit;
 mod edge_faces;
 mod edge_loop;
 pub use edge_loop::{ChainSide, GeometryChain};
+mod groove;
 pub(crate) mod roughing;
 mod slot;
 pub(crate) mod surface;
@@ -265,6 +266,26 @@ pub(crate) fn geometry(
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
+    if operation.kind == OpKind::Thread {
+        if operation
+            .overrides
+            .keys()
+            .any(|key| spec::settings::unsupported_thread_setting(key))
+        {
+            return Err("Thread mill supports single-start cylindrical threads only. Remove taper and start-count settings.".into());
+        }
+        if operation
+            .overrides
+            .contains_key(spec::settings::THREAD_MINOR.native)
+            && operation.targets.as_ref().is_none_or(|targets| {
+                targets.faces.is_empty() && targets.face_references.is_empty()
+            })
+        {
+            return Err(
+                "External root diameter requires one explicit cylindrical boss face.".into(),
+            );
+        }
+    }
     // Direct native callers and deserialized jobs use the same edge identity.
     let normalized;
     let operation = if operation
@@ -284,6 +305,17 @@ pub(crate) fn geometry(
         operation
     };
     if let Some(targets) = &operation.targets {
+        if !targets.slot_guides.is_empty() {
+            let mut others = targets.clone();
+            others.slot_guides.clear();
+            if operation.kind != OpKind::Slot || !others.is_empty() {
+                return Err(
+                    "Draw XY guides on Slot alone. Remove other picks or clear the drawn guides."
+                        .into(),
+                );
+            }
+            return guide_chains::drawn_slot(operation, &targets.slot_guides, surface.setup);
+        }
         if !targets.trace_guide.is_empty() && operation.kind != OpKind::Trace {
             return Err(
                 "An XY trace guide requires Trace. Remove the guide or change the method.".into(),
@@ -315,6 +347,18 @@ pub(crate) fn geometry(
             }
         }
         if let Some(id) = targets.generated_scope.as_deref() {
+            if operation.kind == OpKind::Slot
+                && matches!(
+                    spec::params::SLOT_GUIDE_MODE
+                        .get(&operation.overrides)
+                        .and_then(Value::as_str),
+                    Some("centerline" | "rims")
+                )
+            {
+                return Err(
+                    "Replace the recognized slot with a centerline or two matching rims.".into(),
+                );
+            }
             let mut result = templates
                 .iter()
                 .find(|candidate| {
@@ -615,6 +659,7 @@ fn resolve_geometry(
     }
     match kind {
         OpKind::Trace => return trace::geometry(operation, templates, surface),
+        OpKind::Groove => return groove::geometry(targets, surface),
         OpKind::Slot => return slot::geometry(operation, templates, surface),
         OpKind::EdgeChamfer => return chamfer::geometry(operation, templates, surface),
         _ => {}

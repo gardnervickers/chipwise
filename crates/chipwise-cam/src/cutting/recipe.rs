@@ -46,6 +46,7 @@ impl CutRecipe {
                     (1000., 100., 100., 0.5 * diameter, 0.15 * diameter)
                 }
                 Some("tap") => (500., 250., 250., 0.5 * diameter, 0.15 * diameter),
+                Some("slot_mill") => (3000., 200., 75., 0.1 * diameter, 0.08 * diameter),
                 Some("thread_mill" | "chamfer_mill") => {
                     (6000., 300., 100., 0.1 * diameter, 0.1 * diameter)
                 }

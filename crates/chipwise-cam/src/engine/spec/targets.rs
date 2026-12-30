@@ -216,6 +216,14 @@ pub(super) const SURFACE: TargetSpec = TargetSpec {
     ..NONE
 };
 
+pub(super) const GUIDED: TargetSpec = TargetSpec {
+    faces: &[FaceTarget::Surface],
+    feature_kinds: &[],
+    filters: &[],
+    min_count: 1,
+    ..SURFACE
+};
+
 pub(super) const REST: TargetSpec = TargetSpec {
     faces: &[FaceTarget::Surface],
     resolution: Resolution::Rest,
@@ -313,6 +321,12 @@ pub(super) const THREAD_TARGETS: TargetSpec = TargetSpec {
     ..HOLE_TARGETS
 };
 
+pub(super) const GROOVE: TargetSpec = TargetSpec {
+    faces: &[FaceTarget::Surface],
+    min_count: 1,
+    ..NONE
+};
+
 pub(super) const SLOT_TARGETS: TargetSpec = TargetSpec {
     filters: &[TargetPreset::AllSlots],
     min_count: 1,
@@ -371,6 +385,7 @@ pub struct AxialCapabilities {
     pub points: bool,
     pub height_references: bool,
     pub conical_faces: bool,
+    pub boss_faces: bool,
     pub rim_edges: bool,
 }
 
@@ -382,6 +397,7 @@ pub fn axial_capabilities(kind: OpKind, method: Option<&str>) -> Option<AxialCap
             OpKind::Holes | OpKind::Drilling | OpKind::Bore | OpKind::Reaming
         ),
         conical_faces: kind == OpKind::Spot,
+        boss_faces: kind == OpKind::Thread,
         rim_edges: true,
     })
 }

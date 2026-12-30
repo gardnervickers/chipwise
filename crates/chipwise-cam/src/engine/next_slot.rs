@@ -1,4 +1,4 @@
-//! Plan a resolved straight slot in the active operation frame.
+//! Plan a resolved slot in the active operation frame.
 
 use chipwise_camcore::pattern::{Pass, Pattern, PatternCtx};
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection};
@@ -28,6 +28,7 @@ struct ResolvedSlot {
     a: [f64; 2],
     b: [f64; 2],
     width: f64,
+    slot_guide: Option<chipwise_geom::plane2d::Contour2>,
     top_z: f64,
     rim_z: Option<f64>,
     floor_z: f64,
@@ -76,6 +77,9 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message: String| input_error(op, message);
+        if let Some(reason) = input.geometry["slot_draft"].as_str() {
+            return Err(invalid(reason.to_owned()));
+        }
         let tool = input.require_tool("Select a flat end mill that fits the slot.")?;
         let tool_id = tool["id"]
             .as_str()
@@ -121,7 +125,7 @@ impl NextPlanner for Planner {
         let mut slots = Vec::with_capacity(regions.len());
         for region in regions {
             let geometry: ResolvedSlot = serde_json::from_value(region.clone())
-                .map_err(|err| invalid(format!("Select a resolved straight slot. {err}")))?;
+                .map_err(|err| invalid(format!("Select a resolved slot. {err}")))?;
             let slot = Slot {
                 a: Point2::from_array(geometry.a),
                 b: Point2::from_array(geometry.b),
@@ -132,6 +136,7 @@ impl NextPlanner for Planner {
             };
             slots.push(SlotRegionIntent {
                 slot,
+                guide: geometry.slot_guide,
                 features: geometry.features,
                 faces: geometry.target_faces.unwrap_or(geometry.faces),
                 through: geometry.bottom.as_deref() == Some("through"),
@@ -187,6 +192,7 @@ impl NextPlanner for Planner {
                     .iter()
                     .map(|region| {
                         Slotting::new(region.slot, options)
+                            .with_guide(region.guide.clone())
                             .with_mesh_reserve(region.mesh_reserve_mm)
                     })
                     .collect(),
@@ -251,6 +257,7 @@ impl NextPlanner for Planner {
                 "depthsMm": reports.iter().flat_map(|r|r.depths_mm.iter()).collect::<Vec<_>>(),
                 "fullWidth": reports.iter().all(|r|r.full_width),
                 "stepdownMm": options.stepdown_mm,
+                "widthsMm":goal.slots.iter().map(|s|s.slot.width).collect::<Vec<_>>(),
                 "wallAllowanceMm": options.radial_allowance_mm,
                 "floorAllowanceMm": options.bottom_allowance_mm,
                 "leftovers": leftovers,

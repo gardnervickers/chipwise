@@ -7,6 +7,8 @@ kind drill
 kind drilling
 kind facing
 kind flatFinish
+kind groove
+kind guided
 kind parallel
 kind peck
 kind pencil
@@ -39,6 +41,8 @@ native drilling
 native edge_chamfer
 native facing
 native flat_finish
+native groove
+native guided_finish
 native holes
 native outside_profile
 native parallel_finish
@@ -86,6 +90,10 @@ setting boundary_cleanup
 setting boundary_containment
 setting boundary_offset_mm
 setting breakthrough
+setting breakthroughBand
+setting breakthroughFeed
+setting breakthrough_band_mm
+setting breakthrough_feed_mm_min
 setting breakthrough_mm
 setting chamferWidth
 setting chipClearance
@@ -98,7 +106,9 @@ setting contactOffset
 setting contact_offset_mm
 setting containment
 setting coolant
+setting crossover
 setting crossoverSlope
+setting crossover_mm
 setting crossover_slope_deg
 setting cutDirection
 setting cutOverHoles
@@ -120,6 +130,8 @@ setting edgeOverlap
 setting edge_overlap_mm
 setting feed
 setting feed_mm_min
+setting fineStepdown
+setting fine_stepdown_mm
 setting finishEnd
 setting finishLeads
 setting finishPasses
@@ -141,7 +153,9 @@ setting floor_entry
 setting floor_offset_mm
 setting floor_z_mm
 setting fullDiameterDepth
+setting fullRetractEvery
 setting full_diameter_depth_mm
+setting full_retract_every
 setting height
 setting heights
 setting holdingTabs
@@ -174,6 +188,7 @@ setting lead_out_vertical_radius_mm
 setting lead_overlap_mm
 setting leave
 setting leaveFloors
+setting leaveRoof
 setting leaveWalls
 setting linkOrder
 setting link_order
@@ -189,6 +204,8 @@ setting max_segment_mm
 setting max_stay_down_mm
 setting max_tilt_deg
 setting minRestVolume
+setting minimumPeck
+setting minimum_peck_mm
 setting minimum_rest_volume_mm3
 setting modelBoreDepth
 setting modelBoreEndZ
@@ -211,7 +228,9 @@ setting pass_angle_deg
 setting passes
 setting pattern
 setting peck
+setting peckReduction
 setting peck_mm
+setting peck_reduction_mm
 setting pilot_diameter_mm
 setting pitch
 setting pitch_mm
@@ -250,6 +269,7 @@ setting rest_source
 setting rest_tolerance_mm
 setting retract
 setting retractR
+setting roof_allowance_mm
 setting rotaryExtent
 setting rotaryLayout
 setting rotary_extent
@@ -265,6 +285,12 @@ setting runPast
 setting run_past_mm
 setting scallopHeight
 setting scallop_height_mm
+setting sectorEnd
+setting sectorSense
+setting sectorStart
+setting sector_end_deg
+setting sector_sense
+setting sector_start_deg
 setting side
 setting slopeMax
 setting slopeMin
@@ -273,9 +299,11 @@ setting slope_from_deg
 setting slope_overlap_deg
 setting slope_to_deg
 setting slotFinishEnd
+setting slotGuideMode
 setting slotStartEnd
 setting slotWidth
 setting slot_finish_end
+setting slot_guide_mode
 setting slot_start_end
 setting slot_width_mm
 setting spindle_rpm
@@ -320,9 +348,11 @@ setting thread
 setting threadDirection
 setting threadHand
 setting threadMajor
+setting threadMinor
 setting thread_direction
 setting thread_hand
 setting thread_major_mm
+setting thread_minor_mm
 setting tipOffset
 setting tool
 setting toolId

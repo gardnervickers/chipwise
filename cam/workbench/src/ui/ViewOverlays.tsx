@@ -9,7 +9,7 @@ import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { moveCss } from '../../view/moves.js';
 import { S, editingOp, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
 import { overlayGridPitch } from '../app/stockInspection.ts';
-import { setFocus } from '../app/select.ts';
+import { setFocus, toggleMenu } from '../app/select.ts';
 import { dragBottom, pickChip, pickDone, placeTags, syncSnaps } from '../app/picking.ts';
 import { consequenceWords, dismissConsequences, liveStatus } from '../app/feedback.ts';
 import { store } from '../lib/format.ts';
@@ -60,7 +60,7 @@ function Scale({pitch}: {pitch: number}) {
 // What the view shows: stock, toolpaths, workholding, the depth lens.
 function Layers() {
   version.value;
-  const [open, setOpen] = useState(false);
+  const open = S.menu === 'display';
   const [, set] = useState(0);
   if (!S.manifest || !viewport) return null;
   const toggle = (id: string) => {
@@ -80,7 +80,7 @@ function Layers() {
   const layer = (id: string, label: string, title?: string, style?: string) =>
     <button key={id} class={cx('row', style)} title={title} aria-pressed={viewport.layers[id] !== false} onClick={() => toggle(id)}><i />{label}</button>;
   return <div class="layers">
-    <InspectionControl display={open} showThickness={pitch !== null} toggleDisplay={() => setOpen(!open)} />
+    <InspectionControl display={open} showThickness={pitch !== null} toggleDisplay={() => toggleMenu('display')} />
     {!open && pitch !== null && <Scale pitch={pitch} />}
     {open && <div class="pop" role="group" aria-label="Show or hide">
       {S.manifest.layers.map((l: any) => l.id === 'part' ? layer('edges', 'Model edges') : <>

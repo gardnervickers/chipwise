@@ -784,6 +784,9 @@ impl Paths<'_> {
             }
         };
         let mode = |kind| match kind {
+            // Explicit drilling still produces drill thrust. The hole
+            // planner records these depths for drilling only.
+            MoveKind::Plunge if readouts["drillDepths"].is_object() => CutMode::Cycle,
             MoveKind::Plunge | MoveKind::Ramp => CutMode::Entry,
             _ => cutting,
         };
@@ -1486,6 +1489,38 @@ mod tests {
         let drill = Force::estimate(&readouts, 5., alu, CutMode::Cycle).unwrap();
         close(drill.axial, 480.);
         close(drill.lateral, 60.);
+
+        // A scheduled drill exports ordinary plunges. Classifying those as
+        // a mill entry would drop the thrust term and inflate lateral load.
+        let (seat, stock) = plate();
+        let paths = Paths {
+            seat: &seat,
+            stock,
+            part_to_work: &|p| p,
+            material: alu,
+        };
+        let mut scheduled = readouts;
+        scheduled["drillDepths"] = json!({"tipTravelMm":8.});
+        let path = Toolpath {
+            op: chipwise_toolpath::OpId("drill".into()),
+            tool: chipwise_toolpath::ToolId("tool".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![chipwise_toolpath::Move {
+                    curve: chipwise_geom::Curve3::line(Point3::Z * 30., Point3::Z * 22.).unwrap(),
+                    kind: MoveKind::Plunge,
+                    feed: chipwise_toolpath::Feed::PerMinute(80.),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let explicit = paths
+            .demand(&path, &scheduled, 5., false, None)
+            .force
+            .unwrap();
+        close(explicit.axial, drill.axial);
+        close(explicit.lateral, drill.lateral);
     }
 
     #[test]

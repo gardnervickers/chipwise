@@ -112,6 +112,14 @@ export const linkSketches = {
     {guide('M19 56H254')}{line('M20 42H254')}{span(239,42,239,56)}
     {note(170,32,'Correction',blue)}{note(177,75,'Calculated',grey)}
   </>),
+  roofSkin: () => sketch(<>
+    {part('M17 25H91V48H47V91H194V48H151V25H224V108H17Z')}
+    {stock('M47 48H91V62H47ZM151 48H194V62H151Z')}
+    <path d="M108 8H134V62H183V84H59V62H108Z" stroke={grey} fill="var(--press)" />
+    {line('M151 62H194',blue,2)}{span(173,48,173,62)}
+    {note(186,19,'Lip',grey)}{note(121,77,'Head',grey)}
+    {arrow(243,38,190,55)}{note(252,28,'Leave',blue)}
+  </>),
   slotSpan: () => sketch(<>
     <rect x="27" y="23" width="159" height="72" rx="36" stroke={grey} fill="var(--press)" />
     {guide('M63 59H150')}{dot(63,59)}{dot(150,59)}

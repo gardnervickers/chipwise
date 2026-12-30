@@ -42,7 +42,7 @@ fn library(kind: OpKind) -> Option<Strategy> {
         OpKind::RotaryRough => Strategy::RotaryRough,
         OpKind::RotaryFinish => Strategy::RotaryFinish,
         OpKind::SteepShallowFinish => Strategy::SteepShallow,
-        OpKind::Roughing => return None,
+        OpKind::Roughing | OpKind::Groove | OpKind::GuidedFinish => return None,
     })
 }
 
@@ -76,17 +76,18 @@ const ROTARY_RADIAL: &[Cell] = &[
 fn app_cells(kind: OpKind) -> &'static [Cell] {
     match kind {
         OpKind::SwarfFinish => SOLVED_WALL,
-        OpKind::SteepShallowFinish | OpKind::Rest | OpKind::RestRough | OpKind::Pencil => {
-            SETUP_FIXED
-        }
+        OpKind::SteepShallowFinish | OpKind::RestRough => SETUP_FIXED,
         OpKind::WrappedPocket | OpKind::WrappedTrace | OpKind::RotaryRough => WRAPPED_SOLVER,
         OpKind::RotaryFinish => ROTARY_RADIAL,
         OpKind::Facing
         | OpKind::Roughing
+        | OpKind::GuidedFinish
         | OpKind::ParallelFinish
         | OpKind::WaterlineFinish
         | OpKind::ScallopFinish
         | OpKind::FlatFinish
+        | OpKind::Rest
+        | OpKind::Pencil
         | OpKind::OutsideProfile
         | OpKind::Spot
         | OpKind::Tap
@@ -96,6 +97,7 @@ fn app_cells(kind: OpKind) -> &'static [Cell] {
         | OpKind::Counterbore
         | OpKind::Thread
         | OpKind::Bore
+        | OpKind::Groove
         | OpKind::Slot
         | OpKind::EdgeChamfer
         | OpKind::Trace => PLANAR_FIXED,

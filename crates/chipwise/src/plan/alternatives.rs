@@ -8,8 +8,28 @@ const RETRIES: usize = 4;
 
 fn complete(plan: &Planned) -> bool {
     plan.operation_outcomes.iter().all(|o| {
-        o.planning_finding.is_none()
-            && !o.holds_collision()
+        // A geometric tool limit cannot be repaired or caused by a link.
+        // Only compare such candidates with the identical witness below.
+        o.planning_finding.as_ref().is_none_or(|f| {
+            f.code == chipwise_finding::code::BALL_OBSTRUCTION
+                && f.class == chipwise_finding::Class::Unreachable
+                && f.severity == chipwise_finding::Severity::Warning
+                && f.at
+                    .is_some_and(|at| at.frame == chipwise_finding::Frame::Part)
+                && f.face.is_some()
+                && f.body == Some(chipwise_finding::Body::Part)
+                && f.tool_part == Some(chipwise_finding::ToolPart::Cutter)
+                && f.source.is_none()
+                && f.line.is_none()
+                && f.observed
+                    .zip(f.limit)
+                    .is_some_and(|(d, l)| d.is_finite() && d > l && l >= 0.)
+                && o.intent().is_some_and(|target| {
+                    f.op.as_ref() == Some(&target.operation)
+                        && f.setup.as_ref() == Some(&target.setup)
+                })
+                && o["status"] == "planned"
+        }) && !o.holds_collision()
             && !o.declares_cuts_left_out()
             && o.adaptive_gaps().is_empty()
     }) && plan
@@ -18,11 +38,20 @@ fn complete(plan: &Planned) -> bool {
         .all(|p| p.omitted.values().all(Vec::is_empty))
 }
 
+fn limit_evidence(o: &chipwise_cam::OperationOutcome) -> Option<chipwise_finding::Finding> {
+    let mut evidence = o.planning_finding.clone()?;
+    evidence.detail = None;
+    Some(evidence)
+}
+
 fn same_work(a: &Planned, b: &Planned) -> bool {
     a.operation_outcomes
         .iter()
-        .map(|op| op.intent())
-        .eq(b.operation_outcomes.iter().map(|op| op.intent()))
+        .map(|op| (op.intent(), limit_evidence(op)))
+        .eq(b
+            .operation_outcomes
+            .iter()
+            .map(|op| (op.intent(), limit_evidence(op))))
         && a.programs.len() == b.programs.len()
         && a.programs.iter().zip(&b.programs).all(|(x, y)| {
             x.setup == y.setup
@@ -152,6 +181,64 @@ mod tests {
             })).unwrap(),
         )
     }
+    #[test]
+    fn a_shared_tool_limit_does_not_disable_machine_retries_or_hide_a_new_gap() {
+        use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
+        let engine = Engine::new(Default::default());
+        let doc = facing();
+        let plan = || {
+            let mut job = doc.job().clone();
+            job.machine_catalog = Some(engine.machines.clone());
+            Planner::default()
+                .plan_with_stock_checks(doc.part().inner(), job, &engine.strategies)
+                .unwrap()
+        };
+        let mut a = plan();
+        let mut b = plan();
+        // Challenge the retry rule independently of the producer's geometry.
+        let limit = Finding {
+            op: Some(OP.into()),
+            setup: Some("top".into()),
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: [1., 2., 3.],
+            }),
+            face: Some(3),
+            body: Some(chipwise_finding::Body::Part),
+            tool_part: Some(chipwise_finding::ToolPart::Cutter),
+            observed: Some(0.2),
+            limit: Some(0.1),
+            ..Finding::new(
+                code::BALL_OBSTRUCTION,
+                Class::Unreachable,
+                Severity::Warning,
+            )
+        };
+        a.operation_outcomes[0].planning_finding = Some(limit.clone());
+        assert!(complete(&a));
+        assert!(!same_work(&a, &b));
+        b.operation_outcomes[0].planning_finding = Some(Finding {
+            detail: Some("A different presentation".into()),
+            ..limit.clone()
+        });
+        assert!(complete(&b) && same_work(&a, &b));
+        let old = b.programs[0].allowances.clone();
+        b.programs[0].allowances.insert(OP.into(), 0.25);
+        assert!(!same_work(&a, &b));
+        b.programs[0].allowances = old;
+        b.operation_outcomes[0]
+            .planning_finding
+            .as_mut()
+            .unwrap()
+            .face = Some(4);
+        assert!(!same_work(&a, &b));
+        b.operation_outcomes[0].planning_finding = Some(Finding {
+            code: chipwise_finding::Code::new("plan.entry_blocked"),
+            ..limit
+        });
+        assert!(!complete(&b));
+    }
+
     // Isolate the retry protocol from the particular bodies of a machine.
     // The first three refusals are injected. The proposals, fourth lowering,
     // verification and release are all real.
@@ -208,6 +295,7 @@ mod tests {
         selected.bind_motion(rotary).unwrap();
         let plan_witness = Plan {
             snapshot: Arc::clone(doc.snapshot()),
+            target: None,
             planned: Arc::new(selected),
         };
         let verification = engine

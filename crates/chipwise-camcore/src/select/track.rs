@@ -8,6 +8,9 @@ use chipwise_geom::{Aabb3, Bvh};
 use chipwise_toolpath::Contact;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod crossover;
+pub(crate) use crossover::Crossover;
+
 /// One oriented mesh chord bound to a placed trim. Vertex indices refer to
 /// the physical mesh, in traversal order with the face interior on the left.
 /// The deviation encloses the *entire* corresponding source subcurve.
@@ -33,6 +36,8 @@ pub struct TrimChord {
 /// an authoritative mesh supplied by a mesh-only client.
 #[derive(Debug, Serialize)]
 pub struct ContactDomain {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) crossover_mm: Option<f64>,
     physical: usize,
     unknown: BTreeSet<FaceId>,
     edges: BTreeMap<(FaceId, [u32; 2]), TrimChord>,
@@ -42,11 +47,23 @@ pub struct ContactDomain {
 impl ContactDomain {
     /// The indexed, oriented mesh itself is the authority.
     pub const MESH: Self = Self {
+        crossover_mm: None,
         physical: usize::MAX,
         unknown: BTreeSet::new(),
         edges: BTreeMap::new(),
         max_deviation: 0.,
     };
+
+    /// Extend the upper slope limit of a fixed-axis planar contact selection.
+    /// The positive distance caps the path on connected, eligible mesh facets
+    /// from a shared edge between the two slope bands. Sparse edge sampling,
+    /// row spacing, trimming and access can leave less overlap. Requires
+    /// an upper slope below 90 degrees, no virtual patches, height or chart
+    /// boundaries, and only face exclusions. Zero disables the extension.
+    pub fn with_crossover(mut self, width_mm: f64) -> Self {
+        self.crossover_mm = (width_mm != 0.).then_some(width_mm);
+        self
+    }
 
     /// Mesh authority for pass generators without source geometry.
     pub fn mesh() -> &'static Self {
@@ -76,6 +93,7 @@ impl ContactDomain {
             }
         }
         Self {
+            crossover_mm: None,
             physical,
             unknown,
             edges,
@@ -217,6 +235,13 @@ fn shared(a: Span, b: Span, at: Option<f64>) -> Option<[u32; 2]> {
 }
 
 impl ContactDomain {
+    fn matched(&self, a: FaceId, b: FaceId, [u, v]: [u32; 2]) -> bool {
+        self.physical == usize::MAX
+            || a == b
+            || matches!((self.edges.get(&(a,[u,v])),self.edges.get(&(b,[v,u]))),
+             (Some(left),Some(right)) if left.edge==right.edge && left.mate==Some(b) && right.mate==Some(a))
+    }
+
     fn join(&self, a: Span, b: Span, at: Option<f64>) -> Result<(), TrackBreak> {
         if a.tri == b.tri {
             return Ok(());
@@ -227,22 +252,11 @@ impl ContactDomain {
         if at.is_some() && a.normal.get().dot(b.normal.get()) <= 0. {
             return Err(TrackBreak::Fold);
         }
-        if self.physical != usize::MAX
-            && a.face != b.face
-            && (a.tri as usize) < self.physical
+        if (a.tri as usize) < self.physical
             && (b.tri as usize) < self.physical
+            && !self.matched(a.face, b.face, [u, v])
         {
-            let left = self
-                .edges
-                .get(&(a.face, [u, v]))
-                .ok_or(TrackBreak::Source)?;
-            let right = self
-                .edges
-                .get(&(b.face, [v, u]))
-                .ok_or(TrackBreak::Source)?;
-            if left.edge != right.edge || left.mate != Some(b.face) || right.mate != Some(a.face) {
-                return Err(TrackBreak::Source);
-            }
+            return Err(TrackBreak::Source);
         }
         Ok(())
     }
@@ -327,7 +341,13 @@ impl Track {
         ends: [Contact; 2],
         pad: f64,
         limit: f64,
-        eligible: &mut impl FnMut(FaceId, Unit3, [Point3; 2], f64) -> Result<(), TrackBreak>,
+        eligible: &mut impl FnMut(
+            FaceId,
+            Unit3,
+            [Point3; 2],
+            f64,
+            Option<u32>,
+        ) -> Result<(), TrackBreak>,
     ) -> Result<bool, TrackBreak> {
         let line = ends.map(|p| p.point);
         let at = |p: Point3, trim: &TrimChord| {
@@ -402,13 +422,14 @@ impl Track {
                 // A radial minimum or slope extremum can be strictly inside
                 // either chord, even when every corner box is eligible.
                 let middle = joint.map_or(q, |id| mesh.vertices()[id as usize]);
-                let covered = eligible(owner, normal, [p, middle], expansion).and_then(|()| {
-                    if joint.is_some() {
-                        eligible(owner, normal, [middle, q], expansion)
-                    } else {
-                        Ok(())
-                    }
-                });
+                let covered =
+                    eligible(owner, normal, [p, middle], expansion, None).and_then(|()| {
+                        if joint.is_some() {
+                            eligible(owner, normal, [middle, q], expansion, None)
+                        } else {
+                            Ok(())
+                        }
+                    });
                 match covered {
                     Err(TrackBreak::Outside) => continue,
                     Err(TrackBreak::Height | TrackBreak::Slope) if expansion > 0. => {
@@ -419,7 +440,7 @@ impl Track {
                     Ok(()) => {}
                 }
                 if let Some(id) = a.mate
-                    && eligible(id, normal, line, 0.) == Err(TrackBreak::Protected)
+                    && eligible(id, normal, line, 0., None) == Err(TrackBreak::Protected)
                 {
                     return Err(TrackBreak::Protected);
                 }
@@ -435,7 +456,7 @@ impl Track {
         bvh: &Bvh<'_>,
         ends: [Contact; 2],
         limit: f64,
-        mut eligible: impl FnMut(FaceId, Unit3, [Point3; 2], f64) -> Result<(), TrackBreak>,
+        mut eligible: impl FnMut(FaceId, Unit3, [Point3; 2], f64, Option<u32>) -> Result<(), TrackBreak>,
     ) -> Result<(), TrackBreak> {
         let mesh = bvh.mesh();
         let line = ends.map(|c| c.point);
@@ -510,7 +531,7 @@ impl Track {
                 }
                 incident = Some(s);
                 let run = [lo, hi].map(|t| p.lerp(q, t) + axis * s.at(t));
-                if let Err(cause) = eligible(s.face, s.normal, run, 0.) {
+                if let Err(cause) = eligible(s.face, s.normal, run, 0., Some(s.tri)) {
                     if cause == TrackBreak::Protected {
                         return Err(cause);
                     }
@@ -537,7 +558,7 @@ impl Track {
                         && let Some(other) = domain.edges.get(&(neighbor, [key.1[1], key.1[0]]))
                         && other.edge == trim.edge
                         && other.mate == Some(owner.face)
-                        && eligible(neighbor, other.normal, run, 0.).is_ok()
+                        && eligible(neighbor, other.normal, run, 0., None).is_ok()
                     {
                         continue;
                     }
@@ -562,7 +583,7 @@ impl Track {
                                 && (s.at(lo) - owner.at(lo)).abs() <= pad
                                 && (s.tri as usize >= domain.physical || domain.is_bound(s.face))
                                 && domain.join(fan[i], s, Some(lo)).is_ok()
-                                && eligible(s.face, s.normal, [point; 2], 0.).is_ok()
+                                && eligible(s.face, s.normal, [point; 2], 0., Some(s.tri)).is_ok()
                             {
                                 fan.push(s);
                             }

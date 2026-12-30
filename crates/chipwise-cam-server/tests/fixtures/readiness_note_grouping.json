@@ -209,6 +209,36 @@
       ]
     ]
   ],
+  "guided": [
+    [
+      [
+        "guided: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 guided notes",
+        "guided: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 guided notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 guided notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
   "waterline": [
     [
       [
@@ -714,6 +744,36 @@
     [
       [
         "2 counterbore notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "groove": [
+    [
+      [
+        "groove: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 groove notes",
+        "groove: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 groove notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 groove notes",
         "Same reason",
         2
       ]

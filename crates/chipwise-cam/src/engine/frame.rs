@@ -44,7 +44,6 @@ impl OperationFrame {
 pub(crate) enum FrameBasis {
     #[default]
     Operation,
-    Mounted,
     WorkOrigin,
     ResolvedRotation,
     JobSetup,
@@ -65,28 +64,12 @@ pub(crate) struct FrameSources<'a> {
 /// it with its own error kind and location.
 pub(crate) fn resolve(sources: &FrameSources<'_>) -> Result<OperationFrame, String> {
     match sources.basis {
-        FrameBasis::Mounted => mounted(sources.resolved_setup),
         FrameBasis::WorkOrigin => work_origin(sources.operation_setup),
         FrameBasis::ResolvedRotation => resolved_rotation(sources.resolved_setup),
         FrameBasis::JobSetup => recomputed(sources.setup, sources.part, sources.stock),
         FrameBasis::Operation => environment::operation_frame(sources.operation_setup)
             .map(|(frame, axis)| OperationFrame { frame, axis }),
     }
-}
-
-/// Chamfer: resolved-setup origin and the mounted work axes.
-fn mounted(resolved_setup: &Value) -> Result<OperationFrame, String> {
-    let origin: [f64; 3] = serde_json::from_value(resolved_setup["origin_model"].clone())
-        .map_err(|error| format!("Setup origin: {error}"))?;
-    let mount = environment::setup_mount(resolved_setup)?;
-    let [x, y, z] = [0, 4, 8].map(|i| {
-        let r = mount.work_from_part;
-        Unit3::new(Vec3::new(r[i], r[i + 1], r[i + 2]))
-            .ok_or_else(|| "Invalid setup axes".to_string())
-    });
-    let frame = Rigid::from_axes(Point3::from_array(origin), x?, y?, 1e-9)
-        .map_err(|error| error.to_string())?;
-    Ok(OperationFrame { frame, axis: z? })
 }
 
 /// Roughing: the work origin recovered from the operation mount.
@@ -120,7 +103,7 @@ fn resolved_rotation(resolved_setup: &Value) -> Result<OperationFrame, String> {
     Ok(OperationFrame { frame, axis: z })
 }
 
-/// Rest: setup coordinates recomputed from the setup.
+/// Rest roughing: setup coordinates recomputed from the setup.
 fn recomputed(setup: &Setup, part: Bounds, stock: &Stock) -> Result<OperationFrame, String> {
     let setup = crate::plan::setup_coordinates(part, stock, setup)?;
     let [Some(x), Some(y), Some(z)] = setup.rotation.map(|v| Unit3::new(Point3::from_array(v)))
@@ -200,26 +183,27 @@ mod tests {
     fn indexed_operation_setup_rotates_the_chart_and_axis() {
         let operation = setup_value(tilted(), [0., 4., -1.]);
         let resolved = setup_value(IDENTITY, [9., 9., 9.]);
-        assert_frame(
-            resolve_kind("flat_finish", &operation, &resolved),
-            tilted(),
-            [0., 4., -1.],
-            1e-12,
-        );
-    }
-
-    #[test]
-    fn swarf_and_chamfer_keep_the_resolved_setup_frame() {
-        let operation = setup_value(tilted(), [0., 4., -1.]);
-        let resolved = setup_value(IDENTITY, [1., 2., 3.]);
-        for kind in ["swarf_finish", "edge_chamfer"] {
+        for kind in ["flat_finish", "edge_chamfer", "rest", "pencil"] {
             assert_frame(
                 resolve_kind(kind, &operation, &resolved),
-                IDENTITY,
-                [1., 2., 3.],
+                tilted(),
+                [0., 4., -1.],
                 1e-12,
             );
         }
+    }
+
+    #[test]
+    fn swarf_keeps_the_resolved_setup_frame() {
+        let operation = setup_value(tilted(), [0., 4., -1.]);
+        let resolved = setup_value(IDENTITY, [1., 2., 3.]);
+        let kind = "swarf_finish";
+        assert_frame(
+            resolve_kind(kind, &operation, &resolved),
+            IDENTITY,
+            [1., 2., 3.],
+            1e-12,
+        );
     }
 
     #[test]
@@ -235,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_recomputes_setup_coordinates_with_the_job_origin() {
+    fn rest_roughing_recomputes_setup_coordinates_with_the_job_origin() {
         let job = Job::default();
         let part = Bounds {
             min: [-10., -5., -4.],
@@ -244,13 +228,11 @@ mod tests {
         let setup = Setup::default();
         let expected = crate::plan::setup_coordinates(part, &job.stock, &setup).unwrap();
         let ignored = setup_value(tilted(), [7., 7., 7.]);
-        for kind in ["rest", "rest_rough", "pencil"] {
-            assert_frame(
-                resolve_kind(kind, &ignored, &ignored),
-                expected.rotation,
-                expected.origin_model,
-                1e-12,
-            );
-        }
+        assert_frame(
+            resolve_kind("rest_rough", &ignored, &ignored),
+            expected.rotation,
+            expected.origin_model,
+            1e-12,
+        );
     }
 }

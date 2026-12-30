@@ -157,7 +157,7 @@ impl Engine {
             let number = program_number(planned.effective_post_options.program_number, index)
                 .map_err(Error::Post)?;
             let posted = export_setup(
-                document.part().inner(),
+                plan.target(document),
                 planned,
                 program,
                 &options,

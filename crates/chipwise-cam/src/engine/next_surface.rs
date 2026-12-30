@@ -30,11 +30,11 @@ use crate::finish_selection::{
 use crate::intent::{ParallelRows, SurfaceFinish, SurfaceIntent, WaterlineLevels};
 
 use super::spec::params::{
-    AVOID, BOUNDARY, CONTAINMENT, CROSSOVER_SLOPE, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND,
-    FLOOR_Z, HEIGHT, LINK_ORDER, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param,
-    RAMP, RAMP_ANGLE, SCALLOP_HEIGHT, SCALLOP_SEEDS, SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN,
-    SLOPE_OVERLAP, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
-    ramp_angle_deg,
+    AVOID, BOUNDARY, CONTAINMENT, CROSSOVER, CROSSOVER_SLOPE, CUT_DIRECTION, FEED,
+    FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT, LINK_ORDER, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE,
+    PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_HEIGHT, SCALLOP_SEEDS, SCALLOP_SPIRAL,
+    SLOPE_MAX, SLOPE_MIN, SLOPE_OVERLAP, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
+    STOCK_TO_LEAVE, ramp_angle_deg,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -43,6 +43,7 @@ use super::{
 };
 
 mod access;
+mod guided;
 mod openings;
 mod trims;
 
@@ -75,6 +76,7 @@ pub(super) struct FinishingPlanner;
 
 #[derive(Clone, Copy, PartialEq)]
 enum FinishKind {
+    Guided,
     Parallel,
     Scallop,
     Waterline,
@@ -94,8 +96,11 @@ pub(super) struct CrestPlanning {
 
 impl CrestPlanning {
     pub(super) fn authored(operation: super::PlanOperation<'_>) -> Option<&Value> {
-        use crate::spec::OpKind::{ParallelFinish, WaterlineFinish};
-        if !matches!(operation.kind(), ParallelFinish | WaterlineFinish) {
+        use crate::spec::OpKind::{GuidedFinish, ParallelFinish, WaterlineFinish};
+        if !matches!(
+            operation.kind(),
+            GuidedFinish | ParallelFinish | WaterlineFinish
+        ) {
             return None;
         }
         let overrides = operation.overrides();
@@ -179,6 +184,7 @@ impl NextPlanner for FinishingPlanner {
         let tool = input.require_tool_id(advice)?;
 
         let kind = match FINISH_OPERATION_KIND.decode(FINISH_OPERATION_KIND.get(cut)) {
+            _ if operation.kind() == super::spec::OpKind::GuidedFinish => FinishKind::Guided,
             _ if operation.kind() == super::spec::targets::STEEP_SHALLOW_FINISH => {
                 FinishKind::SteepShallow
             }
@@ -249,8 +255,10 @@ impl NextPlanner for FinishingPlanner {
         // surface over one corner the roughing did not reach. The suggested
         // ball rest pass still refuses: on its own it would repeat the first
         // parallel pass with the same cutter.
-        let partial_coverage = geometry["ball_rest"] != true
-            || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
+        let partial_coverage = kind != FinishKind::Guided
+            && (geometry["ball_rest"] != true
+                || geometry["cross_finish"] == true
+                    && geometry.get("flat_finish_protection").is_some());
         let mut domain = Aabb2 {
             min: bounds.min.truncate(),
             max: bounds.max.truncate(),
@@ -329,14 +337,13 @@ fn resolve_finish(
     let error = |message: String| input_error(operation, message);
     let wanted = |param: &Param<f64>| authored_number(operation, param).map_err(error);
     let positive = |param: &Param<f64>| positive_number(operation, param).map_err(error);
-    let parallel_rows = || -> Result<ParallelRows, NextPlanError> {
+    let direction = || {
         // Rows cut both ways unless one-way rows are asked for, so the
         // cutter stays on the surface from one row to the next.
-        let direction = if !matches!(
+        if !matches!(
             LINKING.decode(operation.overrides().get(LINKING.key())),
             Some("oneWay" | "one-way")
-        ) || PATTERN.decode(operation.overrides().get(PATTERN.key()))
-            == Some("zigzag")
+        ) || PATTERN.decode(operation.overrides().get(PATTERN.key())) == Some("zigzag")
         {
             CuttingDirection::Zigzag
         } else if CUT_DIRECTION.decode(CUT_DIRECTION.get_resolved(operation.calculated_params()))
@@ -345,7 +352,10 @@ fn resolve_finish(
             CuttingDirection::Conventional
         } else {
             CuttingDirection::Climb
-        };
+        }
+    };
+    let parallel_rows = || -> Result<ParallelRows, NextPlanError> {
+        let direction = direction();
         let angle = wanted(&PASS_ANGLE)?
             .or_else(|| geometry[PASS_ANGLE.key()].as_f64())
             .unwrap_or(if geometry["cross_finish"] == true {
@@ -355,13 +365,35 @@ fn resolve_finish(
             });
         let stepover = positive(&STEPOVER)?;
 
+        let crossover_mm = if kind == FinishKind::Parallel {
+            wanted(&CROSSOVER)?.filter(|&width| width != 0.)
+        } else {
+            None
+        };
+        if let Some(width) = crossover_mm {
+            if !width.is_finite() || width < 0. {
+                return Err(error(
+                    "Enter a positive Crossover in millimetres or clear the distance.".into(),
+                ));
+            }
+            if !wanted(&SLOPE_MAX)?.is_some_and(|limit| limit < 90.) {
+                return Err(error(
+                    "Set “Slope to” below 90 degrees to start the crossover into Waterline.".into(),
+                ));
+            }
+        }
         Ok(ParallelRows {
+            crossover_mm,
             angle_rad: angle.to_radians(),
             stepover_mm: stepover,
             direction,
         })
     };
     Ok(match kind {
+        FinishKind::Guided => SurfaceFinish::Guided {
+            selection,
+            rows: guided::rows(input, positive(&STEPOVER)?, direction()).map_err(error)?,
+        },
         FinishKind::Parallel => SurfaceFinish::Parallel {
             selection,
             rows: parallel_rows()?,
@@ -528,6 +560,7 @@ impl Controls {
         let operation = input.operation;
         let error = |message: String| input_error(operation, message);
         let kind = match &goal.finish {
+            SurfaceFinish::Guided { .. } => FinishKind::Guided,
             SurfaceFinish::Parallel { .. } => FinishKind::Parallel,
             SurfaceFinish::Waterline { .. } => FinishKind::Waterline,
             SurfaceFinish::SteepShallow { .. } => FinishKind::SteepShallow,
@@ -557,6 +590,10 @@ impl Controls {
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
             )
         });
+        let crossover = match &goal.finish {
+            SurfaceFinish::Parallel { rows, .. } => rows.crossover_mm,
+            _ => None,
+        };
         let domain = std::sync::OnceLock::new();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             if let Some(z) = clearance {
@@ -603,6 +640,7 @@ impl Controls {
                             physical.triangles().len(),
                             || input.cancellation().is_cancelled(),
                         )
+                        .map(|d| d.with_crossover(crossover.unwrap_or_default()))
                     })
                     .as_ref()
                     .map_err(|e| error(e.clone()))?;
@@ -662,6 +700,7 @@ impl Controls {
                         rows: ParallelRows|
          -> Result<PlannedOperation, NextPlanError> {
             let ParallelRows {
+                crossover_mm: _,
                 angle_rad,
                 stepover_mm: stepover,
                 direction,
@@ -903,6 +942,15 @@ impl Controls {
                 }
                 planned
             }
+            SurfaceFinish::Guided { selection, rows } => {
+                let pattern = guided::prepare(rows, selection, goal, input).map_err(error)?;
+                let mut planned =
+                    run(&pattern, guided::links(rows, &pattern), selection).map_err(|err| {
+                        finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+                    })?;
+                guided::check(input, &pattern, &mut planned).map_err(error)?;
+                planned
+            }
             SurfaceFinish::Parallel { selection, rows } => parallel(selection, *rows)?,
             SurfaceFinish::Waterline { selection, levels } => waterline(selection, *levels)?,
             SurfaceFinish::SteepShallow {
@@ -928,6 +976,10 @@ impl Controls {
                 }
             }
         };
+        if let Some(width) = crossover {
+            let execution = planned.execution_mut();
+            execution.notes.push(format!("Parallel may extend up to {width} mm along the selected mesh past “Slope to”. Check the Waterline slope, spacing and skipped cuts. Coverage is unverified."));
+        }
         if let Some(crest) = input.chain.crest
             && let Some(path) = planned.path.as_ref()
         {
@@ -1260,6 +1312,9 @@ fn finishing_error(
         )
     } else if let Some((entry, known_blocker)) = NextPlanError::entry_detail(source.link_refusal) {
         let alternative = match kind {
+            FinishKind::Guided => {
+                "Check the full strip, including the ends, or change the tool direction."
+            }
             FinishKind::Parallel => {
                 "Change the pass angle to approach from an open edge, or raise Floor Z."
             }

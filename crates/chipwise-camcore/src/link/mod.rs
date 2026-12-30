@@ -284,6 +284,14 @@ pub type DraftObserver<'a> = dyn Fn(&[ResolvedPass]) + Sync + 'a;
 
 type LinkOutcome = (Vec<Span>, LinkReport, Vec<PathCollision>);
 
+/// One search over a fixed scene and an immutable incoming stock view.
+/// Never shared with another operation or link request.
+#[derive(Default)]
+struct SearchProofs {
+    scene: LineCertificates,
+    incoming: finish_stock::Lines,
+}
+
 /// Default production linker for chart-based and simultaneous strategies.
 #[derive(Clone)]
 pub struct StandardLinker<'a> {
@@ -505,9 +513,9 @@ impl<'a> StandardLinker<'a> {
             env.cancellation.check(&job.op, Stage::Linking)?;
         }
         let check = || env.cancellation.check(&job.op, Stage::Linking);
-        let lines = LineCertificates::default();
+        let proofs = SearchProofs::default();
         let link = |route: &routes::Route<'_>| {
-            let result = self.link_once(passes, route, job, env, cuts, &lines);
+            let result = self.link_once(passes, route, job, env, cuts, &proofs);
             if self.options.transfers.prefer_local_link
                 && result.as_ref().is_err_and(|error| {
                     matches!(
@@ -524,7 +532,7 @@ impl<'a> StandardLinker<'a> {
                     ..self.clone()
                 };
                 fallback.options.transfers.prefer_local_link = false;
-                return fallback.link_once(passes, route, job, env, cuts, &lines);
+                return fallback.link_once(passes, route, job, env, cuts, &proofs);
             }
             result
         };
@@ -553,7 +561,7 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         cuts: CutClearance<'_>,
-        line_certificates: &LineCertificates,
+        proofs: &SearchProofs,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         let schedule = route.steps;
         // The pipeline checked each piece in this fixed scene before linking,
@@ -795,6 +803,15 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     local_incoming.as_ref()
                 };
+                // Other routes can move a loop seam but still cut most of
+                // the same lines. Only share their finish checks before any
+                // speculative removal. A successor owns its own batch.
+                let batch_lines = finish_stock::Lines::default();
+                let lines = if successor.is_some() {
+                    &batch_lines
+                } else {
+                    &proofs.incoming
+                };
                 let finish_check = self
                     .options
                     .stock
@@ -807,6 +824,7 @@ impl<'a> StandardLinker<'a> {
                             scoped,
                             limits,
                             &pass_limits,
+                            lines,
                             self.options.stock.finish_wall,
                             witness,
                         )
@@ -856,7 +874,7 @@ impl<'a> StandardLinker<'a> {
                     bands: &bands,
                     stock_support: &stock_support,
                     support_cache: &support_cache,
-                    line_certificates,
+                    line_certificates: &proofs.scene,
                     material: Default::default(),
                     cut_track: &cut_track,
                     scene_checked: resolved,

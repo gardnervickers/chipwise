@@ -4,6 +4,7 @@ import { api } from '../api.ts';
 import { findEntity } from '../../contracts/document.js';
 import { kindChoice } from '../../contracts/features.js';
 import { holdTool } from './inspect.ts';
+import { dismissGeometry } from './geometry.ts';
 import { S, redraw, startSig, viewport } from './state.ts';
 import { enqueue, loadRecent, refreshSoon } from './session.ts';
 import { collisionStops, followScope, leaveScope, pauseForEdit, rebuildTimeline, seek, showCollision } from './plan.ts';
@@ -86,6 +87,8 @@ export function select(id: string | null, {editor = true} = {}) {
 
 // Esc on an open toolpath closes it.
 export function deselect() {
+  const op = S.doc?.ops.get(S.selected);
+  if (op) dismissGeometry(op);
   S.openRequest = null;
   S.browseOp = null;
   S.selected = null;
@@ -392,7 +395,7 @@ export function showIssue(issue: any, item: any = null) {
 
 // ---------- menus ----------
 
-export function openMenu(name: 'post' | 'issues' | 'file') {
+export function openMenu(name: 'post' | 'issues' | 'file' | 'display') {
   S.menu = name;
   if (name === 'issues' && S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
   if (name === 'file') void loadRecent();
@@ -400,7 +403,7 @@ export function openMenu(name: 'post' | 'issues' | 'file') {
   redraw();
 }
 export function closeMenu() { if (S.menu) { S.menu = null; redraw(); } }
-export function toggleMenu(name: 'post' | 'issues' | 'file') { if (S.menu === name) closeMenu(); else openMenu(name); }
+export function toggleMenu(name: 'post' | 'issues' | 'file' | 'display') { if (S.menu === name) closeMenu(); else openMenu(name); }
 
 // The status pill: retry a failed check, open the start screen, or the issues.
 export function statusClick() {

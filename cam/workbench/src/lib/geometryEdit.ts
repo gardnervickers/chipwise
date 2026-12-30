@@ -568,7 +568,7 @@ export interface TargetEdit {targets: any | null}
 export const CHANGED = 'This item changed while it was being edited.';
 
 const withSets = (t: any, sets: FaceId[][]): TargetEdit => ({targets:withFaceSets(t, sets)});
-const CONFLICTING_CONTOUR_TARGETS = ['faces', 'faceSetSizes', 'traceGuide', 'edges', 'features', 'face_references', 'edge_references', 'chains', 'chainSource', 'chainUses', 'openClosure', 'filter'];
+const CONFLICTING_CONTOUR_TARGETS = ['faces', 'faceSetSizes', 'traceGuide', 'slotGuides', 'edges', 'features', 'face_references', 'edge_references', 'chains', 'chainSource', 'chainUses', 'openClosure', 'filter'];
 export const hasOtherContourTargets = (t: any) => CONFLICTING_CONTOUR_TARGETS.some((key) =>
   Array.isArray(t?.[key]) ? t[key].length > 0 : t?.[key] != null);
 

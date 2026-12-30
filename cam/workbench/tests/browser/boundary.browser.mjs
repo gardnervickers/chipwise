@@ -129,3 +129,152 @@ for (const rotated of [false,true]) test('opposite stock returns on a pocket lip
     assert.equal((await page.request.post(route, {data:{targets:op.targets, rev:before.rev}})).status(), 409);
   } finally { await browser.close(); }
 });
+
+test('two visible stock returns survive re-entry and match the applied area on a tight 30° blank', {
+  skip:!url && 'set CHIPWISE_WB_URL', timeout:90000,
+}, async () => {
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
+  try {
+    const page = await browser.newPage({viewport:{width:1512, height:982}});
+    page.setDefaultTimeout(12000);
+    const jobs = new URL('/api/jobs', url).href;
+    const buffer = await readFile(new URL('../../../fixtures/coupons/pocket.step', import.meta.url));
+    const {jobId} = await (await expectOk(await page.request.post(jobs, {multipart:{
+      file:{name:'pocket.step', mimeType:'application/step', buffer},
+    }}))).json();
+    const job = jobs + '/' + jobId;
+    await jobWhen(page, url, jobId, j => j.file?.modelBounds || j.file?.bounds);
+    await expectOk(await page.request.post(job + '/commands', {data:{commands:[
+      {action:'settings', body:{machine:{profileId:'generic-mill'}, stock:{mode:'offset', sides:0, top:0, bottom:0}}},
+      {action:'setup', body:{side:'top', fixture:'none', axes:{
+        z:{direction:[0,0,1]}, x:{direction:[Math.sqrt(3)/2, .5, 0]},
+      }}},
+      {action:'add', body:{kind:'adaptive', setup:'top', toolId:'em6', name:'Two returns'}},
+    ]}}));
+    const before = await jobWhen(page, url, jobId, j => !j.planning && j.setups.length);
+    await page.goto(url + '#job=' + jobId);
+    const row = page.getByRole('button', {name:/Two returns/}).first();
+    const geometry = page.getByRole('tab', {name:/Geometry/});
+    const tool = page.getByRole('tab', {name:'Tool', exact:true});
+    const choose = page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true});
+    const confirm = page.getByRole('group', {name:'Geometry selection', exact:true});
+    const status = page.locator('.geo-boundary');
+    const back = async () => {
+      await tool.click();
+      await page.keyboard.press('Escape');
+      await tool.waitFor({state:'hidden'});
+      await row.dblclick();
+      await geometry.click();
+    };
+    await row.dblclick();
+    await geometry.click();
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
+    await choose.click();
+    await confirm.waitFor();
+    await back();
+    assert.equal(await confirm.count(), 0, 'closing the editor discards empty pick capture');
+    if (!(await choose.isVisible())) await page.getByRole('button', {name:'Selection', exact:true}).click();
+    await choose.click();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.some(f => f.id.startsWith('edge-'));
+    });
+    const cvs = await page.locator('canvas').first().boundingBox();
+    await page.mouse.move(cvs.x + cvs.width/2, cvs.y + cvs.height/2);
+    await page.mouse.wheel(0, -80);
+    await page.waitForTimeout(200);
+    const lips = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const edges = S.features.get(viewport.active).filter(f => f.id.startsWith('edge-'));
+      const z = Math.max(...edges.flatMap(e => e.points.map(p => p[2])));
+      return edges.flatMap(edge => {
+        const [a,b] = [edge.points[0], edge.points.at(-1)];
+        if (Math.abs(Math.hypot(a[0]-b[0], a[1]-b[1])-14) > .001 || Math.abs(a[2]-z) > .001) return [];
+        const mid = a.map((v,i) => (v+b[i])/2);
+        return [{id:edge.id, mid, modelY:.5*mid[0] + Math.sqrt(3)/2*mid[1]}];
+      }).sort((a,b) => a.modelY - b.modelY);
+    });
+    assert.equal(lips.length, 2);
+    const ask = async (action) => {
+      const response = page.waitForResponse(r => r.url().endsWith('/boundary-preview'));
+      await action();
+      const reply = await response;
+      await status.waitFor();
+      return reply.ok() ? await reply.json() : null;
+    };
+    const pick = async ({mid}) => {
+      const point = await page.evaluate(p => {
+        const {viewport} = window.__workbench;
+        const r = viewport.canvas.getBoundingClientRect();
+        const q = viewport.project(p);
+        return [r.left+q.x, r.top+q.y];
+      }, mid);
+      await page.mouse.move(...point);
+      await page.mouse.click(...point);
+    };
+    const flip = () => page.getByRole('button', {name:'Reverse stock side'}).click();
+    let lower = await ask(() => pick(lips[0]));
+    assert.ok(lower);
+    const firstChain = lower.returns[0];
+    const [a,b] = [firstChain.points[0], firstChain.points[firstChain.end]];
+    if ((b[0]-a[0])*Math.sqrt(3)/2 - (b[1]-a[1])*.5 > 0) lower = await ask(flip);
+    assert.equal(lower.returns.length, 1);
+    await status.filter({hasText:/selected stock side/}).waitFor();
+    await confirm.locator('.primary').click();
+    const preview = await previewStarted(page);
+    await jobWhen(page, url, preview.jobId, j => !j.planning && j.setups[0].ops[0].targets?.chains?.length === 1);
+    await choose.click();
+    let shown = await ask(() => pick(lips[1]));
+    if (!shown) shown = await ask(flip);
+    assert.equal(shown.returns.length, 2);
+    assert.equal(shown.components.length, 2);
+    await status.filter({hasText:/selected stock side/}).waitFor();
+
+    // A foreground action owns Escape even while the draft has the canvas.
+    const display = page.getByRole('button', {name:'Display', exact:true});
+    await display.click();
+    await page.getByRole('group', {name:'Show or hide'}).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('group', {name:'Show or hide'}).waitFor({state:'hidden'});
+    await confirm.waitFor();
+    assert.deepEqual(await shownPreview(page), preview);
+
+    const returned = await ask(back);
+    const rearm = page.getByRole('button', {name:'Resume picking'});
+    await rearm.waitFor();
+    assert.deepEqual(returned, shown);
+    await status.filter({hasText:/selected stock side/}).waitFor();
+    const visible = await page.evaluate(() => {
+      const {lineOverlay} = window.__workbench.viewport;
+      const coordinate = mesh => [...mesh.geometry.attributes.position.array];
+      return {
+        fills:lineOverlay.group.children.filter(m => m.material === lineOverlay.fill).map(coordinate),
+        closing:lineOverlay.group.children.filter(m => m.material === lineOverlay.materials.returns.shown).map(coordinate),
+      };
+    });
+    const float = p => p.map(Math.fround);
+    assert.deepEqual(visible.fills, shown.components.map(c => float([c.outer, ...c.holes].flat(2))));
+    assert.deepEqual(visible.closing, shown.returns.map(r => r.points.slice(r.end+1).flatMap((p,i) => {
+      const q = r.points[r.end+i];
+      return float([...q,...q,...p,...p]);
+    })));
+
+    await confirm.locator('.primary').click();
+    const draft = await jobWhen(page, url, preview.jobId, j => !j.planning && j.setups[0].ops[0].targets?.chains?.length === 2);
+    const untouched = await readJob(page, url, jobId);
+    assert.equal(untouched.rev, before.rev);
+    assert.deepEqual(inputsOf(untouched), inputsOf(before));
+    const applied = await applyPreview(page, url, preview);
+    assert.deepEqual(inputsOf(applied), inputsOf(draft));
+    const op = applied.setups[0].ops[0];
+    assert.deepEqual(op.targets.chains.map(c => c.edges[0]), lips.map(lip => lip.id));
+    const actual = await (await expectOk(await page.request.post(job + '/ops/' + op.id + '/boundary-preview',
+      {data:{targets:op.targets, rev:applied.rev}}))).json();
+    assert.deepEqual(actual.components, shown.components);
+    assert.deepEqual(actual.returns, shown.returns);
+    const {min,max} = applied.setups[0].stockBounds;
+    assert.ok(Math.abs((max[0]-min[0]) - (40*Math.sqrt(3)/2 + 15)) < .001);
+  } finally { await browser.close(); }
+});

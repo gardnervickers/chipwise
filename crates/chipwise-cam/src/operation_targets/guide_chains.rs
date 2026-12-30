@@ -1,6 +1,8 @@
 //! Resolve each authored guide independently. Side, depth, and width come from
 //! the selected geometry or an explicit contour setting.
 mod capsule;
+mod channel;
+pub(super) use channel::drawn_slot;
 mod fins;
 mod placement;
 mod profile;
@@ -25,6 +27,11 @@ pub(super) fn geometry(
         .as_ref()
         .ok_or("Missing guide selections.")?;
     let transform = crate::plan::setup_transform(surface.setup)?;
+    if kind == targets::SLOT
+        && let Some(slot) = channel::picked(operation, surface, &transform)?
+    {
+        return Ok(slot);
+    }
     if kind == targets::SLOT
         && let Some(slots) = fins::from_floor(operation, surface, &transform)
     {
@@ -158,7 +165,7 @@ pub(super) fn geometry(
                     None => slot::open_floor(operation, &guide, surface.setup)?,
                 };
                 let slot = slot.ok_or(
-                    "Pick a complete straight-slot outline, or pick a straight centerline and specify its width and end shapes."
+                    "Pick a complete straight-slot outline, or choose Centerline or Paired rims for a guided slot."
                 )?;
                 if matching.next().is_some() || regions.contains(&slot) {
                     return Err("The selected guides do not identify distinct slots.".into());

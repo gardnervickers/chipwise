@@ -269,7 +269,17 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                 mm("Contact offset", goal.contact_offset_mm),
                 mm("Ridge height", goal.ridge_mm),
             ];
-            let span = if let Some([start, sweep]) = goal.sector_mm {
+            let span = if let Some(sector) = goal.contact_sector {
+                facts.extend([
+                    degrees("Contact start", sector.start_rad),
+                    degrees("Signed sweep", sector.sweep_rad),
+                    degrees(
+                        "Contact end",
+                        (sector.start_rad + sector.sweep_rad).rem_euclid(std::f64::consts::TAU),
+                    ),
+                ]);
+                "Angular sector"
+            } else if let Some([start, sweep]) = goal.sector_mm {
                 facts.extend([
                     degrees("Sector start", start / goal.frame.radius_mm),
                     degrees("Sweep", sweep / goal.frame.radius_mm),
@@ -431,6 +441,7 @@ fn wrapped_radii(
 }
 
 fn holes(group: &HoleIntent) -> Readout {
+    let external = group.cuts.thread_mill.is_some_and(|mill| mill.external);
     let method = match group.cuts.kind {
         HoleKind::SpotDrill => "Spot drill",
         HoleKind::Drilling => "Drill",
@@ -438,6 +449,7 @@ fn holes(group: &HoleIntent) -> Readout {
         HoleKind::Counterbore => "Counterbore",
         HoleKind::Reaming => "Ream",
         HoleKind::Tapping => "Tap",
+        HoleKind::ThreadMill if external => "External thread mill",
         HoleKind::ThreadMill => "Thread mill",
     };
     let mut common = vec![fact("Method", method)];
@@ -447,7 +459,9 @@ fn holes(group: &HoleIntent) -> Readout {
     if group.cuts.axial_stock_mm != 0. {
         common.push(mm("Floor stock", group.cuts.axial_stock_mm));
     }
-    let noun = if group.cuts.kind == HoleKind::SpotDrill {
+    let noun = if external {
+        "boss"
+    } else if group.cuts.kind == HoleKind::SpotDrill {
         "spot"
     } else {
         "hole"
@@ -463,7 +477,17 @@ fn holes(group: &HoleIntent) -> Readout {
         summary.push_str(&format!(" · Ø{} mm", number(first.cut_diameter_mm)));
     }
     let sites = group.sites().map(|(reference, cut)| {
-        let mut facts = vec![mm("Cut diameter", cut.cut_diameter_mm)];
+        let mut facts = vec![mm(
+            if external {
+                "Root diameter"
+            } else {
+                "Cut diameter"
+            },
+            cut.cut_diameter_mm,
+        )];
+        if external && let Some(thread) = cut.hole.thread {
+            facts.push(mm("Major diameter", thread.major_diameter_mm));
+        }
         if cut.hole.diameter_mm != cut.cut_diameter_mm {
             facts.push(mm("Feature diameter", cut.hole.diameter_mm));
         }
@@ -476,7 +500,10 @@ fn holes(group: &HoleIntent) -> Readout {
         if cut.tap_lead_mm > 0. {
             facts.push(mm("Tap lead", cut.tap_lead_mm));
         }
-        facts.push(mm("Mouth Z", reference.mouth_z));
+        facts.push(mm(
+            if external { "Boss top Z" } else { "Mouth Z" },
+            reference.mouth_z,
+        ));
         if let Some(z) = reference.modeled_floor_z {
             facts.push(mm(
                 if cut.hole.through {
@@ -523,7 +550,13 @@ fn holes(group: &HoleIntent) -> Readout {
             .inverse()
             .apply_point(PointIn::new(group.cuts.sites[i].hole.mouth))
             .into_inner();
-        format!("Hole {} · X{} Y{}", i + 1, number(point.x), number(point.y))
+        format!(
+            "{} {} · X{} Y{}",
+            if external { "Boss" } else { "Hole" },
+            i + 1,
+            number(point.x),
+            number(point.y)
+        )
     })
 }
 
@@ -691,6 +724,10 @@ fn chamfer(goal: &ChamferIntent) -> Readout {
 }
 
 fn selection(scope: &Selection) -> Vec<Fact> {
+    slope_selection(scope, None)
+}
+
+fn slope_selection(scope: &Selection, crossover: Option<f64>) -> Vec<Fact> {
     let mut facts = vec![fact(
         "Contact",
         match &scope.target {
@@ -700,7 +737,12 @@ fn selection(scope: &Selection) -> Vec<Fact> {
     )];
     if let Some((low, high)) = scope.slope {
         facts.push(degrees("Minimum slope", low));
-        facts.push(degrees("Maximum slope", high));
+        if let Some(width) = crossover {
+            facts.push(degrees("Crossover starts at", high));
+            facts.push(mm("Maximum crossover", width));
+        } else {
+            facts.push(degrees("Maximum slope", high));
+        }
     }
     if let Some((low, high)) = scope.height {
         if low > f64::MIN {
@@ -737,12 +779,27 @@ fn surface(goal: &SurfaceIntent) -> Readout {
             rows,
         } => {
             facts.push(degrees("Row angle", rows.angle_rad));
-            facts.extend(selection(scope));
+            facts.extend(slope_selection(scope, rows.crossover_mm));
             if let Some(target) = goal.scallop_height_mm {
                 facts.push(mm("Scallop height", target));
                 format!("{} mm maximum stepover", number(rows.stepover_mm))
             } else {
                 format!("{} mm stepover", number(rows.stepover_mm))
+            }
+        }
+        SurfaceFinish::Guided {
+            selection: scope,
+            rows,
+        } => {
+            facts.extend(selection(scope));
+            facts.push(mm("Maximum stepover", rows.stepover_mm));
+            if let Some(target) = goal.scallop_height_mm {
+                facts.push(mm("Scallop height", target));
+            }
+            if rows.closed {
+                "Between two closed rims".into()
+            } else {
+                "Between two open guides".into()
             }
         }
         SurfaceFinish::Waterline {

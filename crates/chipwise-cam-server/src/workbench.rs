@@ -469,6 +469,14 @@ fn shop_sections() -> Value {
             "id": "tools", "label": "Tools", "new": "New tool",
             "list": {"job": "toolLibrary", "store": "tools"}, "title": "T{number} · {name}", "summary": "{description}",
             "write": {"route": "tool"},
+            // A draft is copied only when the operator clicks New tool.
+            // It never enters the shop or bundled inventory automatically.
+            "newByType":{"slot_mill":{
+                "name":"Example slot mill · check dimensions","type":"slot_mill",
+                "diameter":10.,"flutes":4,"flute_length":2.,"neck_diameter":4.,
+                "neck_length":10.,"shank_diameter":10.,"stickout":20.,
+                "overall_length":50.,"holder_diameter":25.,"holder_length":40.
+            }},
             // Tools kept in the shop are not in any job until added to one.
             "store": {"route": "/api/shop/tools/{id}", "fields": shop::TOOL_FIELDS, "title": "{name}",
                 "copy": "Keep in my shop", "add": "Add to this job", "delete": "Remove from the shop",
@@ -480,7 +488,8 @@ fn shop_sections() -> Value {
                     with(text("name","Name"), json!({"wide":true})),
                     with(text("type","Type"), json!({"type":"choice","choices":tool_types})),
                     f("diameter","Diameter","mm"), f("flutes","Flutes",""),
-                    f("flute_length","Flute length","mm"), f("corner_radius","Corner radius","mm"),
+                    with(f("flute_length","Flute length","mm"),json!({"except":["slot_mill"]})),
+                    with(f("corner_radius","Corner radius","mm"),json!({"except":["slot_mill"]})),
                     f("point_angle","Point angle","°"),
                 ]},
                 {"label": "Default cutting recipe", "section":"recipe", "fields": [
@@ -489,6 +498,10 @@ fn shop_sections() -> Value {
                     with(f("plunge","Plunge / ramp","mm/min"),json!({"except":["tap","drill","spot_drill","reamer","thread_mill"]})),
                     with(f("stepdown","Stepdown / peck","mm"),json!({"except":["tap","spot_drill","reamer","thread_mill"]})),
                     with(f("stepover","Stepover","mm"),json!({"except":["tap","drill","spot_drill","reamer","thread_mill"]})),
+                ]},
+                {"label": "Head and neck", "types":["slot_mill"], "fields": [
+                    f("flute_length","Head thickness","mm"),
+                    f("neck_diameter","Neck diameter","mm"), f("neck_length","Length above head","mm"),
                 ]},
                 {"label": "In the holder", "fields": [
                     f("stickout","Stickout","mm"), f("overall_length","Overall length","mm"),
@@ -1116,6 +1129,12 @@ mod tests {
             let id = kind["id"].as_str().unwrap();
             let height = field(SCALLOP_HEIGHT.client);
             let spacing: &[(&str, &str)] = match id {
+                "guided" => {
+                    let step = field("stepover").unwrap();
+                    assert_eq!(step["label"], "Maximum stepover");
+                    assert!(step["presentationWhen"].is_null());
+                    &[]
+                }
                 "parallel" => &[("stepover", "Maximum stepover")],
                 "waterline" => &[
                     ("stepover", "Max flat stepover"),
@@ -1132,7 +1151,14 @@ mod tests {
             assert_eq!(height["editable"], true);
             assert_eq!(height["unit"], "mm");
             assert_eq!(height["numberFormat"], "roundTrip");
-            assert_eq!(height["unsetLabel"], "Fixed spacing");
+            assert_eq!(
+                height["unsetLabel"],
+                if id == "guided" {
+                    "Stepover only"
+                } else {
+                    "Fixed spacing"
+                }
+            );
             assert_eq!(height["native"], SCALLOP_HEIGHT.native);
             assert!(height["default"].is_null());
             assert!(height["visibleWhen"].is_null());
@@ -1414,10 +1440,8 @@ mod tests {
         }
     }
 
-    /// A full-turn rotary finish still plans on the slow ring path, so the
-    /// pane does not offer the choice.
     #[test]
-    fn rotary_finish_does_not_offer_a_full_turn() {
+    fn rotary_finish_offers_explicit_extent_and_direction() {
         let manifest = manifest();
         let finish = manifest["toolpathKinds"]
             .as_array()
@@ -1425,13 +1449,11 @@ mod tests {
             .iter()
             .find(|kind| kind["id"] == chipwise_cam::spec::targets::ROTARY_FINISH)
             .unwrap();
-        let extent = finish["schema"]["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|field| field["key"] == "rotaryExtent")
-            .unwrap();
-        assert_eq!(extent["tier"], "hidden", "{extent}");
+        let fields = finish["schema"]["fields"].as_array().unwrap();
+        for key in ["rotaryExtent", "sectorStart", "sectorEnd", "sectorSense"] {
+            let field = fields.iter().find(|field| field["key"] == key).unwrap();
+            assert_ne!(field["tier"], "hidden", "{field}");
+        }
     }
 
     /// Every listed kind names the command and method it carries out, and
@@ -1730,6 +1752,7 @@ mod tests {
         let mut seen = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             let surface = [
+                OpKind::GuidedFinish,
                 OpKind::ParallelFinish,
                 OpKind::WaterlineFinish,
                 OpKind::ScallopFinish,
@@ -1763,6 +1786,10 @@ mod tests {
                 "{label}"
             );
             for (key, role) in [("finishStart", "start"), ("finishEnd", "end")] {
+                if kind["nativeKind"] == OpKind::GuidedFinish.as_str() {
+                    assert!(field(key).is_none(), "the first guide fixes the start");
+                    continue;
+                }
                 let point = field(key).unwrap();
                 assert_eq!(point["pointRole"], role, "{label}");
                 assert_eq!(point["pick"], "finishPoint", "{label}");
@@ -1880,7 +1907,9 @@ mod tests {
             .filter(|method| method["available"] == true)
             .map(|method| method["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(offered.len(), 23);
+        assert_eq!(offered.len(), 25);
+        assert!(offered.contains("guided"));
+        assert!(offered.contains("groove"));
         assert!(offered.contains(chipwise_cam::spec::adaptive::KIND));
         assert!(offered.contains("contour"));
         assert!(!offered.contains("wallFinish"));

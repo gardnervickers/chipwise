@@ -161,7 +161,11 @@ impl Dimensions {
         } else {
             None
         };
-        let diameter = if thread.is_some() {
+        let diameter = if group["external"] == true {
+            group["minor"]
+                .as_f64()
+                .ok_or("Set the external root diameter.")?
+        } else if thread.is_some() {
             group["start_diameter"]
                 .as_f64()
                 .ok_or("Recognized thread geometry needs a pilot diameter.")?
@@ -173,6 +177,12 @@ impl Dimensions {
                 .zip(floor)
                 .is_none_or(|(selected, exit)| selected <= exit);
         let explicit_tip = point_bottom.or(explicit_number(operation, &params::DEPTH_Z)?);
+        if group["external"] == true && explicit_tip.is_some() {
+            return Err(
+                "Clear the drill tip depth and set the external thread length with Bottom height."
+                    .into(),
+            );
+        }
         // Spotting has no shoulder to put on a selected floor. Like an
         // explicit tip Z, Bottom positions the point directly.
         let explicit_tip = if spot && let Some(bottom) = selected_floor {

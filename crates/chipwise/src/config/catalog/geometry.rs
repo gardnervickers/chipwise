@@ -44,6 +44,9 @@ pub fn field(kind: OpKind, client: &str) -> Value {
             .expect("axial capabilities need an axial geometry role");
         role["modes"] = json!(modes);
         role["scopeLabel"] = json!(label);
+        if capabilities.boss_faces {
+            role["bossFaces"] = json!(true);
+        }
         role["rimEdges"] = json!(capabilities.rim_edges);
         role["heightReferences"] = json!(capabilities.height_references);
         role["conicalFaces"] = json!(capabilities.conical_faces);

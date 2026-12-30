@@ -16,7 +16,11 @@ const PATHS: Record<string, () => JSX.Element> = {
   'wall-pass':() => <><rect x="5" y="5" width="30" height="20" rx="4" /><rect x="2" y="2" width="36" height="26" rx="6" opacity=".35" /></>,
   'floor-pass':() => <path d="M3 8h34M3 13h34M3 18h34M3 23h34" />,
   outline:() => <><path d="M6 6h22l6 6v12H6z" /><path d="M2 2h28l8 8v18H2z" opacity=".35" /></>,
-  groove:() => <><rect x="3" y="11" width="34" height="8" rx="4" /><path d="M7 15h26" /></>,
+  'keyway-symbol':() => <><rect x="3" y="11" width="34" height="8" rx="4" /><path d="M7 15h26" /></>,
+  'guided-rows':() => <>
+    <path d="M3 13C13 -4 27 15 37 3M3 27C13 16 27 31 37 12" opacity=".4" />
+    <path d="M3 17C13 1 27 19 37 6M3 20C13 6 27 23 37 8M3 23C13 11 27 27 37 10" />
+  </>,
   raster:() => <path d="M3 5h34v4H3v4h34v4H3v4h34v4H3" />,
   'level-rings':() => <><ellipse cx="20" cy="15" rx="17" ry="11" /><ellipse cx="20" cy="15" rx="11" ry="7" /><ellipse cx="20" cy="15" rx="5" ry="3" /></>,
   'even-rings':() => <><path d="M4 15c0-9 32-9 32 0s-32 9-32 0" /><path d="M10 15c0-5 20-5 20 0s-20 5-20 0" /><path d="M16 15c0-2 8-2 8 0" /></>,

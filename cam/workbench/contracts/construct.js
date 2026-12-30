@@ -22,7 +22,7 @@ const schemaPart = (manifest, id, key) => manifest.kind(id)?.schema?.[key] ?? ma
 // Picks a person made, as the host counts them (has_explicit_targets).
 export function explicitTargets(targets) {
   const t = targets ?? {};
-  return Boolean(t.faceContours) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains', 'traceGuide', 'face_references', 'edge_references'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
+  return Boolean(t.faceContours) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains', 'traceGuide', 'slotGuides', 'face_references', 'edge_references'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
     || t.axial?.mode === 'all'
     || t.axial?.mode === 'diameterRange' && Number.isFinite(t.axial.range?.min) && Number.isFinite(t.axial.range?.max)
     || t.axial?.mode === 'points' && Boolean(t.axial.points?.length);
@@ -32,7 +32,7 @@ export function explicitTargets(targets) {
 // outline and hole-containment limits.
 function withoutSelection(targets) {
   const {faces, faceSetSizes, edges, features, face_references, edge_references, chains,
-    faceContours, traceGuide, chainSource, chainUses, openClosure, swarf, axial, filter, whole, empty, ...rest} = targets ?? {};
+    faceContours, traceGuide, slotGuides, chainSource, chainUses, openClosure, swarf, axial, filter, whole, empty, ...rest} = targets ?? {};
   if (axial?.containment?.length) rest.axial = {mode:'faces', containment:axial.containment};
   return rest;
 }
@@ -136,7 +136,7 @@ export function geometryWords(targets, {compact = false, linkedChains = 0} = {})
   const linked = typeof t.chainSource === 'string';
   return [
     [n('features'), 'features'], [sets, compact ? 'sets' : 'face sets'], [n('edges'), 'edges'],
-    [n('chains'), 'chains'], [size - Number(closed), compact ? 'pts' : 'guide points'],
+    [n('slotGuides'), 'XY guides'], [n('chains'), 'chains'], [size - Number(closed), compact ? 'pts' : 'guide points'],
     [linked ? linkedChains : 0, compact ? 'chains' : 'linked chains'],
   ].filter(([k]) => k > 0).map(([k, w]) => `${k} ${k === 1 ? w.slice(0, -1) : w}`)
     .concat(t.faceContours ? ['Face Contours'] : [], linked && !linkedChains ? ['Linked chains'] : []).join(' · ');
@@ -285,7 +285,7 @@ export function changeOffer(manifest, op, choice, features = [], scoped = op.tar
   const fit = chains.filter((c) => keepAxial ? axialRole.rimEdges : chainKinds.includes(c.closed ? 'closed' : 'open'));
   for (const c of chains) if (!fit.includes(c)) drop(c.closed ? 'Closed chain' : 'Open chain');
   if (fit.length) targets.chains = fit; else delete targets.chains;
-  if (targets.swarf && (!guideRoles(t).length || fit.length !== guideRoles(t).length)) {
+  if (targets.swarf && (primaryRole(t)?.purpose !== 'flank' || fit.length !== guideRoles(t).length)) {
     drop('Guide synchronization');
     delete targets.swarf;
   }

@@ -201,9 +201,11 @@ fn read_job_with_draft(
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
     let input = prepare_job(part, filename, job)?;
+    input.check_step_frame(part)?;
+    let target = bodies::machined(part, &input.bodies)?;
     chipwise::plan::plan_with_machine(
         &mut Planner::default(),
-        part,
+        target.as_ref().unwrap_or(part),
         || input.clone(),
         sessions::application_registry(),
         &Default::default(),

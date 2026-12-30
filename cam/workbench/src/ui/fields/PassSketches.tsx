@@ -60,6 +60,15 @@ export const passSketches = {
     {span(233,22,233,44)}{span(233,44,233,66)}{note(148,17,'Stepdown')}
     {line('M82 34V44H142V66H203V88H266')}
   </>),
+  fineStepUp: () => sketch(<>
+    {part('M18 93H55L217 25H265V109H18Z')}
+    {stock('M55 25H217L55 93Z')}
+    {line('M55 93V72H105V50H157V28H210',blue,2)}
+    {arrow(34,84,34,42)}
+    {guide('M109 72H237M160 50H237')}
+    {span(225,50,225,72)}
+    {note(219,94,'Fine spacing')}
+  </>),
   rowSpacing: () => sketch(<>
     {tool(67,55,39,grey)}{tool(122,55,39)}
     {guide('M67 55V106M122 55V106')}{span(67,102,122,102)}

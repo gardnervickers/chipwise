@@ -74,8 +74,10 @@ export function opGroups(op: any) {
   }
   const chains = chainsFor(op);
   const lastContext = op.status === 'planning' && previous?.kind === op.kind ? previous.inspectorContext : undefined;
+  const sketches = op.targets?.slotGuides ?? [];
+  const isLoop = (rows: number[][]) => rows.length > 2 && rows[0][0] === rows.at(-1)![0] && rows[0][1] === rows.at(-1)![1];
   const context = {...(op.inspectorContext ?? lastContext),
-    kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
+    kind:op.kind, openChain:chains.some((c: any) => !c.closed) || sketches.some((g:number[][]) => !isLoop(g)), closedChain:chains.some((c: any) => c.closed)};
   // A selected guide can be edited before the server classifies the contour.
   if (chainRole(t)?.contourSide && op.targets?.chains?.length && !context.contourMode) {
     context.contourMode = 'profile';
@@ -107,7 +109,7 @@ export function toolpathFieldWarnings(fields: any[], values: Record<string, any>
 export function needsTargets(op: any, hasPicks: boolean) {
   const {t} = targetSpec(op);
   const pickable = Boolean(t?.featureKinds?.length || t?.faces?.length || t?.edges?.length);
-  return Boolean(!hasPicks && !chainsFor(op).length && t && op.status !== 'generated' && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable));
+  return Boolean(!hasPicks && !op.targets?.slotGuides?.length && !chainsFor(op).length && t && op.status !== 'generated' && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable));
 }
 
 // The open tab of the open toolpath, kept per toolpath.

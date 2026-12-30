@@ -674,6 +674,7 @@ dependencies = [
  "chipwise-geom",
  "chipwise-stockview",
  "chipwise-toolpath",
+ "chipwise-trig",
  "rayon",
  "serde",
 ]
