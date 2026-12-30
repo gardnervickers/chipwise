@@ -87,6 +87,19 @@ impl Context<'_> {
         joined: &[super::Node],
         at: &Location,
     ) -> Result<(), LoweringError> {
+        // Fixed-axis lowering approximates the rise and short join by
+        // their chord. Validate its complete envelope before consuming
+        // the command. The controller and replay see only actual motion.
+        if movement.tag.axial_rise.as_ref().is_some_and(|rise| {
+            !joined.is_empty()
+                || start.pose.axis != end.pose.axis
+                || start.pose.tip != curve.start()
+                || end.pose.tip != curve.end()
+                || rise.distance(movement, start.pose.axis).is_none()
+                || rise.join_bound_mm() > self.options.tolerance.share(ToleranceStage::Orientation)
+        }) {
+            return Err(LoweringError::OrientationTolerance { at: at.clone() });
+        }
         let flags = MoveFlags {
             singular_hold: start.singular || end.singular,
             ..MoveFlags::default()
@@ -620,7 +633,10 @@ impl Context<'_> {
                 index: at.index,
             },
             stations: Box::default(),
-            tag: movement.tag.cloned(),
+            tag: movement.tag.cloned().map(|mut tag| {
+                tag.axial_rise = None;
+                tag
+            }),
             flags: MoveFlags {
                 rate_limited: (feed_per_minute.is_some()
                     || self.machine.machine().max_rapid_mm_min.is_some())

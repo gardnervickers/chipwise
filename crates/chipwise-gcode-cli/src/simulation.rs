@@ -5,7 +5,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use chipwise_finding::Finding;
+use chipwise_finding::{Body, Class, Finding};
 use chipwise_gcode::contract::MachineConfig;
 use chipwise_kinematics::{IDENTITY, for_machine};
 use chipwise_tools::Machine;
@@ -13,7 +13,11 @@ use chipwise_tools::Machine;
 use crate::alignment::{Operation, match_operations};
 use chipwise_dexel::{
     part::PartMesh,
-    stock::{Settings, StockShape, StockTransfer},
+    stock::{
+        Settings, StockShape, StockTransfer,
+        proof::{Prefix, Reason},
+        seed,
+    },
     tool::Tool,
 };
 use chipwise_sim::{
@@ -21,7 +25,11 @@ use chipwise_sim::{
     playback,
     verdict::{RemovalAuthorization, Simulation, simulate_with_transfer_and_removal_until},
 };
-use chipwise_verify::{Context, motion_findings, stock_findings};
+use chipwise_verify::{
+    Context,
+    continuous::{StockAudit, verify_and_advance},
+    motion_findings, stock_findings, stops_decoding,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -119,6 +127,8 @@ pub fn simulate_program(
 pub(crate) struct ReplayOptions<'a> {
     pub(crate) operations: Option<&'a [Operation]>,
     pub(crate) transfer: Option<StockTransfer<'a>>,
+    /// Inherited continuous history in this setup, independent of the rays.
+    pub(crate) incoming: Option<Prefix>,
     pub(crate) finish_tolerance: f64,
     pub(crate) mesh_deflection: f64,
     pub(crate) timeline: bool,
@@ -134,6 +144,7 @@ impl Default for ReplayOptions<'_> {
         Self {
             operations: None,
             transfer: None,
+            incoming: None,
             finish_tolerance: chipwise_cam::DEFAULT_FINISH_TOLERANCE_MM,
             mesh_deflection: 0.0,
             timeline: true,
@@ -144,13 +155,18 @@ impl Default for ReplayOptions<'_> {
     }
 }
 
+pub(crate) struct Replayed {
+    pub stock: Simulation,
+    pub prefix: Option<Prefix>,
+}
+
 pub(crate) fn replay(
     source: &str,
     profile: &Machine,
     input: Input,
     part: Option<&Path>,
     options: ReplayOptions<'_>,
-) -> Result<(Value, bool, Simulation), String> {
+) -> Result<(Value, bool, Replayed), String> {
     let op_comments = numbered_comment_operations(source);
     let removal = options
         .operations
@@ -254,6 +270,11 @@ pub(crate) fn replay(
         finish_tolerance: input.finish_tolerance.unwrap_or(options.finish_tolerance),
         spacing: input.spacing,
     };
+    let incoming = if options.transfer.is_some() {
+        options.incoming
+    } else {
+        seed::shape(stock_shape)
+    };
     let stock = simulate_with_transfer_and_removal_until(
         machine.as_ref(),
         &motion.moves,
@@ -277,7 +298,30 @@ pub(crate) fn replay(
         excess: true,
     };
     let mut findings = motion_findings(&motion, &context);
+    let complete = !findings
+        .iter()
+        .any(|f| f.blocks_post() || stops_decoding(f));
     findings.extend(stock_findings(&stock, &context));
+    let (audit, prefix) = match incoming {
+        Some(seed) => verify_and_advance(
+            seed,
+            machine.as_ref(),
+            &motion.moves,
+            &tools,
+            &AtomicBool::new(false),
+        )
+        .map_err(|e| e.to_string())?,
+        None => (
+            StockAudit::unavailable(motion.moves.len(), Reason::History),
+            None,
+        ),
+    };
+    audit.extend_findings(&motion.moves, &context, &mut findings);
+    let prefix = prefix.filter(|_| complete);
+    let contacts = findings
+        .iter()
+        .filter(|f| f.class == Class::Collision && f.body == Some(Body::Stock))
+        .count();
     if let Some(check) = &options.fixtures {
         let ids: Option<Vec<&str>> = options
             .operations
@@ -298,13 +342,20 @@ pub(crate) fn replay(
     let summary = stock.summary;
     let mut report = json!({
         "source":"posted","total":motion.total,"timing":motion.timing,
+        "continuousStock":{
+            "model":"nominalCommanded", "checked":audit.checked,
+            "contacts":audit.contacts,"unresolved":audit.unresolved, "retraces":audit.retraces,
+            "landings":audit.landings, "levelFeeds":audit.level_feeds, "withdrawals":audit.withdrawals,
+            "clear":complete && audit.is_clear(),
+        },
         "summary":{"remainingMm3":summary.remaining_mm3, "leftoverMaxMm":summary.leftover_max_mm,
             "leftoverInScopeMaxMm":summary.leftover_max_mm, "gougeMaxMm":summary.gouge_max_mm,
-            "authorizedGougeMaxMm":summary.authorized_gouge_max_mm, "collisions":summary.collisions,
+            "authorizedGougeMaxMm":summary.authorized_gouge_max_mm, "collisions":contacts, "sampledCollisions":summary.collisions,
             "maxTipFeedRatio":motion.max_tip_feed_ratio,"windingTurns":motion.winding_turns(),
             "windingTurnsByAxis":motion.winding_turns_by_axis},
         "problems":problems,
     });
+    let stock = Replayed { stock, prefix };
     if !options.timeline {
         return Ok((report, errors, stock));
     }
@@ -485,5 +536,52 @@ fn read_stl(bytes: &[u8], face_ids: Option<&[usize]>) -> Result<PartMesh, String
     match face_ids {
         Some(ids) => PartMesh::with_face_ids(vertices, triangles, ids.to_vec()),
         None => PartMesh::new(vertices, triangles),
+    }
+}
+
+#[cfg(test)]
+mod continuous_tests {
+    use super::*;
+
+    #[test]
+    fn independent_program_reports_nominal_contact_and_a_real_clear_control() {
+        let input: Input = serde_json::from_value(json!({
+            "min": [-1.,-1.,-0.1], "max":[1.,1.,0.],
+            "initial":[-2., 0., 2.], "spacing":0.1,
+            "tools":[{
+                "id":"m", "number":1, "name":"End mill", "kind":"flat_endmill",
+                "material":"carbide","units":"mm",
+                "geometry":{"diameter":1.0,"flute_length":3.0,"shank_diameter":1.0},
+                "stickout":5.0,"source":{"format":"chipwise"}
+            }]
+        }))
+        .unwrap();
+        let machine = read_profile(Path::new("pm728vt")).unwrap();
+        let run = |z| {
+            let source = format!("G21 G90 G54 G17 G61.1\nT1 M6\nG0 Z{z}\nG0 X2\nM30\n");
+            replay(
+                &source,
+                &machine,
+                input.clone(),
+                None,
+                ReplayOptions::default(),
+            )
+            .unwrap()
+        };
+        let (report, failed, _) = run(0.1);
+        assert!(!failed, "{report}");
+        assert_eq!(report["continuousStock"]["clear"], true, "{report}");
+        let (report, failed, _) = run(-0.0005);
+        assert!(failed, "{report}");
+        assert_eq!(report["continuousStock"]["contacts"], 1, "{report}");
+        assert_eq!(report["summary"]["sampledCollisions"], 0, "{report}");
+        assert_eq!(report["summary"]["collisions"], 1, "{report}");
+        assert!(
+            report["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "replay.rapid_into_stock" && f["line"] == 4)
+        );
     }
 }

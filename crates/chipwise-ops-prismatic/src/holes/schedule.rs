@@ -3,7 +3,7 @@
 //! withdrawal stops at R and re-enters short of the previous bottom.
 use chipwise_camcore::pipeline::{OpInput, PlanEnv, PlanError, Stage};
 use chipwise_geom::{Curve3, Point3};
-use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, Span};
+use chipwise_toolpath::{DrillStations, Feed, Move, MoveKind, MoveTag, Span};
 
 use super::{HoleKind, Holes, ResolvedHoles, invalid};
 
@@ -98,7 +98,14 @@ impl DrillSchedule {
         if !self.explicit() {
             return Ok(spans);
         }
-        let mut remaining = 100_000;
+        let mut remaining = 100_000u32;
+        // The unsplit schedule uses at most two feed and two return
+        // legs per peck. Keep the same total limit for segmented returns.
+        let mut remaining_legs = 4 * remaining;
+        let work = env
+            .admissible
+            .machine()
+            .map_or(chipwise_geom::array::IDENTITY, |m| m.setup.work_from_part);
         for span in &mut spans {
             let Span::Cycle { axis, cycle, holes } = span else {
                 continue; // Preserve separately certified transfers.
@@ -142,6 +149,7 @@ impl DrillSchedule {
                 }
                 let initial = cycle.peck.unwrap_or(hole.depth);
                 let backoff = (0.5 * initial).min(0.254);
+                let mut strokes = Vec::new();
                 let mut depth = 0.;
                 let mut start = 0.;
                 let mut count = 0;
@@ -168,14 +176,14 @@ impl DrillSchedule {
                     // A lift can cross the band in either direction. Reapply
                     // the feed at the same physical depth on every descent.
                     if start < transition && transition < depth {
-                        leg(point(transition), MoveKind::Plunge, cycle.feed, false);
+                        strokes.push((transition, MoveKind::Plunge, cycle.feed, false));
                     }
                     let feed = if depth > transition {
                         last_feed
                     } else {
                         cycle.feed
                     };
-                    leg(point(depth), MoveKind::Plunge, feed, false);
+                    strokes.push((depth, MoveKind::Plunge, feed, false));
                     if depth == hole.depth {
                         break;
                     }
@@ -186,15 +194,38 @@ impl DrillSchedule {
                         count % self.full_retract_every == 0
                     };
                     if full {
-                        leg(hole.top, MoveKind::Retract, Feed::Rapid, true);
+                        strokes.push((0., MoveKind::Retract, Feed::Rapid, true));
                         start = depth - backoff;
-                        leg(point(start), MoveKind::Rapid, Feed::Rapid, true);
+                        strokes.push((start, MoveKind::Rapid, Feed::Rapid, true));
                     } else {
                         start = depth - cycle.lift.unwrap_or(backoff);
-                        leg(point(start), MoveKind::Retract, Feed::Rapid, true);
+                        strokes.push((start, MoveKind::Retract, Feed::Rapid, true));
                     }
                 }
-                leg(home, MoveKind::Retract, Feed::Rapid, false);
+                // Split the original plunges too. For example, the return
+                // from full depth may span a change of breakthrough feed
+                // or a re-entry after a reducing peck.
+                strokes.push((-hole.retract, MoveKind::Retract, Feed::Rapid, false));
+                let stations = DrillStations::new(
+                    *axis,
+                    work,
+                    strokes
+                        .windows(2)
+                        .filter(|p| p[1].1 == MoveKind::Plunge)
+                        .map(|p| p[0].0),
+                );
+                let mut from = 0.;
+                for (to, kind, feed, chips) in strokes {
+                    for d in stations.to(from, to) {
+                        env.cancellation.check(&job.op, Stage::Pattern)?;
+                        remaining_legs = remaining_legs.checked_sub(1).ok_or_else(|| {
+                            err("Drill schedule exceeds 400000 stroke segments per operation.")
+                        })?;
+                        let retracing = stations.returns_in_bore(kind, d);
+                        leg(point(d), kind, feed, chips || retracing);
+                    }
+                    from = to;
+                }
                 previous = Some(home);
             }
             *span = Span::ConstantAxis { axis: *axis, moves };

@@ -88,7 +88,8 @@ pub enum Span {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Move {
-    /// Line, arc or helix traced by the tip.
+    /// Line, arc or helix traced by the tip. An explicit [AxialRise]
+    /// uses this line's endpoints with the two-stage law below.
     pub curve: Curve3,
     /// Machining intent.
     pub kind: MoveKind,
@@ -194,13 +195,94 @@ pub struct MoveTag {
     /// Controller wear compensation transition executed on this lead move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<CompensationChange>,
-    /// Axial withdrawal or fed return for chip evacuation.
+    /// Chip evacuation or a drill return along earlier plunge stations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chip_clearance: bool,
+    /// Exact axial travel followed by a checked high-station join.
+    /// Only for uncompensated, fixed-axis linear feed retracts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial_rise: Option<Box<AxialRise>>,
     /// The linker checked this linear rapid against the fixed scene and the
     /// whole assembly sweep against in-process stock with execution margin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rapid_clearance_certified: bool,
+}
+
+/// Positive feed along the locked spindle axis followed by a straight
+/// join to the stored high station. The join accommodates coordinate
+/// representation only. It must be clear of stock in its entirety.
+/// This is a motion law, never evidence of clearance. A post may approximate
+/// it within its own error budget. Check the resulting commands independently.
+///
+/// Bind the defining poses bit for bit so that editing either
+/// endpoint or the direction invalidates the command, including on import.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxialRise {
+    from: Point3,
+    axis: Vec3,
+    to: Point3,
+}
+
+impl PartialEq for AxialRise {
+    fn eq(&self, other: &Self) -> bool {
+        let bits = |p: Point3| p.to_array().map(f64::to_bits);
+        bits(self.from) == bits(other.from)
+            && bits(self.axis) == bits(other.axis)
+            && bits(self.to) == bits(other.to)
+    }
+}
+impl Eq for AxialRise {}
+
+impl AxialRise {
+    /// Construct from a producer's axial command and rounded high station.
+    /// The axial distance is the positive projection onto the spindle.
+    /// A lateral travel must use an ordinary line.
+    pub fn new(from: Point3, to: Point3, axis: Unit3) -> Option<Self> {
+        let n = axis.get();
+        let delta = to - from;
+        let signed = delta.dot(n) / n.length_squared();
+        let limit = 64. * f64::EPSILON * from.abs().max(to.abs()).max_element().max(1.);
+        if !from.is_finite()
+            || !to.is_finite()
+            || !signed.is_finite()
+            || signed <= 0.
+            || (delta - n * signed).length() > limit
+        {
+            return None;
+        }
+        Some(Self { from, axis: n, to })
+    }
+
+    /// Outward bound in mm on the join and deviation of the axis
+    /// segment from the stored chord, including projection arithmetic.
+    /// Construction limits the computed residual to 64 eps times the
+    /// coordinate scale. This also covers subtraction, normalization of
+    /// the unit axis and the three-term projection on the same scale.
+    pub fn join_bound_mm(&self) -> f64 {
+        let scale = self.from.abs().max(self.to.abs()).max_element().max(1.);
+        (128. * f64::EPSILON * scale).next_up()
+    }
+
+    /// Validate the complete command and recover its rise in mm. The
+    /// nominal axis segment starts at the line origin, ends after this
+    /// distance along the unit direction, then joins the line destination.
+    pub fn distance(&self, motion: &Move, axis: Unit3) -> Option<f64> {
+        let Curve3::Line { from, to } = motion.curve else {
+            return None;
+        };
+        if motion.kind != MoveKind::Retract
+            || !matches!(motion.feed, Feed::PerMinute(f) if f.is_finite() && f>0.)
+            || motion.tag.compensation != CompensationSide::Off
+            || motion.tag.wear.is_some()
+            || motion.tag.chip_clearance
+            || motion.tag.rapid_clearance_certified
+            || Self::new(from, to, axis)? != *self
+        {
+            return None;
+        }
+        Some((to - from).dot(axis.get()) / axis.get().length())
+    }
 }
 
 /// Maximum absolute radial wear correction supported by checked contour leads, in mm.
@@ -246,6 +328,55 @@ pub struct Contact {
     pub point: Point3,
     /// Outward unit surface normal.
     pub normal: Unit3,
+}
+
+/// Axial stations required for a drill's return to follow the same
+/// controller words as the plunge. Depth is positive into the hole, zero
+/// at R. Build one list for the whole hole, before expanding the pecks.
+pub struct DrillStations(Vec<f64>);
+
+impl DrillStations {
+    /// A principal work axis already moves along one word and may use a
+    /// canned cycle. Otherwise independently rounded XYZ destinations
+    /// need not be collinear. Keep R, all re-entry depths and feed changes
+    /// on every crossing, including the plunge which first cuts each one.
+    /// This chooses a subdivision only. Always check the decoded path.
+    pub fn new(
+        axis: Unit3,
+        work_from_part: [f64; 16],
+        feed_starts: impl IntoIterator<Item = f64>,
+    ) -> Self {
+        let n = axis.get().to_array();
+        let work: [f64; 3] = std::array::from_fn(|i| {
+            let m = &work_from_part[i * 4..];
+            chipwise_geom::array::dot([m[0], m[1], m[2]], n)
+        });
+        let [x, y, z] = work.map(f64::abs);
+        if chipwise_trig::hypot(x.min(y), z.min(x.max(y))) <= 1e-10 {
+            return Self(Vec::new());
+        }
+        let mut stops = vec![0.];
+        stops.extend(feed_starts);
+        stops.sort_unstable_by(f64::total_cmp);
+        stops.dedup();
+        Self(stops)
+    }
+
+    /// Identify an expanded return inside the hole for independent
+    /// replay. A withdrawal above R gets no credit from this tag.
+    pub fn returns_in_bore(&self, kind: MoveKind, depth: f64) -> bool {
+        !self.0.is_empty() && kind == MoveKind::Retract && depth >= 0.
+    }
+
+    /// In travel order, excluding the start and including the destination.
+    /// The caller limits total emitted legs, including repeated returns.
+    pub fn to(&self, from: f64, to: f64) -> impl Iterator<Item = f64> + '_ {
+        let lo = self.0.partition_point(|d| *d <= from.min(to));
+        let hi = self.0.partition_point(|d| *d < from.max(to));
+        (lo..hi)
+            .map(move |i| self.0[if from < to { i } else { hi - 1 - (i - lo) }])
+            .chain(std::iter::once(to))
+    }
 }
 
 /// Shared parameters for a fixed part-frame tool axis and one or more holes.
@@ -565,7 +696,11 @@ impl Toolpath {
             match span {
                 Span::ConstantAxis { moves, .. } => {
                     for motion in moves {
-                        bounds = bounds.union(&motion.curve.bounds());
+                        let mut envelope = motion.curve.bounds();
+                        if let Some(rise) = &motion.tag.axial_rise {
+                            envelope = envelope.expanded(rise.join_bound_mm());
+                        }
+                        bounds = bounds.union(&envelope);
                     }
                 }
                 Span::Spline { curve, .. } => bounds = bounds.union(&curve.bounds()),

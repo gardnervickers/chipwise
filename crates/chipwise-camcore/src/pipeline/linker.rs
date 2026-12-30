@@ -679,7 +679,7 @@ fn link_direct(
     audit: CutAudit,
 ) -> Result<Vec<Span>, PlanError> {
     let include_fixture_support = passes.iter().any(ResolvedPass::has_fixture_split);
-    with_direct(
+    let spans = with_direct(
         job,
         env,
         env.stock_bounds(),
@@ -729,7 +729,33 @@ fn link_direct(
             }
             Ok(linker.spans)
         },
-    )
+    )?;
+    // This reference implementation can also be called outside the
+    // pipeline. Its plane and support estimates cannot approve motion.
+    let Some(stock) = env.stock else {
+        if env
+            .scene
+            .obstacles()
+            .any(|body| body.kind == chipwise_contact::ObstacleKind::Stock)
+        {
+            return Err(PlanError::new(
+                &job.op,
+                Stage::Linking,
+                None,
+                PlanErrorKind::CollisionUnresolved,
+                "A stock obstacle needs its incoming stock view.",
+            ));
+        }
+        return Ok(spans);
+    };
+    let path = Toolpath {
+        op: job.op.clone(),
+        tool: job.tool.clone(),
+        spans,
+        tolerance: Default::default(),
+    };
+    crate::link::certify_stock_path(stock, env.assembly, &path, env.tolerance, &env.cancellation)?;
+    Ok(path.spans)
 }
 
 struct Direct<'a, 'job, 'env> {
@@ -991,7 +1017,21 @@ impl Direct<'_, '_, '_> {
     ) -> Result<(), PlanError> {
         stats::link_candidate();
         self.checked(from, to)?;
-        self.line(from, to, kind, tag);
+        let mut tag = tag.clone();
+        if kind == MoveKind::Retract
+            && from
+                .axis
+                .get()
+                .to_array()
+                .into_iter()
+                .filter(|&v| v != 0.)
+                .count()
+                > 1
+        {
+            tag.axial_rise =
+                chipwise_toolpath::AxialRise::new(from.tip, to.tip, from.axis).map(Box::new);
+        }
+        self.line(from, to, kind, &tag);
         Ok(())
     }
 

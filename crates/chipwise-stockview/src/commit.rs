@@ -8,7 +8,7 @@ use chipwise_cutter::Assembly;
 use chipwise_dexel::{
     stock::{
         Collision, PoseMove, Settings, StockShape,
-        planning::{self, CutTiles, OrientedBox, PlanningStock, ProfileSlab},
+        planning::{self, CutTiles, PlanningStock},
     },
     tool::{Component, RevolvedTool},
 };
@@ -56,6 +56,21 @@ pub struct CommitOptions {
     pub rapid_mm_min: f64,
     pub rotation_deg_min: f64,
     pub spindle_rpm: Option<f64>,
+}
+
+/// A compensation command changes the tool-centre law. Without a bound
+/// for the controller's actual transition, the nominal cut only contributes
+/// to the sampled replay, never to a proof of removal.
+fn uncompensated(path: &Toolpath) -> bool {
+    let unshifted = |tag: &chipwise_toolpath::MoveTag| {
+        tag.compensation == chipwise_toolpath::CompensationSide::Off && tag.wear.is_none()
+    };
+    path.spans.iter().all(|span| match span {
+        Span::ConstantAxis { moves, .. } => moves.iter().all(|m| unshifted(&m.tag)),
+        Span::Simultaneous { samples, .. } => samples.iter().all(|p| unshifted(&p.tag)),
+        Span::Spline { tag, .. } => unshifted(tag),
+        _ => true,
+    })
 }
 
 impl Default for CommitOptions {
@@ -832,63 +847,51 @@ impl DexelStock {
         self.apply_with_replay(path, tools, options, true, None, None)
     }
 
-    /// A shoulder whose role differs from its adjacent side must stay
-    /// clear. Only replay a prefix if the incoming snapshot cannot prove
-    /// this. Each motion must pass before it can contribute any removal.
+    /// A shoulder with a different role from its supporting side can
+    /// disappear in the ray slabs. The full revolved meridian retains it.
+    /// Test non-cutting bands before crediting removal from each stroke.
+    /// The ordinary ray sweep still reports cutter contacts on original items.
     fn check_shoulders(
         &self,
         path: &Toolpath,
         assembly: &Assembly,
-        poses: &[PoseMove],
-        tools: &BTreeMap<u32, Vec<ProfileSlab>>,
-        cutting_inset: Option<f64>,
+        replay: &Replay,
+        post: f64,
     ) -> Result<()> {
-        let shoulders = ambiguous_shoulders(assembly);
-        if shoulders.is_empty() {
+        use crate::{
+            motion::StockMotion,
+            proof::{Budget, Clearance, Policy},
+        };
+        if !ambiguous_shoulder(assembly) {
             return Ok(());
         }
         let blocked = || StockError::UnsupportedProfile {
             tool: path.tool.clone(),
-            detail: concat!(
-                "A tool shoulder may touch stock and the simulator cannot ",
-                "distinguish its cutting role from the adjacent side"
-            )
-            .into(),
+            detail: "Cannot prove clearance of the tool shoulder against stock.".into(),
         };
-        let mut previous = None;
-        let mut first = 0;
-        for (index, pose) in poses.iter().enumerate() {
-            let clear = |stock: &PlanningStock| {
-                shoulders.iter().all(|&(height, radius)| {
-                    let bounds = shoulder_bounds(pose, height, radius);
-                    stock.excludes_box(bounds.min.to_array(), bounds.max.to_array())
-                        || shoulder_plate(pose, height, radius)
-                            .is_some_and(|plate| stock.excludes_oriented_box(plate))
-                })
-            };
-            let stock = previous.as_ref().unwrap_or(&self.state.sim);
-            if clear(stock) {
-                continue;
-            }
-            if index == first {
+        let mut branch = StockMotion::new(self, assembly).map_err(|_| blocked())?;
+        let mut budget = Budget::new(32_000_000, 32 * 1024 * 1024, &|| false);
+        let credit = uncompensated(path);
+        let policy = Policy {
+            cutter_gap: 0.,
+            body_gap: 0.,
+            allow_retrace: false,
+        };
+        for m in &replay.moves {
+            // Check only the body here, independently of the cutting edge's
+            // permission to enter stock. Never credit removal by a transit.
+            let decision = branch.advance(
+                m.ends[0],
+                m.ends[1],
+                true,
+                credit && m.kind.is_cutting(),
+                replay.chord_bound + post,
+                policy,
+                &mut budget,
+            );
+            if !matches!(decision, Ok(Clearance::Clear)) {
                 return Err(blocked());
             }
-            // Keep this proof private. The authoritative sweep below still
-            // replays every move once and reports contacts on original items.
-            let prefix = planning::sweep_prepared_with_cutting_inset(
-                &poses[first..index],
-                shape(self.state.blank),
-                tools,
-                self.state.settings,
-                stock,
-                cutting_inset,
-            )
-            .map_err(StockError::Simulation)?;
-            if !prefix.collisions.is_empty() || !clear(&prefix.stock) {
-                return Err(blocked());
-            }
-            previous = Some(prefix.stock);
-            first = index;
         }
         Ok(())
     }
@@ -920,7 +923,7 @@ impl DexelStock {
         let state = if replay.moves.is_empty() {
             self.state.clone()
         } else {
-            let (slabs, bound) = timed("profile preparation", || {
+            let bound = timed("profile preparation", || {
                 slabs(
                     assembly,
                     // The replay profile has a fixed chord bound. It must
@@ -935,8 +938,6 @@ impl DexelStock {
                 detail,
             })?;
             profile_bound_mm = bound;
-            let cutting_inset = (!path.uses_wear_compensation())
-                .then(|| replay.chord_bound + bound + options.budget.share(ToleranceStage::Post));
             if self
                 .cache
                 .plane_tiles
@@ -946,54 +947,37 @@ impl DexelStock {
                 self.state.sim.track_plane_tiles();
             }
             let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
-            let slabs = BTreeMap::from([(1, slabs)]);
-            self.check_shoulders(path, assembly, &poses, &slabs, cutting_inset)?;
+            self.check_shoulders(
+                path,
+                assembly,
+                &replay,
+                options.budget.share(ToleranceStage::Post),
+            )?;
+            // Preserve the exact assembled meridian and ordered commands,
+            // even on a tile hit or when adopting an audited ray transition.
+            let motion_error = uncompensated(path).then(|| {
+                [
+                    replay.chord_bound,
+                    options.budget.share(ToleranceStage::Post),
+                ]
+            });
             let result = timed("sweep", || {
-                let shape = shape(self.state.blank);
-                if let Some((audited, adopted)) = audited {
-                    let result = planning::sweep_prepared_from(
-                        &poses,
-                        shape,
-                        &slabs,
-                        self.state.settings,
-                        &self.state.sim,
-                        cutting_inset,
-                        tiles,
-                        audited,
-                    );
-                    *adopted = result.as_ref().map_or(0, |result| result.adopted);
-                    result
-                } else if let Some(tiles) = tiles {
-                    planning::sweep_prepared_reusing(
-                        &poses,
-                        shape,
-                        &slabs,
-                        self.state.settings,
-                        &self.state.sim,
-                        cutting_inset,
-                        tiles,
-                    )
-                } else if prepared {
-                    planning::sweep_prepared_with_cutting_inset(
-                        &poses,
-                        shape,
-                        &slabs,
-                        self.state.settings,
-                        &self.state.sim,
-                        cutting_inset,
-                    )
-                } else {
-                    planning::sweep_with_cutting_inset(
-                        &poses,
-                        shape,
-                        &slabs,
-                        self.state.settings,
-                        Some(&self.state.sim),
-                        cutting_inset,
-                    )
-                }
+                planning::sweep_assembly(
+                    &poses,
+                    shape(self.state.blank),
+                    assembly,
+                    self.state.settings,
+                    &self.state.sim,
+                    motion_error,
+                    prepared,
+                    tiles,
+                    audited.as_ref().map(|(stock, _)| *stock),
+                )
             })
             .map_err(StockError::Simulation)?;
+            if let Some((_, adopted)) = audited {
+                *adopted = result.adopted;
+            }
             if let Some((charts, changes)) = self
                 .cache
                 .plane_tiles
@@ -1084,6 +1068,10 @@ fn boundary_mesh(
 }
 
 impl StockModel for DexelStock {
+    fn continuous_stock_native(&self) -> Option<crate::proof::Prefix> {
+        self.state.sim.proof().cloned()
+    }
+
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
     }
@@ -1308,7 +1296,7 @@ impl StockModel for DexelStock {
     }
 }
 
-fn shape(blank: StockBlank) -> StockShape {
+pub(crate) fn shape(blank: StockBlank) -> StockShape {
     match blank {
         StockBlank::Box(bounds) => StockShape::Box {
             min: bounds.min.to_array(),
@@ -1408,7 +1396,64 @@ pub fn lowered(
     axis_lever: f64,
 ) -> Result<Lowered> {
     let replay = lower(path, options, start_s, spindle_rpm, 0, axis_lever)?;
-    Ok(Lowered {
+    Ok(as_lowered(&replay))
+}
+
+/// Lower a provider's commit once and advance the continuous evidence for
+/// those same part-frame moves. Use [crate::StockView::continuous_stock] on
+/// an [AnalyticStock] for a known solid box or bar at creation. An enclosing
+/// box or sampled occupancy alone cannot supply the initial solid.
+///
+/// Pass the actual snapshot being cut. The outer error rejects the commit.
+/// The second result describes the evidence only. Missing or incomplete
+/// history, unbounded compensation and exhausted budgets yield no successor
+/// evidence. If retaining a sampled result in these cases, store **no**
+/// continuous history on it. On [crate::proof::Stop::Canceled] discard both
+/// results. The budget applies to the proof, not ordinary motion lowering.
+///
+/// Publish the prefix with the corresponding immutable model only after the
+/// complete commit succeeds. Never carry the parent prefix onto a failed or
+/// partial update. Bind reuse to the actual predecessor, path, assembly,
+/// options and branch. A prefix fingerprint alone names only geometry.
+pub fn lowered_with_history(
+    stock: &dyn crate::StockView,
+    path: &Toolpath,
+    tools: &ToolTable,
+    options: CommitOptions,
+    start_s: f64,
+    spindle_rpm: Option<f64>,
+    budget: &mut crate::proof::Budget<'_>,
+) -> Result<(
+    Lowered,
+    std::result::Result<crate::proof::Prefix, crate::proof::Stop>,
+)> {
+    use crate::proof::{Reason, Stop};
+
+    let assembly = tools
+        .get(&path.tool)
+        .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
+    let replay = lower(path, options, start_s, spindle_rpm, 0, assembly.reach())?;
+    let proof = (|| {
+        budget.charge(0)?;
+        let previous = stock
+            .continuous_stock()
+            .ok_or(Stop::Unknown(Reason::History))?;
+        if !uncompensated(path) {
+            return Err(Stop::Unknown(Reason::Unsupported));
+        }
+        chipwise_dexel::stock::seed::continue_assembly(
+            previous,
+            replay.moves.iter().map(|m| &m.pose),
+            assembly,
+            replay.chord_bound + options.budget.share(ToleranceStage::Post),
+            budget,
+        )
+    })();
+    Ok((as_lowered(&replay), proof))
+}
+
+fn as_lowered(replay: &Replay) -> Lowered {
+    Lowered {
         moves: replay
             .moves
             .iter()
@@ -1425,7 +1470,7 @@ pub fn lowered(
         end_s: replay.time,
         spindle_rpm: replay.spindle,
         chord_bound_mm: replay.chord_bound,
-    })
+    }
 }
 
 struct Replay {
@@ -1492,7 +1537,7 @@ fn lower(
                         ));
                     }
                     if m.curve.radius().is_some() {
-                        replay.chord_bound = chord;
+                        replay.chord_bound = replay.chord_bound.max(chord);
                     }
                     let length = m.curve.length() / count as f64;
                     let mut from = m.curve.start();
@@ -1717,8 +1762,7 @@ impl Lowering {
     }
 }
 
-fn ambiguous_shoulders(assembly: &Assembly) -> Vec<(f64, f64)> {
-    let mut shoulders = Vec::new();
+fn ambiguous_shoulder(assembly: &Assembly) -> bool {
     let segments = assembly.profile().segments();
     for (i, disc) in segments.iter().enumerate() {
         let start = disc.start();
@@ -1732,76 +1776,20 @@ fn ambiguous_shoulders(assembly: &Assembly) -> Vec<(f64, f64)> {
             segments[..i].iter().rev().find(|s| s.start().z < s.end().z)
         };
         if side.is_none_or(|s| s.role() != disc.role()) {
-            shoulders.push((start.z, start.r.max(end.r)));
+            return true;
         }
     }
-    shoulders
+    false
 }
 
-fn slabs(
-    assembly: &Assembly,
-    tolerance: f64,
-) -> std::result::Result<(Vec<ProfileSlab>, f64), String> {
-    let (slabs, bound) = RevolvedTool::from(assembly)
+fn slabs(assembly: &Assembly, tolerance: f64) -> std::result::Result<f64, String> {
+    let (_, bound) = RevolvedTool::from(assembly)
         .slabs_with_bound()
         .map_err(|error| error.to_string())?;
     if bound > tolerance {
         return Err("Meridian arc exceeds the simulator profile budget".into());
     }
-    Ok((slabs, bound))
-}
-
-/// The swept shoulder disc of a move with a fixed tool axis, as a thin box
-/// square to the tool: the disc's travel across the axis by its diameter,
-/// and its travel along the axis thick. `None` for a changing axis.
-fn shoulder_plate(movement: &PoseMove, height: f64, radius: f64) -> Option<OrientedBox> {
-    if movement.from.axis != movement.to.axis {
-        return None;
-    }
-    let axis = Point3::from_array(movement.from.axis);
-    let from = Point3::from_array(movement.from.tip);
-    let travel = Point3::from_array(movement.to.tip) - from;
-    let along = travel.dot(axis);
-    let across = travel - axis * along;
-    let side = if across.length() > 1e-9 {
-        across.normalize()
-    } else {
-        axis.any_orthonormal_vector()
-    };
-    // Square the side to the axis again: the axis is a unit vector only to
-    // rounding, and the box must be orthonormal.
-    let other = axis.cross(side).normalize();
-    let side = other.cross(axis).normalize();
-    Some(OrientedBox {
-        center: (from + travel / 2.0 + axis * height).to_array(),
-        axes: [side.to_array(), other.to_array(), axis.to_array()],
-        half: [
-            across.length() / 2.0 + radius,
-            radius,
-            along.abs() / 2.0 + 1e-9,
-        ],
-    })
-}
-
-// A radial face with a different role from its supporting slab can be
-// omitted only when it cannot touch stock at the start of each replay move.
-fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
-    let from = Point3::from_array(movement.from.tip);
-    let to = Point3::from_array(movement.to.tip);
-    let (offset, extent) = if movement.from.axis == movement.to.axis {
-        let axis = Point3::from_array(movement.from.axis);
-        (
-            axis * height,
-            (Point3::ONE - axis * axis).max(Point3::ZERO).sqrt() * radius,
-        )
-    } else {
-        (Point3::ZERO, Point3::splat(height.hypot(radius)))
-    };
-    let pad = Point3::splat(1e-9);
-    Aabb3 {
-        min: from.min(to) + offset - extent - pad,
-        max: from.max(to) + offset + extent + pad,
-    }
+    Ok(bound)
 }
 
 #[cfg(test)]

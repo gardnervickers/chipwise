@@ -1,14 +1,14 @@
-//! Native ray certificates for local stock clearance.
+//! Local absence in the sampled ray-vote model.
 
 use super::{Grid, PlanningStock, Point, Range, axes};
 
 const MAX_QUERY_RAYS: usize = 16_384;
 
 impl PlanningStock {
-    /// Prove that a closed Cartesian cylinder contains no final stock. Any
+    /// Test for absence of sampled stock in a closed Cartesian cylinder. Any
     /// potentially occupied point needs an uncut vote. Test all native ray
     /// cells crossing the cylinder, including their full transverse width.
-    /// A false result leaves clearance unresolved.
+    /// Use [Self::proof] for clearance over continuous stock.
     pub fn excludes_axial_cylinder(&self, start: Point, end: Point, radius: f64) -> bool {
         if !start.into_iter().chain(end).all(f64::is_finite) || !radius.is_finite() || radius < 0.0
         {

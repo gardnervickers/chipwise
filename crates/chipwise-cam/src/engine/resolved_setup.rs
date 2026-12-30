@@ -49,7 +49,7 @@ impl SetupTraces {
     ) -> Result<bool, String> {
         let targets = setup.get_mut("operations").map(Value::take);
         let key = stock
-            .key()
+            .history_key()
             .filter(|_| self.mounts.is_enabled())
             .and_then(|stock| crate::traces::input_key(&(&*setup, held, stock)));
         let cached = key

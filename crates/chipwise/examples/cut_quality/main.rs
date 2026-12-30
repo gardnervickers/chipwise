@@ -87,6 +87,16 @@ fn document(part: Part, bytes: &[u8]) -> Result<Document> {
     Ok(Document::new(part, job))
 }
 
+fn stock_exclusion(sampled: usize, audit: &chipwise::replay::StockAudit) -> Option<&'static str> {
+    if sampled != 0 || audit.contacts != 0 {
+        Some("Replay stock contacts make attribution unreliable.")
+    } else if !audit.is_clear() {
+        Some("Continuous stock clearance is unresolved. Attribution skipped.")
+    } else {
+        None
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (step, job, out, mode) = match args.as_slice() {
@@ -128,10 +138,8 @@ fn main() -> Result<()> {
             Some("No posted NC. Planned fallback excluded.")
         } else if !sim.stock_chain_complete() {
             Some("Posted replay or incoming stock chain incomplete.")
-        } else if !stock.collisions.is_empty() {
-            Some("Replay stock contacts make attribution unreliable.")
         } else {
-            None
+            stock_exclusion(stock.collisions.len(), sim.continuous_stock())
         };
         if mode == "--benchmark" {
             let observation = if skip.is_none() {

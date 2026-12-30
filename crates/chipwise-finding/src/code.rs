@@ -42,6 +42,9 @@ pub const ROTARY_RAPID_INTO_STOCK: Code = Code::new("replay.rotary_rapid_into_st
 pub const NONCUTTING_FEED_INTO_STOCK: Code = Code::new("replay.noncutting_feed_into_stock");
 /// The shank or the holder meets stock.
 pub const TOOL_CONTACT: Code = Code::new("replay.tool_contact");
+/// Continuous clearance against the incoming stock could not be established.
+/// A diagnostic, distinct from a proved collision and from leftover stock.
+pub const STOCK_UNCERTAIN: Code = Code::new("replay.stock_uncertain");
 /// Stock remains beyond the tolerance when the program ends.
 pub const EXCESS: Code = Code::new("replay.excess");
 /// A hole meant to be threaded still has its thread's material when the

@@ -14,7 +14,7 @@ fn reason(code: &Code) -> &'static str {
         plan_code::ENTRY_HOLDER => "shank or holder clearance at entry was not verified",
         plan_code::ENTRY_WITHDRAWAL => "withdrawal from the previous cut was not verified",
         plan_code::FINAL_RETRACT => "no clear final retract was found",
-        plan_code::STOCK_CLEARANCE => "shank or holder clearance from stock was not verified",
+        plan_code::STOCK_CLEARANCE => "tool assembly clearance from stock was not verified",
         plan_code::AVOID_ZONE => "the motion entered a protected zone",
         "finish_stock" => "stock exceeded the finishing limit",
         "finish_stock_unresolved" => "stock could not be verified against the finishing limit",

@@ -557,6 +557,9 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) prepared_contacts: super::PreparedContacts<'a>,
     pub(super) fixture_relink: bool,
     pub(super) bands: &'a [BoundingCylinder],
+    /// Continuous evidence for requested transfer clearances on the batch
+    /// predecessor. Final chronology is checked separately on the full path.
+    pub(super) proof: Option<chipwise_stockview::motion::StockMotion>,
     pub(super) stock_support: &'a [Point3],
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
@@ -1145,8 +1148,9 @@ impl<'a> Checks<'a, '_, '_> {
 
     /// The margin travel keeps from stock this operation has not cut: at
     /// least `base`, and at least the stock model's own sampling error
-    /// plus the tolerance, so stock thinner than the model's pitch, which
-    /// it cannot see, is not met (#241). Unchanged with exact stock.
+    /// plus the tolerance (#241). Unchanged with exact stock. This reserve
+    /// alone cannot cover missed material. The selected route also undergoes
+    /// a continuous check on the incoming solid and earlier cuts.
     ///
     /// Only for moves that do not cut and are not over the operation's own
     /// cuts. Cutting moves, leads, entries and the descent onto a cut keep
@@ -1471,12 +1475,69 @@ impl<'a> Checks<'a, '_, '_> {
             .all(|band| lower_tip + band.z_low >= top)
     }
 
+    /// Preserve the positive gap chosen for *this* trial. For example a
+    /// lateral rapid reserves more than the descent onto an existing cut.
+    /// Exact contact restrictions on zero-gap moves are checked on the
+    /// chronological path, where the last cutting pose is available.
+    fn margin_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
+        if margin == 0. || self.proof.is_none() {
+            return true;
+        }
+        let error = self.env.tolerance.share(ToleranceStage::Tessellation);
+        let chord = if motion.curve.radius().is_some() {
+            error
+        } else {
+            0.
+        };
+        let count = motion.curve.segments_for_chord_error(error);
+        if count == 0 || count > 100_000 {
+            return false;
+        }
+        let gap = (margin + chord).next_up();
+        let mut from = motion.start().tip;
+        let length = motion.curve.length();
+        let canceled = || self.env.cancellation.is_cancelled();
+        let mut budget = chipwise_stockview::proof::Budget::new(1_000_000, 1024 * 1024, &canceled);
+        let proof = self.proof.as_ref().expect("checked above");
+        // Concurrent candidates can interleave their questions, but each
+        // chord sequence consumes its own budget in order.
+        let sequence = (count > 1).then(|| proof.clone());
+        let proof = sequence.as_ref().unwrap_or(proof);
+        (1..=count).all(|i| {
+            let to = if i == count {
+                motion.end().tip
+            } else {
+                motion.curve.point_at(length * i as f64 / count as f64)
+            };
+            let answer = proof.fixed(from, to, motion.axis, cutting, gap, &mut budget);
+            from = to;
+            matches!(answer, Ok(chipwise_stockview::proof::Clearance::Clear))
+        })
+    }
+
     pub(super) fn stock_clear(
         &self,
         motion: Motion,
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
+        #[cfg(test)]
+        let margin = match (self.test_fault, motion.kind, motion.curve) {
+            (
+                super::TestFault::IgnoreLinkStock(link),
+                MoveKind::Link,
+                Curve3::Line { from, to },
+            ) if !cutting && link.has_endpoints(from, to) => {
+                self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+                return Ok(true);
+            }
+            (
+                super::TestFault::IgnoreLinkStockMargin(link),
+                MoveKind::Link,
+                Curve3::Line { from, to },
+            ) if !cutting && link.has_endpoints(from, to) => 0.,
+            _ => margin,
+        };
         // A move straight along the tool axis whose lower end is over one
         // of this operation's own cuts stays in space the tool has been in.
         // Only a move that may touch stock is granted this way: the walls
@@ -1526,7 +1587,10 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        if self.stock_enclosure_clear(motion, cutting, margin) {
+        if !self.margin_clear(motion, cutting, margin) {
+            return Ok(false);
+        }
+        if self.coarse_stock_enclosure_clear(motion, cutting, margin) {
             return Ok(true);
         }
         if !cutting
@@ -1543,6 +1607,11 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
+        self.margin_clear(motion, cutting, margin)
+            && self.coarse_stock_enclosure_clear(motion, cutting, margin)
+    }
+
+    fn coarse_stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
         self.above_stock(motion, margin, cutting)
             // The incoming stock can prove a shank orbit clear regardless of
             // which shapes the cutter is authorized to remove from the part.
@@ -1756,7 +1825,7 @@ impl<'a> Checks<'a, '_, '_> {
             .map(Option::flatten)
     }
 
-    pub(super) fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
+    fn station_outside_bound(&self, pose: ToolPose, margin: f64) -> bool {
         let bounds = Aabb3::from_points([pose.tip]);
         let z_min = self.bands.iter().map(|band| band.z_low).fold(0.0, f64::min);
         z_min >= self.stock_top(pose) + margin
@@ -1764,6 +1833,19 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
+        if margin > 0.
+            && let Some(proof) = &self.proof
+        {
+            let canceled = || self.env.cancellation.is_cancelled();
+            let mut budget =
+                chipwise_stockview::proof::Budget::new(1_000_000, 1024 * 1024, &canceled);
+            if !matches!(
+                proof.travel(pose.tip, pose.tip, pose.axis, margin, &mut budget),
+                Ok(chipwise_stockview::proof::Clearance::Clear)
+            ) {
+                return Ok(false);
+            }
+        }
         if self.station_outside_bound(pose, margin) {
             return Ok(true);
         }
@@ -2005,6 +2087,22 @@ impl<'a> Checks<'a, '_, '_> {
                 * (tolerance.share(ToleranceStage::Orientation)
                     + tolerance.share(ToleranceStage::Post));
         let stock_margin = self.travel_margin(self.options.stock.margin) + reserve;
+        if self.proof.is_some() {
+            let Ok(line) = curve.linearize(tolerance.share(ToleranceStage::Tessellation)) else {
+                return Ok(false);
+            };
+            for pair in line.points.windows(2) {
+                if let Some(motion) = Motion::line(pair[0], pair[1], axis, MoveKind::Link)
+                    && !self.margin_clear(
+                        motion,
+                        false,
+                        (stock_margin + line.deviation_mm).next_up(),
+                    )
+                {
+                    return Ok(false);
+                }
+            }
+        }
         if !self.bands_disjoint(path.bounds(), axis, stock_margin, false)
             && (self.virtual_stock || !self.stock_sweep(&path, false, stock_margin)?)
         {
@@ -2512,17 +2610,18 @@ impl<'a> Checks<'a, '_, '_> {
                     match Motion::line(pose.tip, far.tip, near.axis, MoveKind::Rapid) {
                         Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
                             self.stock_enclosure_clear(motion, false, margin)
-                                || swept_stock_status(
-                                    SweptSource::View(local.view),
-                                    &motion.path(),
-                                    self.env.assembly,
-                                    false,
-                                    SweepOptions {
-                                        required_margin: margin,
-                                        ..self.sweep()
-                                    },
-                                )
-                                .is_ok_and(|status| status.clear)
+                                || self.margin_clear(motion, false, margin)
+                                    && swept_stock_status(
+                                        SweptSource::View(local.view),
+                                        &motion.path(),
+                                        self.env.assembly,
+                                        false,
+                                        SweepOptions {
+                                            required_margin: margin,
+                                            ..self.sweep()
+                                        },
+                                    )
+                                    .is_ok_and(|status| status.clear)
                         }
                         _ => false,
                     },
@@ -2650,6 +2749,11 @@ impl<'a> Checks<'a, '_, '_> {
         // margin.
         let proved = |distance: f64| -> Result<bool, PlanError> {
             let trial = pose(distance);
+            if let Some(motion) = Motion::line(trial.tip, far.tip, trial.axis, MoveKind::Rapid)
+                && !self.margin_clear(motion, false, margin)
+            {
+                return Ok(false);
+            }
             // The plane argument covers a move along the tool axis away
             // from the tip. Any other move is swept in full.
             if !along_tool {
@@ -3182,11 +3286,52 @@ impl<'a> Checks<'a, '_, '_> {
             && self.scene_clear(&motion)?)
     }
 
+    /// The midpoint posture, expanded by the maximum travel of every
+    /// assembly point to either end of the interval, encloses the motion.
+    /// Subdivision only tightens that envelope on the same curve.
+    fn varying_margin_clear(&self, path: &dyn PoseCurve, gap: f64) -> bool {
+        use chipwise_stockview::proof::{Budget, Clearance};
+        let Some(proof) = &self.proof else {
+            return true;
+        };
+        if path
+            .covered_radius()
+            .is_some_and(|r| r < self.env.assembly.reach())
+        {
+            return false;
+        }
+        let canceled = || self.env.cancellation.is_cancelled();
+        let mut budget = Budget::new(1_000_000, 1024 * 1024, &canceled);
+        // Keep this candidate's successive subdivisions on one branch.
+        let proof = proof.clone();
+        let mut todo = vec![(0_f64, 1_f64, 0)];
+        while let Some((a, b, depth)) = todo.pop() {
+            let mid = a.midpoint(b);
+            let pose = path.pose(mid);
+            let reach = path
+                .displacement_bound(a, mid)
+                .max(path.displacement_bound(mid, b));
+            let margin = (gap + reach).next_up();
+            match proof.travel(pose.tip, pose.tip, pose.axis, margin, &mut budget) {
+                Ok(Clearance::Clear) => {}
+                Ok(_) if depth < 16 => {
+                    todo.push((mid, b, depth + 1));
+                    todo.push((a, mid, depth + 1));
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn varying_stock_clear(
         &self,
         path: &dyn PoseCurve,
         points: [Point3; 2],
     ) -> Result<bool, PlanError> {
+        if !self.varying_margin_clear(path, self.options.stock.margin) {
+            return Ok(false);
+        }
         if self.stock_bounds.is_none_or(|bounds| {
             !Aabb3::from_points(points)
                 .expanded(self.radius + self.options.stock.margin)
@@ -3214,6 +3359,9 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         let margin = self.travel_margin(self.options.stock.margin);
+        if !self.varying_margin_clear(turn, margin) {
+            return Ok(false);
+        }
         let swept = turn.bounds(TURN_STEP).expanded(margin);
         if self
             .stock_bounds
@@ -3255,6 +3403,14 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(false);
         }
         let margin = self.travel_margin(self.options.stock.margin);
+        if let Some(proof) = &self.proof {
+            let canceled = || self.env.cancellation.is_cancelled();
+            let mut budget =
+                chipwise_stockview::proof::Budget::new(1_000_000, 1024 * 1024, &canceled);
+            if !proof.park(pose.tip, (self.radius + margin).next_up(), &mut budget) {
+                return Ok(false);
+            }
+        }
         if self
             .stock_bounds
             .is_none_or(|b| !b.expanded(self.radius + margin).contains_point(pose.tip))

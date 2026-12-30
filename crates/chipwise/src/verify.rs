@@ -43,7 +43,23 @@ impl Simulation {
         &self.replay.motion
     }
 
-    /// The stock as the program leaves it, in the setup work frame.
+    /// Continuous stock at a decoded move cursor, in setup coordinates.
+    /// An unposted fallback has no decoded clock.
+    pub fn stock_at(
+        &self,
+        cursor: crate::replay::DecodedCursor,
+    ) -> Result<crate::replay::StockAt<'_>, ReplayError> {
+        self.replay.stock_at(cursor)
+    }
+
+    /// Continuous assembly check of this setup's actual replay stream.
+    /// [Self::posted] distinguishes decoded from fallback motion.
+    pub fn continuous_stock(&self) -> &crate::replay::StockAudit {
+        self.replay.continuous_stock()
+    }
+
+    /// Sampled stock as the program leaves it, in the setup work frame.
+    /// Its collision list alone does not certify assembly clearance.
     pub fn stock(&self) -> &chipwise_sim::verdict::Simulation {
         &self.replay.stock
     }
@@ -109,7 +125,7 @@ impl Engine {
         if !plan.matches_document(document) {
             return Err(Error::Stale);
         }
-        replay(document, plan, setup, None, control, &self.replay)
+        replay(document, plan, setup, None, control, &self.replay, None)
     }
 
     /// Replay every setup that has toolpaths, in machining order. A setup
@@ -126,6 +142,7 @@ impl Engine {
             return Err(Error::Stale);
         }
         let planned = plan.planned();
+        let mut lineage = crate::replay::Lineage::new(planned, plan.target(document));
         let mut setups = Vec::<Simulation>::new();
         for program in &planned.programs {
             if program.toolpaths.is_empty() {
@@ -156,6 +173,7 @@ impl Engine {
                 Some(&previous),
                 control,
                 &self.replay,
+                Some(&mut lineage),
             )?;
             setups.push(simulation);
         }
@@ -174,6 +192,7 @@ fn replay(
     previous: Previous<'_>,
     control: &SimControl,
     memo: &crate::replay::ReplayMemo,
+    lineage: Option<&mut crate::replay::Lineage<'_>>,
 ) -> Result<Simulation, Error> {
     let planned = plan.planned();
     // A host names its operations in the job.
@@ -184,16 +203,19 @@ fn replay(
         .filter(|operation| !operation.name.is_empty())
         .map(|operation| (operation.id.clone(), operation.name.clone()))
         .collect();
-    Replay::build(ReplayInput {
-        setup,
-        part: plan.target(document),
-        planned,
-        operation_names: &operation_names,
-        previous,
-        memo: Some(memo),
-        canceled: control.cancel.flag(),
-        timing: &|_, _| {},
-    })
+    Replay::build_in(
+        ReplayInput {
+            setup,
+            part: plan.target(document),
+            planned,
+            operation_names: &operation_names,
+            previous,
+            memo: Some(memo),
+            canceled: control.cancel.flag(),
+            timing: &|_, _| {},
+        },
+        lineage,
+    )
     .map(|replay| Simulation {
         setup: setup.to_owned(),
         replay: Arc::new(replay),

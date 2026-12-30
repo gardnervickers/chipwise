@@ -63,46 +63,48 @@ async fn a_section_samples_its_own_clock_without_changing_the_job_grid() {
     let model_top = facing(&plan)["readouts"]["heights"]["levels"]["modelTop"]
         .as_f64()
         .unwrap();
-    let probe = |clock: usize| {
-        job.path(&format!(
-            "/sim/surface?rev=1&setup={setup}&x={}&y={}&z={model_top}&nx=0&ny=0&nz=1&reach=6&clock={clock}",
-            mid(0),
-            mid(1)
-        ))
-    };
-    let uncut = get(&probe(0)).await;
-    assert_eq!(uncut["rev"], 1);
-    assert_eq!(uncut["setup"], setup);
-    assert_eq!(uncut["source"], "planned");
-    assert_eq!(uncut["state"], "estimated", "{uncut}");
-    let thickness = uncut["thicknessMm"].as_f64().unwrap();
-    assert!((thickness - (top - model_top)).abs() <= uncut["sampleMm"].as_f64().unwrap());
-    let cut = get(&probe(last)).await;
-    assert_eq!(cut["state"], "none_detected", "{cut}");
-    assert!(cut["thicknessMm"].is_null());
-    // An explicit closed section rectangle shares the planned scrub
-    // clock. It makes no use of highlighted pixels or the coarse volume.
+    // The explicit rectangle binds the planned pose clock and exact bounds
+    // independently of the pixels. The same rectangle clears after facing.
     let z = model_top + (top - model_top) * 0.5;
-    let region = |t: usize| {
-        job.path(&format!(
-        "/sim/region?rev=1&setup={setup}&minX={}&minY={}&minZ={z}&maxX={}&maxY={}&maxZ={z}&clock={t}",
-        mid(0)-0.005,mid(1)-0.005,mid(0)+0.005,mid(1)+0.005,
-    ))
+    let query = json!({
+        "kind": "region",
+        "min": [mid(0) - 0.005, mid(1) - 0.005, z],
+        "max": [mid(0) + 0.005, mid(1) + 0.005, z],
+    });
+    let inspect = job.path("/sim/inspect");
+    let region = |generation, index, progress| {
+        json!({
+            "rev": 1, "state": initial["stockState"], "setup": setup, "generation": generation,
+            "cursor": {"source":"planned", "index":index, "progress":progress},
+            "query": query,
+        })
     };
-    let start_region = get(&region(0)).await;
-    assert_eq!(start_region["status"], "material", "{start_region}");
-    assert_eq!(start_region["reason"], "interiorPoint");
-    assert_eq!(start_region["witness"][2], start_region["min"][2]);
-    let end_region = get(&region(last)).await;
-    assert_eq!(end_region["source"], "planned");
+    let start_region = json_request("POST", &inspect, region(1, 0, 0.), None, StatusCode::OK).await;
+    assert_eq!(start_region["job"], job.id);
+    assert_eq!(start_region["state"], initial["stockState"]);
+    assert_eq!(start_region["generation"], 1);
+    assert_eq!(start_region["query"], query);
+    assert_eq!(
+        start_region["result"]["verdict"], "material",
+        "{start_region}"
+    );
+    assert_eq!(start_region["result"]["witness"]["local"][2], json!(z));
+    let end_region = json_request(
+        "POST",
+        &inspect,
+        region(2, last - 1, 1.),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(end_region["cursor"]["source"], "planned");
     assert_eq!(end_region["setup"], setup);
-    assert_eq!(end_region["status"], "clear", "{end_region}");
-    assert_eq!(end_region["reason"], "covered");
-    assert!(end_region["witness"].is_null());
+    assert_eq!(end_region["result"]["verdict"], "clear", "{end_region}");
+    assert!(end_region["result"]["witness"].is_null());
     json_request(
-        "GET",
-        &region(last + 1),
-        Value::Null,
+        "POST",
+        &inspect,
+        region(3, last, 0.),
         None,
         StatusCode::UNPROCESSABLE_ENTITY,
     )
@@ -134,8 +136,14 @@ async fn a_section_samples_its_own_clock_without_changing_the_job_grid() {
     job.edit("PATCH", &format!("/ops/{id}"), json!({"toolId":"em6"}), 1)
         .await;
     json_request("GET", &section(0), Value::Null, None, StatusCode::CONFLICT).await;
-    json_request("GET", &probe(0), Value::Null, None, StatusCode::CONFLICT).await;
-    json_request("GET", &region(0), Value::Null, None, StatusCode::CONFLICT).await;
+    json_request(
+        "POST",
+        &inspect,
+        region(4, 0, 0.),
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -614,7 +614,10 @@ impl OperationCache {
                     verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
                 }
                 let prepared = prepare(result, operation, coolant, None);
-                return (publish(prepared, stock, None), OperationPlanning::REUSED);
+                return (
+                    publish(prepared, stock, None, inputs.cancellation),
+                    OperationPlanning::REUSED,
+                );
             }
         }
         if crate::timing::enabled() && key.is_some() {
@@ -703,7 +706,10 @@ impl OperationCache {
                 );
             }
             let prepared = prepare(result, operation, coolant, None);
-            return (publish(prepared, stock, None), OperationPlanning::REUSED);
+            return (
+                publish(prepared, stock, None, inputs.cancellation),
+                OperationPlanning::REUSED,
+            );
         }
         if inputs.cancellation.is_cancelled() {
             let error = NextPlanError::Input {
@@ -774,6 +780,8 @@ impl OperationCache {
                 return None;
             }
             let prepared = prepare(Ok(cached.clone()), operation, coolant, None).ok()?;
+            let (path, sweep) = prepared.path.as_ref()?;
+            sweep.approve(stock, path, inputs.cancellation).ok()?;
             Some((cached, prepared))
         });
         let reads = match (local, registration.reuse) {
@@ -784,7 +792,7 @@ impl OperationCache {
         let mut audited = None;
         let (result, restored, activity) = if let Some((cached, prepared)) = persisted {
             // A persisted path carries no record of its stock or setting reads.
-            reads.opaque();
+            reads.unrecorded();
             settings.read_everything();
             (Ok(cached), Some(prepared), OperationPlanning::REUSED)
         } else {
@@ -864,7 +872,7 @@ impl OperationCache {
             {
                 // The retry and its trial commit read stock and settings outside
                 // the record.
-                reads.opaque();
+                reads.unrecorded();
                 settings.read_everything();
                 let mut candidate = operation.clone();
                 for (key, value) in [
@@ -879,8 +887,10 @@ impl OperationCache {
                 *linear_lead_proven = run(planner, candidate, target, inputs, stock, &Reads::new())
                     .is_ok_and(|planned| {
                         planned.path.as_ref().is_some_and(|path| {
-                            prepare_sweep(&inputs, candidate, path)
-                                .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
+                            prepare_sweep(&inputs, candidate, path).is_ok_and(|sweep| {
+                                sweep.approve(stock, path, inputs.cancellation).is_ok()
+                                    && stock.commit(path, &sweep).is_ok()
+                            })
                         })
                     });
             }
@@ -912,6 +922,7 @@ impl OperationCache {
             let payload_bytes = match &result {
                 Ok(cached) => serde_json::to_vec(&cached.planned).ok().map(|bytes| {
                     bytes.len() * 2
+                        + cached.sweep.as_ref().map_or(0, |_| size_of::<Sweep>())
                         + cached
                             .planned
                             .chamfer_notes
@@ -929,6 +940,13 @@ impl OperationCache {
                         .insert_variant(key, beyond, result.clone(), bytes);
                 }
                 if let (Some(local), Some(log)) = (keyed(local, &shape), reads.finish()) {
+                    if crate::timing::enabled() {
+                        eprintln!(
+                            "chipwise-cam timing: {} stock read evidence {} bytes",
+                            operation.id,
+                            log.retained_bytes()
+                        );
+                    }
                     let log = log.planned_in(activity.time_ms, key);
                     let charge = bytes.saturating_add(log.retained_bytes());
                     self.reads
@@ -944,7 +962,10 @@ impl OperationCache {
         // edit of a stamped value may make it publish.
         let prepared = restored.map_or_else(|| prepare(result, operation, coolant, store), Ok);
         // Staged only now, after every read of the incoming stock above.
-        (publish(prepared, stock, audited), activity)
+        (
+            publish(prepared, stock, audited, inputs.cancellation),
+            activity,
+        )
     }
 }
 
@@ -1021,9 +1042,10 @@ fn publish(
     prepared: Result<Prepared, NextPlanError>,
     stock: &mut JobStock,
     audited: Option<StockHandoff>,
+    cancellation: &crate::CancellationToken,
 ) -> Published {
     let Prepared {
-        planned,
+        mut planned,
         path,
         path_digest,
     } = match prepared {
@@ -1036,6 +1058,26 @@ fn publish(
     };
     // Only a path without known contacts can supply stock for a later operation.
     if planned.collisions.is_empty() && !planned.collisions_kept {
+        if let Err(error) = sweep.approve(stock, &path, cancellation) {
+            use chipwise_camcore::pipeline::{LinkRefusal, PathCollision, StockMotionFailure};
+            // A proven collision remains inspectable, with the exact source
+            // span that was checked. It must hold the post even when this
+            // path is last and the caller never requests the final stock.
+            if let NextPlanError::Pipeline { source, .. } = &error
+                && let Some(LinkRefusal::StockMotion {
+                    leg: Some(_),
+                    failure: StockMotionFailure::Contact { component, .. },
+                }) = source.link_refusal
+            {
+                let mut contact = source.finding();
+                contact.code = PathCollision::stock_contact(component).code;
+                planned.publication_contact = Some(Box::new(contact));
+                planned.collision_refusal = Some(source.clone());
+                planned.collisions_kept = true;
+                return (Ok(planned), Some(path));
+            }
+            return (Err(error), None);
+        }
         stock.stage(path.clone(), sweep, path_digest, audited);
     }
     (Ok(planned), Some(path))
@@ -1055,6 +1097,22 @@ fn finalize(
     let refusal = |location, message: String| {
         PlanError::new(&op, Stage::Validation, location, Validation, message)
     };
+    // A draft may be restored from disk or supplied by a custom planner.
+    // A bare hold flag cannot bypass stock approval or silently suppress
+    // a commit. A retained path must also carry the actual blocking issue.
+    if planned.collisions_kept
+        && planned.collisions.is_empty()
+        && !planned
+            .avoidance
+            .iter()
+            .any(|entry| entry.action == chipwise_camcore::pipeline::AvoidanceAction::Trimmed)
+    {
+        return Err(refusal(
+            None,
+            "A held path names no collision or trimmed stretch.".into(),
+        )
+        .into());
+    }
     let mut start = super::spindle::start(operation, planned);
     if super::spindle::unstarted(planned) {
         return Err(refusal(None, super::spindle::NO_SPEED.into()).into());

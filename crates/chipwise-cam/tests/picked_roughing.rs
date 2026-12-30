@@ -643,7 +643,7 @@ fn bore_roughing_refuses_a_bore_too_narrow_to_clear() {
 }
 
 /// Whichever of the bore's two operations runs second finds nothing left
-/// to cut. It is skipped with that reason, stays enabled and blocks nothing.
+/// to cut beyond the requested tolerance. It stays enabled and blocks nothing.
 /// With `second_side`, the job goes on to the operator's second setup,
 /// which still plans.
 fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
@@ -697,13 +697,52 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
         sequence.push(suggested(&coupon.outline_contour("top")));
         sequence.push(suggested(&coupon.suggestion("bottom", "facing")));
     }
-    let planned = coupon.plan(sequence);
+    let mut job = coupon.job(sequence);
+    let mut planner = chipwise_cam::Planner::default();
+    let planned = coupon.plan_with(&mut planner, job.clone());
 
     let cut = outcome(&planned, first);
     assert_eq!(cut["status"], "planned", "{cut}");
     let skipped = outcome(&planned, second);
     assert_eq!(skipped["status"], "skipped", "{skipped}");
-    assert_eq!(skipped["reason"], "No material remaining.", "{skipped}");
+    if adaptive_first {
+        assert_eq!(job.finish_tolerance_mm, 0.1);
+        assert_eq!(
+            skipped["reason"], "Remaining stock is within the requested tolerance.",
+            "{skipped}"
+        );
+        assert!(
+            skipped["diagnostic"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("0.1 mm")
+        );
+        assert_eq!(skipped["hole_notes"][0]["kind"], "within_tolerance");
+        assert_eq!(skipped["hole_notes"][0]["tolerance_mm"], 0.1);
+        assert_eq!(skipped["hole_notes"][0]["edge_mm"], 0.1);
+        // The rougher leaves about 0.058 mm at the wall. Halving the
+        // allowed stock must invalidate the skip and finish the bore.
+        job.finish_tolerance_mm = 0.05;
+        let tight = coupon.plan_with(&mut planner, job.clone());
+        let fresh = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
+        for plan in [&tight, &fresh] {
+            let rough = outcome(plan, first);
+            let bore = outcome(plan, second);
+            assert_eq!(rough["status"], "planned", "{rough}");
+            assert_eq!(bore["status"], "planned", "{bore}");
+            assert_eq!(
+                program(plan, "top"),
+                [
+                    coupon.suggestion("top", "facing"),
+                    first.to_owned(),
+                    second.to_owned()
+                ]
+            );
+        }
+        assert_eq!(cut_ends(&tight, second), cut_ends(&fresh, second));
+    } else {
+        assert_eq!(skipped["reason"], "No material remaining.", "{skipped}");
+    }
     assert_eq!(skipped["diagnostic"]["code"], "no_material_remaining");
     let op = planned
         .job

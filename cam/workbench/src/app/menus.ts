@@ -134,7 +134,8 @@ export function pressOutside(e: PointerEvent) {
   if (S.ctxMenu && !t.closest('.ctx')) closeCtx();
   if (!S.menu || e.button !== 0) return;
   // The buttons that open menus toggle them themselves.
-  if (t.closest('.menu, .topbar [aria-expanded], #gl, .toast')) return;
+  if (t.closest('.menu, .topbar [aria-expanded], #gl, .toast') ||
+      S.menu === 'display' && t.closest('.layers')) return;
   if (t.closest('.topbar') || !t.closest('button, input, select, label, a, [role="button"]')) { closeMenu(); return; }
   e.preventDefault();
   e.stopPropagation();
@@ -152,10 +153,12 @@ export function pressOutside(e: PointerEvent) {
 export const SECTIONS = [
   {severity:'blocks-post', tone:'bad', title:'Fix before posting', folded:false},
   {severity:'warn', tone:'warn', title:'Worth a look', folded:false},
+  {severity:'unresolved', tone:'warn', title:'Unresolved checks', folded:false},
   {severity:'info', tone:'info', title:'Notes', folded:true},
 ];
 
-const sectionOf = (i: any) => SECTIONS.find((s) => s.severity === i.severity) ?? SECTIONS[2];
+const sectionOf = (i: any) => SECTIONS.find((s) => s.severity ===
+  (i.status === 'unresolved' && i.severity === 'info' ? i.status : i.severity)) ?? SECTIONS.at(-1)!;
 export const toneOf = (issue: any) => sectionOf(issue).tone;
 
 export function issueSections(list: any[]) {
@@ -193,6 +196,7 @@ export function issuesHead(list: any[], state: string | undefined, preview = fal
   const text = blocking ? `${blocking} to fix before posting`
     : leftOut ? preview ? out : `Can post, but ${out}`
     : warned ? preview ? warnings : `Can post with ${warnings}`
+    : open.some(i => i.status === 'unresolved') ? 'Verification has unresolved checks'
     : preview ? 'Nothing to fix' : 'Nothing blocks posting';
   return {ready:!blocking, blocking, text};
 }

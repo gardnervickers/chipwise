@@ -2704,7 +2704,7 @@ fn fine_stock(blank: Aabb3) -> DexelStock {
 }
 
 #[test]
-fn a_local_stock_sweep_can_cut_at_the_height_of_a_faced_shank_shoulder() {
+fn a_local_stock_sweep_requires_separation_at_the_faced_shank_shoulder() {
     let stock = fine_stock(bounds([2.0, -3.0, -1.5], [4.0, 3.0, 0.6]));
     let facing = tool(CutterShape::Flat { diameter: 3.0 });
     let finisher = fluted(0.8, 0.25, 0.8);
@@ -2714,7 +2714,13 @@ fn a_local_stock_sweep_can_cut_at_the_height_of_a_faced_shank_shoulder() {
 
     // The facing run leaves a strip along Y = 0, with untouched material
     // elsewhere so the enclosing box cannot clear the shank by height.
-    for surface in [0.25, 0.30] {
+    // The shank starts at 0.25. The facing sweep only guarantees the
+    // interior after the displacement reserved for posting.
+    let post = CommitOptions::default()
+        .budget
+        .share(chipwise_geom::tolerance::ToleranceStage::Post);
+    assert!(post > 0.);
+    for surface in [0.25 - 2. * post, 0.25, 0.30] {
         let height = Vec3::Z * surface;
         let (face, _) = linked_pattern(
             &facing,
@@ -2750,7 +2756,11 @@ fn a_local_stock_sweep_can_cut_at_the_height_of_a_faced_shank_shoulder() {
                 !chipwise_stockview::swept_stock_clear(&faced, &stroke, &finisher, true, 0.0),
                 "closed boxes include the boundary of the faced strip"
             );
-            let (path, report) = finish.expect("a coplanar shoulder misses the faced material");
+            let error = finish.expect_err("the shoulder has no proved positive separation");
+            assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+            assert!(error.message.contains("Shank"), "{error:?}");
+        } else if surface < 0.25 {
+            let (path, report) = finish.expect("a separated shoulder misses the faced material");
             assert!(report.omitted.is_empty());
             let cuts: Vec<_> = fixed_moves(&path)
                 .filter(|motion| motion.kind == MoveKind::Cut)

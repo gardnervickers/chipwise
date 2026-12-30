@@ -354,7 +354,7 @@ fn run_simulation(args: &Args) -> ExitCode {
     } else if matches!(args.command, Command::SimChain) {
         let summary = &report["summary"];
         println!(
-            "{:.3} mm final excess, {:.3} mm maximum gouge, {:.3} mm authorized gouge, {} collisions",
+            "{:.3} mm sampled final excess, {:.3} mm maximum gouge, {:.3} mm authorized gouge, {} collisions",
             summary["finalLeftoverMaxMm"].as_f64().unwrap_or_default(),
             summary["gougeMaxMm"].as_f64().unwrap_or_default(),
             summary["authorizedGougeMaxMm"].as_f64().unwrap_or_default(),
@@ -377,7 +377,7 @@ fn run_simulation(args: &Args) -> ExitCode {
     } else {
         let summary = &report["summary"];
         println!(
-            "{:.2} s, {:.3} mm³ remaining, {:.3} mm maximum excess, {:.3} mm maximum gouge, {:.3} mm authorized gouge, {} collisions",
+            "{:.2} s, {:.3} mm³ sampled remaining, {:.3} mm maximum excess, {:.3} mm maximum gouge, {:.3} mm authorized gouge, {} collisions",
             report["total"].as_f64().unwrap_or_default(),
             summary["remainingMm3"].as_f64().unwrap_or_default(),
             summary["leftoverMaxMm"].as_f64().unwrap_or_default(),

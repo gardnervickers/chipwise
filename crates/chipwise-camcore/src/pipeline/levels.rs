@@ -42,6 +42,22 @@ where
     let mut paths = Vec::new();
     for level in levels {
         let path = plan_level(level, stock.as_ref())?;
+        let assembly = tools.get(&path.tool).ok_or_else(|| {
+            PlanError::new(
+                &path.op,
+                Stage::Validation,
+                None,
+                PlanErrorKind::CollisionUnresolved,
+                format!("No assembly for tool {}.", path.tool.0),
+            )
+        })?;
+        crate::link::certify_stock_path(
+            stock.as_ref(),
+            assembly,
+            &path,
+            commit.budget,
+            &Default::default(),
+        )?;
         let next = stock.commit(&path, tools, commit).map_err(|error| {
             PlanError::new(
                 &path.op,

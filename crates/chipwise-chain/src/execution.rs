@@ -1,13 +1,13 @@
 //! Shared execution for batch and interactive clients.
 use super::*;
-use chipwise_contact::DistanceSource;
+
 use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_geom::{Aabb3, Vec3};
 use chipwise_kinematics::{
     Joints, LoweringError,
     lower::{Hull, LowerControl, OperationStore, SetupEnvelope, lower_reusing, lower_with_control},
 };
-use chipwise_stockview::{StockBlank, StockSnapshot};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 
@@ -16,6 +16,8 @@ use std::sync::Arc;
 pub enum ChainError {
     /// Lowering refused the motion.
     Lowering(LoweringError),
+    /// The ordered stock proof refused a path before machine expansion.
+    Stock(Box<PlanError>),
     /// The post refused the motion, or its readback differed.
     Post(tcp::Error),
     /// The inputs to lowering or posting could not be prepared.
@@ -28,6 +30,7 @@ impl ChainError {
     pub fn finding(&self) -> Finding {
         match self {
             Self::Lowering(error) => error.finding(),
+            Self::Stock(error) => error.finding(),
             Self::Post(error) => error.finding(),
             Self::Input(reason) => Finding {
                 detail: Some(reason.clone()),
@@ -41,6 +44,7 @@ impl std::fmt::Display for ChainError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Lowering(error) => error.fmt(formatter),
+            Self::Stock(error) => error.fmt(formatter),
             Self::Post(error) => error.fmt(formatter),
             Self::Input(reason) => formatter.write_str(reason),
         }
@@ -110,6 +114,131 @@ pub fn lower_program(
     mode: RunMode<'_>,
     scene: Option<(&ClearanceMemo, [u8; 16])>,
 ) -> Result<LowerOutput, ChainError> {
+    execute(input, control, policy, mode, scene, None)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProgramKey {
+    geometry: [u8; 32],
+    rates: [u8; 32],
+}
+
+impl LowerRequest<'_, AnalyticStock> {
+    /// Checked lowering from the original analytic blank. Only this typed
+    /// entry can reuse the pre-expansion proof. For indexed programs the
+    /// incoming views must also be native and named. Actual reposition
+    /// clearance and lowering still run under the requested policy.
+    pub fn lower_cached(
+        self,
+        control: &LowerControl<'_>,
+        store: &dyn OperationStore,
+        memo: &ClearanceMemo,
+        scene: [u8; 16],
+        policy: ClearancePolicy<'_>,
+    ) -> Result<LowerOutput, ChainError> {
+        if canceled(control) {
+            return Err(LoweringError::Canceled.into());
+        }
+        let key = self.program_key(scene, control, policy);
+        execute(
+            LowerInput {
+                paths: self.paths,
+                machine: self.machine,
+                setup: self.setup,
+                tolerance: self.tolerance,
+                scene: self.scene,
+                stock: self.stock,
+                tools: self.tools,
+            },
+            control,
+            policy,
+            RunMode::Checked(Some(store)),
+            Some((memo, scene)),
+            key.map(|key| (memo, key)),
+        )
+    }
+
+    // Fixed policy: chronological zero-gap proof with expansion deferred.
+    // Validate a changed feed clock separately. A change in any
+    // geometric or semantic input invalidates the entire proof.
+    fn program_key(
+        &self,
+        scene: [u8; 16],
+        control: &LowerControl<'_>,
+        policy: ClearancePolicy<'_>,
+    ) -> Option<ProgramKey> {
+        use pipeline::FingerprintHasher;
+        let mut hash = Sha256::new();
+        hash.update(b"chipwise/pre-expansion/2");
+        match policy {
+            ClearancePolicy::AllTools => hash.update([0]),
+            ClearancePolicy::Indexed { indexes, incoming } => {
+                hash.update([1]);
+                hash.update(FingerprintHasher::exact_value(indexes)?.as_bytes());
+                // Absence is significant: that operation uses the blank.
+                // Bind the assignment as well as both kinds of geometry.
+                // Equal sampled material cannot name an ordered prefix.
+                hash.update((incoming.len() as u64).to_le_bytes());
+                for (op, stock) in incoming {
+                    if canceled(control) {
+                        return None;
+                    }
+                    chipwise_stockview::DexelStock::behind(stock.as_ref())?;
+                    hash.update(FingerprintHasher::exact_value(op)?.as_bytes());
+                    hash.update(stock.material_fingerprint()?);
+                    hash.update(stock.continuous_stock()?.fingerprint()?);
+                }
+            }
+        }
+        hash.update(
+            FingerprintHasher::exact_value(&(
+                scene,
+                self.stock.continuous_stock()?.fingerprint()?,
+                self.stock.tolerance(),
+                self.setup,
+                self.machine.machine(),
+                self.tolerance,
+            ))?
+            .as_bytes(),
+        );
+        let mut rates = Sha256::new();
+        hash.update((self.paths.len() as u64).to_le_bytes());
+        for path in self.paths {
+            if canceled(control) {
+                return None;
+            }
+            let tool = self.tools.get(&path.tool.0)?;
+            let commands = chipwise_camcore::link::stock_command_key(path)?;
+            hash.update(
+                FingerprintHasher::exact_value(&(tool.assembly, tool.axis_lever_mm))?.as_bytes(),
+            );
+            hash.update(commands.geometry);
+            rates.update(commands.rates);
+        }
+        Some(ProgramKey {
+            geometry: hash.finalize().into(),
+            rates: rates.finalize().into(),
+        })
+    }
+}
+
+fn canceled(control: &LowerControl<'_>) -> bool {
+    control
+        .cancel
+        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn execute(
+    input: LowerInput<'_>,
+    control: &LowerControl<'_>,
+    policy: ClearancePolicy<'_>,
+    mode: RunMode<'_>,
+    scene: Option<(&ClearanceMemo, [u8; 16])>,
+    program: Option<(&ClearanceMemo, ProgramKey)>,
+) -> Result<LowerOutput, ChainError> {
+    if canceled(control) {
+        return Err(LoweringError::Canceled.into());
+    }
     if input.paths.is_empty() {
         return Err("At least one toolpath is required".into());
     }
@@ -129,7 +258,10 @@ pub fn lower_program(
             hash.update(scene);
             hash.update(serde_json::to_vec(assembly).ok()?);
             match stock {
-                None => hash.update(b"blank"),
+                None => {
+                    hash.update(b"blank");
+                    hash.update(input.stock.continuous_stock()?.fingerprint()?);
+                }
                 Some(material) => {
                     hash.update(b"stock");
                     hash.update(material?);
@@ -154,6 +286,46 @@ pub fn lower_program(
             tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
         );
     }
+    let approved = program.is_some_and(|(memo, key)| {
+        memo.approved(key, || {
+            input.paths.iter().all(|path| {
+                !canceled(control)
+                    && chipwise_camcore::link::stock_clock_valid(
+                        path,
+                        input.tools[&path.tool.0].assembly,
+                        input.tolerance,
+                    )
+            })
+        })
+    });
+    if !collision_preview && !approved {
+        // A Reposition supplies endpoints and a clearance request. Its
+        // display route is not a lowerable motion. The PoseClearance
+        // passed to lower_reusing below checks the actual expanded legs,
+        // including a raised park and any machine-dependent rotary turn.
+        // The check consumes one path at a time. Keep its table slot,
+        // including when two restored operations share a label.
+        let mut op = 0;
+        chipwise_camcore::link::certify_stock_before_expansion(
+            input.stock,
+            input.paths.iter().enumerate().map(|(index, path)| {
+                op = index;
+                (path, input.tools[&path.tool.0].assembly)
+            }),
+            input.tolerance,
+            control.cancel,
+        )
+        .map_err(|why| match why.kind {
+            PlanErrorKind::Cancelled => ChainError::Lowering(LoweringError::Canceled),
+            PlanErrorKind::StockValidation(error) => {
+                ChainError::Lowering(LoweringError::InvalidToolpath { op, error })
+            }
+            _ => ChainError::Stock(Box::new(why)),
+        })?;
+    }
+    if canceled(control) {
+        return Err(LoweringError::Canceled.into());
+    }
     if let ClearancePolicy::Indexed {
         incoming: stocks, ..
     } = policy
@@ -164,7 +336,12 @@ pub fn lower_program(
             let stock = incoming.map_or(input.stock, |stock| stock.as_ref() as &dyn StockView);
             let clearance = lowering_clearance(input.scene, assembly, Some(stock))
                 .map_err(|e| e.to_string())?;
-            let material = incoming.map(|stock| stock.material_fingerprint());
+            let material = incoming.map(|stock| {
+                let mut hash = Sha256::new();
+                hash.update(stock.material_fingerprint()?);
+                hash.update(stock.continuous_stock()?.fingerprint()?);
+                Some(hash.finalize().into())
+            });
             by_op.insert(path.op.0.clone(), remembered(clearance, assembly, material));
         }
     }
@@ -248,6 +425,12 @@ pub fn lower_program(
             .count(),
         posted: 0,
     };
+    if canceled(control) {
+        return Err(LoweringError::Canceled.into());
+    }
+    if !approved && let Some((memo, key)) = program {
+        memo.remember(key);
+    }
     Ok(LowerOutput {
         arcs,
         lowered,
@@ -266,15 +449,29 @@ pub fn setup_envelope(
     stock: &dyn StockView,
     scene: &ClearanceScene<'_>,
 ) -> Result<SetupEnvelope, String> {
-    // The distance source's box is the material box when its boundary
-    // stays inside it, so only a boundary that may reach past it is built.
-    let bounds = if stock.boundary_within_bounds() {
-        stock.material_bounds()
-    } else {
-        let source = stock.distance_source().map_err(|e| e.to_string())?;
-        source.bounds()
+    // A sampled box may shrink past an unresolved ridge or disappear.
+    // Setup transfers must clear at least the complete original enclosure.
+    let exact = stock
+        .continuous_stock()
+        .or_else(|| {
+            let outer = stock.enclosing_blank()?;
+            let analytic = chipwise_stockview::AnalyticStock::new(
+                outer,
+                chipwise_contact::SweepOptions::default().tolerance,
+            )
+            .ok()?;
+            analytic.continuous_stock()
+        })
+        .ok_or("Missing original stock clearance bounds")?
+        .bounds();
+    let mut bounds = Aabb3 {
+        min: Point3::from_array(exact.min),
+        max: Point3::from_array(exact.max),
+    };
+    if let Some(sampled) = stock.material_bounds() {
+        bounds.min = bounds.min.min(sampled.min);
+        bounds.max = bounds.max.max(sampled.max);
     }
-    .ok_or("Missing stock clearance bounds")?;
     let obstacles = scene
         .obstacles()
         .map(|obstacle| {
@@ -394,12 +591,48 @@ struct AssemblyClearance<'a> {
 /// summary, the posting for the simulation and later revisions.
 #[derive(Default)]
 pub struct ClearanceMemo {
+    // Completed stock checks only. Retain no paths, tools, stock or
+    // lowering output. The independent pose memo has its own lifetime.
+    programs: std::sync::Mutex<std::collections::VecDeque<ProgramKey>>,
+    #[cfg(test)]
+    program_hits: std::sync::atomic::AtomicUsize,
     answers: std::sync::Mutex<std::collections::HashMap<Digest, Result<(), usize>>>,
     reused: std::sync::atomic::AtomicUsize,
     checked: std::sync::atomic::AtomicUsize,
 }
 
 impl ClearanceMemo {
+    const PROGRAMS: usize = 16;
+
+    fn approved(&self, key: ProgramKey, validate_clock: impl FnOnce() -> bool) -> bool {
+        let previous = self
+            .programs
+            .lock()
+            .expect("program proofs")
+            .iter()
+            .find(|prior| prior.geometry == key.geometry)
+            .copied();
+        // Drop the memo lock before lowering. Unrepresentable clocks
+        // take the fresh path to preserve the original refusal.
+        let found = previous.is_some_and(|prior| prior.rates == key.rates || validate_clock());
+        #[cfg(test)]
+        if found {
+            self.program_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        found
+    }
+
+    fn remember(&self, key: ProgramKey) {
+        let mut programs = self.programs.lock().expect("program proofs");
+        if !programs.iter().any(|prior| prior.geometry == key.geometry) {
+            if programs.len() == Self::PROGRAMS {
+                programs.pop_front();
+            }
+            programs.push_back(key);
+        }
+    }
+
     /// Past this many answers the memo starts again from empty.
     const LIMIT: usize = 1 << 18;
 
@@ -596,6 +829,8 @@ fn holds_bar(bounds: Aabb3, (start, end, radius): (Point3, Point3, f64)) -> bool
 
 #[cfg(test)]
 mod tests {
+    mod approval;
+
     use super::*;
     use chipwise_cutter::{AssemblyGeometry, Cutter, CutterShape};
     use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, SurfaceHint, TriMesh, glam::DQuat};

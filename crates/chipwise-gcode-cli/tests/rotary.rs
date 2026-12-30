@@ -52,7 +52,7 @@ fn simulate_with_profile(
         command.arg("--part").arg(part);
     }
     let output = command.output().unwrap();
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
             "sim {} returned {}: {error}\n{}\n{}",
             program.display(),
@@ -60,7 +60,15 @@ fn simulate_with_profile(
             String::from_utf8_lossy(&output.stderr),
             String::from_utf8_lossy(&output.stdout),
         )
-    })
+    });
+    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+        eprintln!(
+            "cli_stock {profile} {} {}",
+            program.display(),
+            report["continuousStock"]
+        );
+    }
+    report
 }
 
 fn summary(report: &Value, key: &str) -> f64 {
@@ -93,6 +101,7 @@ fn indexed_pockets_remove_stock_from_all_four_faces() {
     let pocket = 4. * 4. + 4. * 4. * 3. + PI * 3_f64.powi(2);
     assert_volume(stock - remaining, 4. * pocket);
     assert_eq!(summary(&report, "collisions"), 0.);
+    assert_eq!(report["continuousStock"]["clear"], true);
     assert_eq!(report["problems"], serde_json::json!([]));
 }
 
@@ -105,6 +114,7 @@ fn inverse_time_and_units_per_minute_remove_the_same_two_turn_helix() {
     for report in [&g94, &g93] {
         assert_volume(stock - summary(report, "remainingMm3"), expected);
         assert_eq!(summary(report, "collisions"), 0.);
+        assert_eq!(report["continuousStock"]["clear"], true);
         assert_eq!(summary(report, "windingTurns"), 2.);
         assert_eq!(report["problems"], serde_json::json!([]));
     }
@@ -229,6 +239,7 @@ fn posted_three_axis_facing_still_verifies_without_stock_problems() {
         50. * 16. * 0.35,
     );
     assert_eq!(summary(&report, "windingTurns"), 0.);
+    assert_eq!(report["continuousStock"]["clear"], true);
     assert_eq!(report["problems"], serde_json::json!([]));
 }
 
@@ -274,7 +285,18 @@ fn g95_times_known_spindle_and_marks_semantic_stock_contact() {
     assert_eq!(report["tools"][0]["number"], 7);
     assert_eq!(report["tools"][1]["number"], 42);
     let problems = report["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 2, "{report}");
+    // The incoming stock under the withdrawal is precisely where the
+    // noncutting feed struck it. That feed cannot establish a cleared
+    // route or a surviving interior witness for the return.
+    assert_eq!(problems.len(), 3, "{report}");
+    let withdrawal = problems.iter().find(|p| p["line"] == 6).unwrap();
+    assert_eq!(withdrawal["code"], "replay.stock_uncertain");
+    assert_eq!(withdrawal["class"], "inconclusive");
+    assert_eq!(withdrawal["severity"], "note");
+    assert!(withdrawal["xyz"].is_null());
+    assert_eq!(report["continuousStock"]["unresolved"], 1);
+    assert_eq!(report["continuousStock"]["contacts"], 1);
+    assert_eq!(report["summary"]["collisions"], 1);
     let link = problems.iter().find(|p| p["line"] == 5).unwrap();
     assert_eq!(link["kind"], "collision");
     assert_eq!(link["code"], "replay.noncutting_feed_into_stock");

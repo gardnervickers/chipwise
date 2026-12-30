@@ -14,7 +14,11 @@ use chipwise_geom::{Aabb3, Point2, Point3, Unit2, Unit3, Vec2, Vec3};
 use chipwise_kinematics::{
     LowerOptions, Lowered, LoweringError, MachineGeometry, MachineModel, PoseClearance, Setup,
 };
-use chipwise_stockview::{StockBlank, StockView};
+use chipwise_stockview::{
+    AnalyticStock, StockBlank, StockDistance, StockView,
+    motion::{StockMotion, machine_enclosure},
+    proof::{Budget, Clearance as StockClearance},
+};
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
 
 use super::{ClearanceChoice, StandardLinker};
@@ -49,6 +53,9 @@ pub struct ContactPoseClearance<'a> {
     scene: &'a ClearanceScene<'a>,
     fixed: ClearanceChecker<'a>,
     stock: Option<ClearanceScene<'a>>,
+    incoming: Option<&'a dyn StockView>,
+    continuous: Option<StockMotion>,
+    machine_stock: Option<StockDistance<'static>>,
     /// The stock's [chipwise_stockview::StockDistance::round_enclosure].
     stock_cylinder: Option<(Point3, Point3, f64)>,
     assembly: &'a Assembly,
@@ -68,36 +75,62 @@ impl<'a> ContactPoseClearance<'a> {
         stock: Option<&'a dyn StockView>,
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
+        let incoming = stock;
         let mut stock_cylinder = None;
+        let mut continuous = None;
+        let mut machine_stock = None;
         let stock = stock
             .map(|view| {
+                let failed = |message: String| ContactError::Clearance {
+                    location: Point3::ZERO,
+                    message,
+                };
+                continuous =
+                    Some(StockMotion::new(view, assembly).map_err(|why| {
+                        failed(format!("Cannot certify reposition stock. {why}"))
+                    })?);
+                let outer = machine_enclosure(view)
+                    .ok_or_else(|| failed("Missing original stock enclosure.".to_owned()))?;
+                machine_stock = Some(
+                    AnalyticStock::new(outer, options.tolerance)
+                        .and_then(|blank| blank.owned_distance())
+                        .map_err(|why| failed(why.to_string()))?,
+                );
                 let source = view
                     .distance_source()
                     .map_err(|error| ContactError::Clearance {
                         location: Point3::ZERO,
                         message: format!("Cannot query reposition stock: {error}"),
                     })?;
-                stock_cylinder = source.round_enclosure();
+                stock_cylinder = machine_stock
+                    .as_ref()
+                    .and_then(StockDistance::round_enclosure);
                 stock_scene(source, scene.backend())
             })
             .transpose()?;
         let mut clearance = Self::prepare(scene, assembly, stock, options)?;
         clearance.stock_cylinder = stock_cylinder;
+        clearance.incoming = incoming;
+        clearance.continuous = continuous;
+        clearance.machine_stock = machine_stock;
         Ok(clearance)
     }
 
-    /// Prepare using an already available distance source for the current stock.
-    /// The separate stock source is checked against the whole assembly.
+    /// A bare distance source does not identify the original solid or its
+    /// removal history. Supply a stock view to [Self::new] for stock checks.
     pub fn from_stock_distance(
         scene: &'a ClearanceScene<'a>,
         assembly: &'a Assembly,
         stock: Option<&'a dyn DistanceSource>,
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
-        let stock = stock
-            .map(|source| stock_scene(source, scene.backend()))
-            .transpose()?;
-        Self::prepare(scene, assembly, stock, options)
+        if stock.is_some() {
+            return Err(ContactError::Clearance {
+                location: Point3::ZERO,
+                message: "Reposition clearance needs a continuous stock view.".into(),
+            });
+        }
+        Self::prepare(scene, assembly, None, options)
     }
 
     fn prepare(
@@ -106,6 +139,17 @@ impl<'a> ContactPoseClearance<'a> {
         stock: Option<ClearanceScene<'a>>,
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
+        if stock.is_none()
+            && scene
+                .obstacles()
+                .any(|body| body.kind == ObstacleKind::Stock)
+        {
+            return Err(ContactError::Clearance {
+                location: Point3::ZERO,
+                message: "Supply the stock view for the stock obstacle before repositioning."
+                    .into(),
+            });
+        }
         let radius = assembly_radius(assembly);
         if !radius.is_finite() {
             return Err(ContactError::Clearance {
@@ -119,9 +163,22 @@ impl<'a> ContactPoseClearance<'a> {
             fixed,
             stock,
             stock_cylinder: None,
+            incoming: None,
+            continuous: None,
+            machine_stock: None,
             assembly,
             options,
             radius,
+        })
+    }
+
+    fn stock_clear(&self, from: Point3, to: Point3, axis: Unit3, gap: f64) -> bool {
+        self.continuous.as_ref().is_none_or(|model| {
+            let mut budget = Budget::new(200_000, 32 * 1024 * 1024, &|| false);
+            matches!(
+                model.travel(from, to, axis, gap, &mut budget),
+                Ok(StockClearance::Clear)
+            )
         })
     }
 
@@ -143,6 +200,15 @@ impl<'a> ContactPoseClearance<'a> {
         setup: &Setup,
         options: &LowerOptions,
     ) -> Result<Lowered, LoweringError> {
+        if let Some(view) = self.incoming {
+            super::certify_stock_before_expansion(
+                view,
+                paths.iter().map(|p| (p, self.assembly)),
+                options.tolerance,
+                None,
+            )
+            .map_err(|why| LoweringError::MachineGeometry(why.to_string()))?;
+        }
         let mut options = options.clone();
         if options.clearance_radius_mm.is_finite() && options.clearance_radius_mm >= 0.0 {
             options.clearance_radius_mm = options.clearance_radius_mm.max(self.radius);
@@ -157,10 +223,9 @@ impl PoseClearance for ContactPoseClearance<'_> {
             assembly: self.assembly,
             scene: self.scene,
             stock: self
-                .stock
+                .machine_stock
                 .as_ref()
-                .and_then(|scene| scene.obstacles().next())
-                .map(|obstacle| obstacle.source),
+                .map(|source| source as &dyn DistanceSource),
         })
     }
 
@@ -170,11 +235,35 @@ impl PoseClearance for ContactPoseClearance<'_> {
             ClearanceChecker::new(scene, self.assembly, self.options)
                 .map_or(f64::NEG_INFINITY, |checker| checker.pose_margin(tip, axis))
         });
-        fixed.min(stock) - self.options.required_margin
+        let gap = self.options.required_margin;
+        let proposed = fixed.min(stock) - gap;
+        if self.continuous.is_none() || proposed < 0.0 {
+            return proposed;
+        }
+        // A margin can certify more than the pose. Only publish the
+        // portion proven against the original solid and all prior cuts.
+        // Empty sampled stock can propose infinity.
+        let mut spare = if proposed.is_finite() {
+            proposed
+        } else {
+            self.radius
+        };
+        for _ in 0..8 {
+            if self.stock_clear(tip, tip, axis, (gap + spare).next_up()) {
+                return spare;
+            }
+            spare *= 0.5;
+        }
+        if self.stock_clear(tip, tip, axis, gap) {
+            0.0
+        } else {
+            f64::NEG_INFINITY
+        }
     }
 
     fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
-        self.fixed.translation_is_clear(from, to, axis)
+        self.stock_clear(from, to, axis, self.options.required_margin)
+            && self.fixed.translation_is_clear(from, to, axis)
             && self.stock.as_ref().is_none_or(|scene| {
                 ClearanceChecker::new(scene, self.assembly, self.options)
                     .is_ok_and(|checker| checker.translation_is_clear(from, to, axis))
@@ -196,17 +285,36 @@ impl PoseClearance for ContactPoseClearance<'_> {
         axis: Unit3,
         travel: f64,
     ) -> bool {
-        let d = direction.get();
-        let off_line = |point: Point3| {
-            let v = point - center;
-            v - d * v.dot(d)
+        // Cross products express distance to the line without subtracting
+        // a large projected point. Include the full coordinate scale in
+        // the rounding allowance, even for an almost coaxial obstacle.
+        if !center.is_finite() || !tip.is_finite() || !travel.is_finite() || travel < 0. {
+            return false;
+        }
+        let d = direction.get().normalize();
+        let mut scale = tip.abs().max(center.abs()).max_element().max(1.);
+        let mut off_line = |p: Point3| {
+            scale = scale.max(p.abs().max_element());
+            (p - center).cross(d)
         };
         // Distance to the line is largest at an end of the axis.
         let blank = self.stock_cylinder.map(|(start, end, radius)| {
             let reach = off_line(start).length().max(off_line(end).length()) + radius;
             reach * (1.0 + 64.0 * f64::EPSILON)
         });
-        let mut enclosing = 0.0_f64;
+        // The distance source may have no sampled material at all.
+        // Bound the original solid independently, including both end caps.
+        let mut enclosing = self.machine_stock.as_ref().map_or(0.0, |source| {
+            source.bounds().map_or(f64::INFINITY, |bounds| {
+                super::stock::corners(bounds)
+                    .into_iter()
+                    .map(|p| off_line(p).length())
+                    .fold(0.0, f64::max)
+            })
+        });
+        if let Some(bound) = blank {
+            enclosing = enclosing.min(bound);
+        }
         for (scene, blank) in std::iter::once((self.scene, None))
             .chain(self.stock.as_ref().map(|scene| (scene, blank)))
         {
@@ -232,30 +340,52 @@ impl PoseClearance for ContactPoseClearance<'_> {
                     .max(reach + obstacle.required_clearance + obstacle.allowance.max(0.0));
             }
         }
-        // The nearest point of each band's axis segment to the line, less
-        // the band's radius.
+        // A guessed nearest point proposes a separating direction. Its
+        // projection must separate BOTH ends of the axis segment after
+        // deducting the band's outer radius. This remains a lower bound
+        // even for a badly conditioned (almost parallel) segment.
         let base = off_line(tip);
-        let along = off_line(tip + axis.get()) - base;
-        let nearest = self
-            .assembly
-            .bounding_cylinders()
-            .iter()
-            .map(|band| {
+        let along = axis.get().normalize().cross(d);
+        let roundoff = (scale + self.radius + travel + enclosing) * (512. * f64::EPSILON);
+        let required = enclosing + self.options.required_margin + travel + roundoff;
+        required.is_finite()
+            && self.assembly.bounding_cylinders().iter().all(|band| {
                 let span = along.length_squared();
-                let s = if span > 0.0 {
+                let s = if span > 0. {
                     (-base.dot(along) / span).clamp(band.z_low, band.z_high)
                 } else {
                     band.z_low
                 };
-                (base + along * s).length() - band.r_max
+                let Some(n) = Unit3::new(base + along * s) else {
+                    return false;
+                };
+                let support = |h| n.get().dot(base + along * h);
+                support(band.z_low).min(support(band.z_high)) - band.r_max > required
             })
-            .fold(f64::INFINITY, f64::min);
-        nearest.is_finite()
-            && enclosing.is_finite()
-            && nearest - travel >= enclosing + self.options.required_margin
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        if poses.is_empty() || bounds.len() + 1 != poses.len() {
+            return Err(0);
+        }
+        if self.continuous.is_some() {
+            // For an arbitrary rotary path the supplied material travel,
+            // not its endpoint chord, bounds every assembly point.
+            for (i, &(tip, axis)) in poses.iter().take(bounds.len().max(1)).enumerate() {
+                let travel = bounds.get(i).copied().unwrap_or_default();
+                if !travel.is_finite()
+                    || travel < 0.0
+                    || !self.stock_clear(
+                        tip,
+                        tip,
+                        axis,
+                        (travel + self.options.required_margin).next_up(),
+                    )
+                {
+                    return Err(i);
+                }
+            }
+        }
         let fixed = self.fixed.path_clear(poses, bounds);
         let stock = self.stock.as_ref().map_or(Ok(()), |scene| {
             ClearanceChecker::new(scene, self.assembly, self.options)
@@ -857,6 +987,75 @@ pub(super) fn transfer(surface: Clearance, from: Point3, to: Point3) -> Option<V
 mod tests {
     use super::*;
     use crate::chart::CylinderChart;
+
+    #[test]
+    fn actual_expansion_must_raise_over_an_obstacle_and_refuse_a_trapped_station() {
+        use chipwise_cutter::{AssemblyGeometry, Cutter, CutterShape};
+        use chipwise_toolpath::{OpId, Pose, RepositionReason, Span, ToolId};
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 1. }, 3.).unwrap(),
+            AssemblyGeometry {
+                stickout: 5.,
+                shank_diameter: 1.,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let scene = ClearanceScene::new();
+        let machine = chipwise_kinematics::profiles::named("xyz")
+            .unwrap()
+            .without_bodies();
+        let at = |x| Pose {
+            tip: Point3::new(x, 0., 0.),
+            axis: Unit3::Z,
+        };
+        let paths = [Toolpath {
+            op: OpId("transfer".into()),
+            tool: ToolId("flat".into()),
+            tolerance: Default::default(),
+            spans: vec![Span::Reposition {
+                from: at(-5.),
+                to: at(5.),
+                via: Clearance::Plane {
+                    point: Point3::Z,
+                    normal: Unit3::Z,
+                },
+                reason: RepositionReason::BetweenPasses,
+            }],
+        }];
+        let lower = |x: f64| {
+            let stock = AnalyticStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::new(x - 1., -1., -1.),
+                    max: Point3::new(x + 1., 1., 2.),
+                }),
+                0.01,
+            )
+            .unwrap();
+            let provider = lowering_clearance(&scene, &assembly, Some(&stock)).unwrap();
+            provider.lower(
+                &paths,
+                &machine,
+                &Setup::default(),
+                &LowerOptions::default(),
+            )
+        };
+        // The requested plane crosses stock. Recover by raising it and
+        // certifying the entire replacement route, not by accepting z=1.
+        let raised = lower(0.).unwrap();
+        let across = raised
+            .moves()
+            .find(|m| m.from[0] < 0. && m.to[0] > 0.)
+            .unwrap();
+        assert!(across.from[2] > 2. && across.to[2] > 2.);
+        assert!(matches!(
+            lower(-5.),
+            Err(LoweringError::RepositionBlocked { .. })
+        ));
+    }
 
     #[test]
     fn full_withdrawal_clears_fixture_vertices_in_the_resolved_surface_frame() {

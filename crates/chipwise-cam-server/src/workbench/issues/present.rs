@@ -340,6 +340,9 @@ fn rewrite(job: &Job, row: Value) -> Value {
         }
     }
     let mut issue = Value::Object(issue);
+    if row["code"] == "replay.stock_uncertain" && row["status"] == "unresolved" {
+        issue["status"] = json!("unresolved");
+    }
     if row["targets"].is_array() && matches!(row["kind"].as_str(), Some("switchedOff" | "leftOut"))
     {
         issue["targets"] = row["targets"].clone();
@@ -620,6 +623,9 @@ fn explain(
                     .unwrap_or_default(),
             ),
         );
+    }
+    if row["code"] == "replay.stock_uncertain" {
+        return ("Stock clearance unresolved".into(), sentence(text));
     }
     if row["code"] == "replay.unavailable" {
         let reason = row["reason"]

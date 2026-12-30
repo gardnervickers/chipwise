@@ -4,6 +4,7 @@ use std::fmt;
 
 use chipwise_contact::{Contact, ContactError, ToolPose};
 use chipwise_geom::Point3;
+use chipwise_stockview::{Component, proof::Reason};
 use chipwise_toolpath::OpId;
 
 use super::PoseHit;
@@ -112,6 +113,9 @@ pub enum PlanErrorKind {
     Contact(Box<ContactError>),
     /// Canonical toolpath validation failed.
     Validation,
+    /// The first canonical error returned by the stock command validator.
+    /// Keep its exact location and code for checked lowering.
+    StockValidation(Box<chipwise_toolpath::ValidationError>),
 }
 
 impl PlanErrorKind {
@@ -218,10 +222,76 @@ pub struct EntryAttempt {
     pub assembly: chipwise_cutter::Assembly,
 }
 
+/// A continuous stock check distinguishes overlap from an inability to
+/// prove separation. Neither result is a distance measurement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StockMotionFailure {
+    /// A point strictly inside both the incoming stock and this component.
+    Contact {
+        /// Assembly band carrying the witness.
+        component: Component,
+        /// Part coordinates, in mm.
+        point: Point3,
+    },
+    /// The requested separation could not be established.
+    Unresolved {
+        /// Absent if evaluating the stock or the whole path failed first.
+        component: Option<Component>,
+        /// The uncertainty or exhausted allowance that stopped the check.
+        reason: Reason,
+    },
+}
+
+impl fmt::Display for StockMotionFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn band(component: Component) -> &'static str {
+            match component {
+                Component::Cutter => "Cutter",
+                Component::Shank => "Shank",
+                Component::Holder => "Holder or spindle nose",
+            }
+        }
+
+        fn unresolved(reason: Reason) -> &'static str {
+            match reason {
+                Reason::History => "The incoming stock history is incomplete.",
+                Reason::Unsupported => "The stock or motion model cannot bound this movement.",
+                Reason::Boundary => "The path is too close to the possible stock boundary.",
+                Reason::Contact => "Earlier contact with stock cannot be ruled out.",
+                Reason::Numeric => "The geometry exceeds the numeric range of the stock check.",
+                Reason::Precision => {
+                    "The remaining separation is below the precision of the stock check."
+                }
+                Reason::Work => "The stock check reached its work limit.",
+                Reason::Memory => "The stock check reached its memory limit.",
+            }
+        }
+
+        match *self {
+            Self::Contact { component, .. } => {
+                write!(f, "{} overlaps incoming stock.", band(component))
+            }
+            Self::Unresolved { component, reason } => write!(
+                f,
+                "{} clearance from incoming stock is unresolved. {}",
+                component.map(band).unwrap_or("Tool assembly"),
+                unresolved(reason)
+            ),
+        }
+    }
+}
+
 /// Evidence for a link refusal. The broader error kind controls which
 /// geometric retries the linker can attempt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LinkRefusal {
+    /// An ordered stock check of cutting or non-cutting movement failed.
+    StockMotion {
+        /// Zero-based span and item when a particular path leg failed.
+        leg: Option<(usize, usize)>,
+        /// Failure on the incoming stock at this step.
+        failure: StockMotionFailure,
+    },
     /// A cutting piece was not certified clear of incoming stock above the flutes.
     CutStockClearance,
     /// No admissible approach was found. Stock height is a measurement
@@ -253,7 +323,7 @@ pub mod plan_code {
     pub const ENTRY_HOLDER: &str = "entry_holder";
     /// The tool cannot be lifted out of the end of the previous piece.
     pub const ENTRY_WITHDRAWAL: &str = "entry_withdrawal";
-    /// A cutting piece was not certified clear of stock above the flutes.
+    /// A stock clearance or non-cutting assembly check failed.
     pub const STOCK_CLEARANCE: &str = "stock_clearance";
     /// The motion would enter a zone set to be kept clear.
     pub const AVOID_ZONE: &str = "avoid_zone";
@@ -354,7 +424,11 @@ impl PlanError {
                 Some(_) => ("machine_collision", Class::Collision),
                 None if self.assembly_contact.is_some() => ("assembly_contact", Class::Collision),
                 None => match self.link_refusal {
-                    Some(LinkRefusal::CutStockClearance) => {
+                    Some(LinkRefusal::StockMotion {
+                        failure: StockMotionFailure::Contact { .. },
+                        ..
+                    }) => (plan_code::STOCK_CLEARANCE, Class::Collision),
+                    Some(LinkRefusal::CutStockClearance | LinkRefusal::StockMotion { .. }) => {
                         (plan_code::STOCK_CLEARANCE, Class::Inconclusive)
                     }
                     Some(LinkRefusal::AvoidZone) => (plan_code::AVOID_ZONE, Class::Inconclusive),
@@ -395,7 +469,7 @@ impl PlanError {
                 (code, Class::Inconclusive)
             }
             K::FinishStockUnresolved => ("finish_stock_unresolved", Class::Inconclusive),
-            K::Validation => ("validation", Class::Unsupported),
+            K::Validation | K::StockValidation(_) => ("validation", Class::Unsupported),
         };
         let mut finding =
             Finding::new(Code::scoped(plan_code::SCOPE, name), class, Severity::Error);
@@ -427,6 +501,30 @@ impl PlanError {
         }
         if self.link_refusal == Some(LinkRefusal::CutStockClearance) {
             finding.body = Some(Body::Stock);
+        }
+        if let Some(LinkRefusal::StockMotion { leg, failure }) = self.link_refusal {
+            finding.source = leg.and_then(|(span, item)| {
+                Some(chipwise_finding::Span {
+                    span: span.try_into().ok()?,
+                    index: item.try_into().ok()?,
+                })
+            });
+            finding.body = Some(Body::Stock);
+            let component = match failure {
+                StockMotionFailure::Contact { component, point } => {
+                    finding.at = Some(At {
+                        frame: Frame::Part,
+                        xyz: point.to_array(),
+                    });
+                    Some(component)
+                }
+                StockMotionFailure::Unresolved { component, .. } => component,
+            };
+            finding.tool_part = component.map(|part| match part {
+                Component::Cutter => ToolPart::Cutter,
+                Component::Shank => ToolPart::Shank,
+                Component::Holder => ToolPart::Holder,
+            });
         }
         if let Some(stock) = self.finish_stock {
             finding.body = Some(Body::Stock);

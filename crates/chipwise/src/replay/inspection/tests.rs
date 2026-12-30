@@ -307,7 +307,8 @@ fn playback_on(shape: StockShape, moves: Vec<JointMove>) -> Playback {
     Playback {
         stock: whole_from(shape, &moves, &tools, None, None).into(),
         machine: Box::new(Xyz::default()),
-        motion: MotionProgram {
+        source: None,
+        motion: Arc::new(MotionProgram {
             moves,
             tools: vec![1, 2],
             total: 90.,
@@ -315,7 +316,7 @@ fn playback_on(shape: StockShape, moves: Vec<JointMove>) -> Playback {
             findings: vec![],
             max_tip_feed_ratio: 1.,
             winding_turns_by_axis: Default::default(),
-        },
+        }),
         tools,
         ops: vec![],
         transferred: false,
@@ -351,7 +352,7 @@ fn removal_belongs_to_the_first_cut_and_appears_only_after_contact() {
     let right = pass(0, [0.5, -2.], [0.5, 2.]);
     let mut p = playback(vec![left.clone(), right, left]);
     p.ops = vec!["other".into(), "first".into(), "recut".into()];
-    for (m, op) in p.motion.moves.iter_mut().zip([1, 0, 2]) {
+    for (m, op) in Arc::make_mut(&mut p.motion).moves.iter_mut().zip([1, 0, 2]) {
         m.op = Some(op);
     }
     let section = |t| {
@@ -515,7 +516,7 @@ fn limits_and_supersession_refuse_instead_of_reusing_coarse_stock() {
     play.inspection = None;
     assert!(inspect(&play).is_err());
     play.inspection = Some(Source::Blank(BOX));
-    play.motion.moves.clear();
+    Arc::make_mut(&mut play.motion).moves.clear();
     assert!(inspect(&play).is_err());
     assert!(matches!(
         play.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 0., &AtomicBool::new(true)),
@@ -670,16 +671,20 @@ fn repeated_local_sweeps_refuse_before_ray_allocation() {
     };
     let first = early(&play);
     // A valid playback can exceed the smaller local inspection budget.
-    play.motion.moves.resize(16_385, play.motion.moves[0]);
+    let first_move = play.motion.moves[0];
+    Arc::make_mut(&mut play.motion)
+        .moves
+        .resize(16_385, first_move);
     assert_eq!(early(&play), first);
     let result = play.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 16_385., &NEVER_CANCELED);
     let Err(ReplayError::Failed(finding)) = result else {
         panic!("expected refusal for too many overlapping local sweeps");
     };
     assert!(finding.detail.as_deref().unwrap().contains("ray work"));
-    play.motion
+    let first_move = play.motion.moves[0];
+    Arc::make_mut(&mut play.motion)
         .moves
-        .resize(MAX_MOVES + 1, play.motion.moves[0]);
+        .resize(MAX_MOVES + 1, first_move);
     assert!(play.can_inspect_stock());
     assert_eq!(early(&play), first);
     let result = play.inspect_stock(
@@ -714,7 +719,9 @@ fn narrow_overlapping_sweeps_fit_without_changing_first_removal() {
     assert!(first.removed_by.contains(&Some(0)));
     let mut repeated = stroke;
     repeated.op = Some(1);
-    play.motion.moves.resize(16_385, repeated);
+    Arc::make_mut(&mut play.motion)
+        .moves
+        .resize(16_385, repeated);
     let clock = play.motion.moves.len() as f64;
     let native_window = window(BOX, CENTER, [0.75, 0.75, 0.], 1.5).unwrap();
     assert!(
@@ -734,7 +741,9 @@ fn narrow_overlapping_sweeps_fit_without_changing_first_removal() {
     assert_eq!(result.target, first.target);
     assert_eq!(result.pitch_mm, first.pitch_mm);
 
-    play.motion.moves.resize(40_000, repeated);
+    Arc::make_mut(&mut play.motion)
+        .moves
+        .resize(40_000, repeated);
     let Err(ReplayError::Failed(finding)) =
         play.inspect_stock(SectionPlane::Xy, CENTER, 1.5, 40_000., &NEVER_CANCELED)
     else {
@@ -756,7 +765,10 @@ fn disjoint_plane_has_no_stock_but_still_samples_the_target() {
         max: [1., 1., -0.125],
     };
     let mut play = playback_on(shape, vec![pass(0, [-1., 0.], [1., 0.])]);
-    play.motion.moves.resize(16_385, play.motion.moves[0]);
+    let first_move = play.motion.moves[0];
+    Arc::make_mut(&mut play.motion)
+        .moves
+        .resize(16_385, first_move);
     let clock = play.motion.moves.len() as f64;
     let upper_boundary = [0., 0., -0.125];
     let section = play
@@ -831,13 +843,13 @@ fn region_uses_active_motion_and_rechecks_after_replacement_and_cancel() {
         play.inspect_region(lo, hi, 0.5, &AtomicBool::new(true)),
         Err(ReplayError::Canceled)
     ));
-    play.motion.moves[0] = pass(1, [-2., 0.], [2., 0.]);
+    Arc::make_mut(&mut play.motion).moves[0] = pass(1, [-2., 0.], [2., 0.]);
     assert!(matches!(at(&play, 0.5), StockRegion::InteriorPoint(_)));
-    play.motion.moves[0] = original;
+    Arc::make_mut(&mut play.motion).moves[0] = original;
     assert_eq!(at(&play, 0.5), at(&playback(vec![original]), 0.5));
     let mut rapid = original;
     rapid.kind = MoveKind::Rapid;
-    play.motion.moves[0] = rapid;
+    Arc::make_mut(&mut play.motion).moves[0] = rapid;
     assert_eq!(
         at(&play, 1.),
         StockRegion::Unresolved(RegionUncertainty::Motion)
@@ -913,9 +925,18 @@ fn region_refuses_missing_motion_and_exhausted_work_without_polluting_a_retry() 
         StockRegion::Unresolved(RegionUncertainty::History)
     );
     play.inspection_complete = true;
-    play.motion.moves.resize(16_385, play.motion.moves[0]);
+    let first_move = play.motion.moves[0];
+    Arc::make_mut(&mut play.motion)
+        .moves
+        .resize(16_385, first_move);
+    // Repeated assemblies now fit at this length. Exceed the same
+    // 4 MiB budget with a longer history and retry the original prefix.
+    assert_eq!(read(&play, 16_385.), StockRegion::Covered);
+    Arc::make_mut(&mut play.motion)
+        .moves
+        .resize(32_769, first_move);
     assert_eq!(
-        read(&play, 16_385.),
+        read(&play, 32_769.),
         StockRegion::Unresolved(RegionUncertainty::Budget)
     );
     assert_eq!(read(&play, 1.), StockRegion::Covered);

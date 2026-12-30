@@ -8,6 +8,47 @@ use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
 use crate::engine::trace::params_tests::assert_param_errors;
 
 #[test]
+fn wall_reach_context_keeps_the_failed_leg_and_does_not_confuse_flute_and_stickout() {
+    use chipwise_camcore::pipeline::{LinkRefusal, StockMotionFailure};
+    use chipwise_stockview::{Component, proof::Reason};
+    let diagnostic = |height, flute, stickout, component| {
+        let mut err = PlanError::new(
+            &OpId("wall".into()),
+            Stage::Linking,
+            None,
+            PlanErrorKind::CollisionUnresolved,
+            "Check stopped.",
+        );
+        err.link_refusal = Some(LinkRefusal::StockMotion {
+            leg: Some((3, 4)),
+            failure: StockMotionFailure::Unresolved {
+                component,
+                reason: Reason::Work,
+            },
+        });
+        wall_reach_context(err.into(), height, flute, stickout).diagnostic(&Value::Null)
+    };
+    for height in [8., 9.] {
+        let result = diagnostic(height, 8., 11., Some(Component::Shank));
+        assert_eq!(result["stockComponent"], "shank");
+        assert_eq!(result["stockOutcome"], "unresolved");
+        assert_eq!(result["stockReason"], "work");
+        assert_eq!(result["stockSpan"], 3);
+        assert_eq!(result["stockItem"], 4);
+        let detail = result["detail"].as_str().unwrap();
+        assert!(detail.contains(&format!("{height:.3} mm with 8.000 mm flutes")));
+    }
+    for result in [
+        diagnostic(7.9, 8., 11., None),
+        diagnostic(8., 9., 8., None),
+        diagnostic(8., 8., 11., Some(Component::Holder)),
+        diagnostic(8., 8., 11., Some(Component::Cutter)),
+    ] {
+        assert_eq!(result["detail"], "Check stopped.");
+    }
+}
+
+#[test]
 fn only_coaxial_analytic_arcs_qualify_in_the_cutting_frame() {
     use chipwise_geom::glam::DQuat;
     let frame = Rigid::from_rotation_translation(

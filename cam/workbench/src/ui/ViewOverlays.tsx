@@ -86,7 +86,7 @@ function Layers() {
       {S.manifest.layers.map((l: any) => l.id === 'part' ? layer('edges', 'Model edges') : <>
         {layer(l.id, l.label, undefined, l.accent)}
         {l.id === 'stock' && stock && <>
-          <button class="row sub" aria-pressed={viewport.heat} onClick={heat} title="Colour the stock by how thick it stands over the part"><i />By thickness</button>
+          <button class="row sub" aria-pressed={viewport.heat} onClick={heat} title="Colour the stock by estimated thickness on the planned playback grid"><i />By thickness</button>
           {pitch !== null && <Scale pitch={pitch} />}
         </>}
         {l.id === 'paths' && <>

@@ -1695,3 +1695,290 @@ impl Reads {
         );
     }
 }
+
+#[test]
+fn replay_continuous_decisions_on_the_actual_trial_and_its_forks() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Budget, Clearance, Policy},
+    };
+    let blank = block();
+    let away = cut(&blank, 23.);
+    let other = cut(&blank, 21.);
+    let under = cut(&blank, 7.);
+    let pose = |z| Pose {
+        tip: Point3::new(7., 10., z),
+        axis: Unit3::Z,
+    };
+    let policy = Policy {
+        body_gap: 0.,
+        cutter_gap: 0.,
+        allow_retrace: true,
+    };
+    let log = log(&away, |stock| {
+        let trial = stock
+            .commit(&slot(15.), &tools(), CommitOptions::default())
+            .unwrap();
+        let incoming = StockMotion::for_path(trial.as_ref(), &small_tool()).unwrap();
+        let mut drill = incoming.clone();
+        let budget = || Budget::new(100_000, 1024 * 1024, &|| false);
+        assert_eq!(
+            drill.advance(pose(11.), pose(7.), true, true, 0., policy, &mut budget()),
+            Ok(Clearance::Clear)
+        );
+        assert_eq!(
+            drill.advance(pose(7.), pose(11.), false, true, 0., policy, &mut budget()),
+            Ok(Clearance::Retrace)
+        );
+        // A discarded branch's plunge never clears the parent's query.
+        assert!(matches!(
+            incoming.travel(pose(7.).tip, pose(11.).tip, Unit3::Z, 0., &mut budget()),
+            Ok(Clearance::Contact { .. })
+        ));
+    })
+    .unwrap();
+    assert!(!log.has_tiles());
+    assert!(log.holds_snapshot(&other), "remote slot should not matter");
+    assert!(!log.holds_snapshot(&under), "the rejected leg now clears");
+    let exact = self::log(&away, |stock| {
+        stock.continuous_stock().unwrap();
+    })
+    .unwrap();
+    assert!(
+        !exact.holds_snapshot(&other),
+        "unrestricted reads bind the prefix"
+    );
+}
+
+#[test]
+fn sampled_equality_does_not_prove_a_continuous_motion() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Budget, Clearance},
+    };
+    // The centre falls between every pair of rays in X and Y. Both
+    // footprints leave the same sampled base, one leaves a 0.2 mm web.
+    let square = |extra: f64| {
+        let mut stock = DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(4., 4., 1.),
+            }),
+            DexelSettings {
+                spacing: Some(0.5),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let side = [-extra, 4. + extra];
+        let p = |x: usize, y: usize| Point3::new(side[x], side[y], 0.125);
+        for [from, to] in [
+            [p(0, 0), p(1, 0)],
+            [p(1, 0), p(1, 1)],
+            [p(1, 1), p(0, 1)],
+            [p(0, 1), p(0, 0)],
+        ] {
+            stock = cut_line(&stock, from, to);
+        }
+        stock
+    };
+    let (cleared, pillar) = (square(-0.1_f64), square(0.1));
+    let key = cleared.material_fingerprint();
+    assert_eq!(key, pillar.material_fingerprint());
+    let read = |stock: &dyn StockView| {
+        StockMotion::for_path(stock, &small_tool())
+            .unwrap()
+            .travel(
+                Point3::new(-2., 2., 0.625),
+                Point3::new(6., 2., 0.625),
+                Unit3::Z,
+                0.,
+                &mut Budget::new(4_000_000, 1024 * 1024, &|| false),
+            )
+            .unwrap()
+    };
+    let reads = Reads::new();
+    assert_eq!(read(&Recorder::new(&cleared, &reads)), Clearance::Clear);
+    assert!(reads.observed().history);
+    let log = reads.finish().unwrap().planned_in(1., key);
+    assert!(matches!(read(&pillar), Clearance::Contact { .. }));
+    assert_eq!(log.held_by(&cleared, Some(key)), Some(HeldBy::Material));
+    assert_eq!(log.held_by(&pillar, Some(key)), None);
+    assert_eq!(log.held_by(&pillar, None), None);
+}
+
+#[test]
+fn a_budget_stop_records_only_a_rejection_and_cancellation_records_nothing() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Budget, Stop},
+    };
+    let stock = block();
+    for (work, canceled) in [(0, false), (1024, true)] {
+        let reads = Reads::new();
+        let branch = StockMotion::for_path(&Recorder::new(&stock, &reads), &small_tool()).unwrap();
+        let result = branch.travel(
+            Point3::Z * 12.,
+            Point3::Z * 13.,
+            Unit3::Z,
+            0.,
+            &mut Budget::new(work, 1024, &|| canceled),
+        );
+        if canceled {
+            assert_eq!(result, Err(Stop::Canceled));
+        } else {
+            assert!(matches!(result, Err(Stop::Unknown(_))));
+        }
+        drop(branch);
+        assert!(reads.observed().history);
+        if canceled {
+            assert!(reads.finish().is_none());
+        } else {
+            assert!(reads.finish().unwrap().holds(&cut(&stock, 23.)));
+        }
+    }
+    // Freezing an outstanding branch cannot return a partial record.
+    let reads = Reads::new();
+    let branch = StockMotion::for_path(&Recorder::new(&stock, &reads), &small_tool()).unwrap();
+    assert!(reads.finish().is_none());
+    drop(branch);
+    // A custom planner can inspect work, bytes, or the whole prefix.
+    let reads = Reads::exact();
+    let recorder = Recorder::new(&stock, &reads);
+    StockMotion::new(&recorder, &small_tool()).unwrap();
+    let log = reads.finish().unwrap();
+    assert!(log.holds(&stock));
+    assert!(!log.holds(&cut(&stock, 23.)));
+}
+
+/// Appending to an ordered prefix joins adjacent subtrees. A longer prefix
+/// can need another join even when all the commanded travel stays in air.
+#[test]
+fn replay_renews_work_but_carries_the_candidates_retained_history() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Budget, Clearance, Policy, Reason, Stop},
+    };
+    let one = cut(&block(), 7.);
+    let three = cut(&cut(&one, 15.), 23.);
+    let air = |stock: &dyn StockView, cap| {
+        let mut path = StockMotion::for_path(stock, &small_tool()).unwrap();
+        let mut used = 0;
+        let pose = |x| Pose {
+            tip: Point3::new(x, 4., 15.),
+            axis: Unit3::Z,
+        };
+        let travel = Policy {
+            cutter_gap: 0.1,
+            body_gap: 0.1,
+            allow_retrace: false,
+        };
+        for x in [2., 3.] {
+            let mut budget = Budget::new(100_000, cap, &|| false);
+            budget.reserve(used)?;
+            assert_eq!(
+                path.advance(pose(x), pose(x + 1.), false, true, 0., travel, &mut budget)?,
+                Clearance::Clear
+            );
+            used = budget.stats().bytes;
+        }
+        Ok::<_, Stop>(used)
+    };
+    let ample = 1024 * 1024;
+    let cap = air(&one, ample).unwrap();
+    assert!(air(&three, ample).unwrap() > cap);
+    assert_eq!(air(&three, cap), Err(Stop::Unknown(Reason::Memory)));
+    for (limit, expected) in [(ample, true), (cap, false)] {
+        let recorded = log(&one, |stock| assert_eq!(air(stock, limit), Ok(cap))).unwrap();
+        assert_eq!(recorded.holds(&three), expected);
+        assert!(recorded.holds(&one));
+    }
+}
+
+#[test]
+fn motion_log_pressure_discards_the_record_even_on_a_trial_successor() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Budget, Clearance},
+    };
+    let blank = block();
+    let allowance = |bytes, successor| {
+        let reads = Reads::new();
+        reads.seen.motion.get_or_init(|| MotionBudget::new(bytes));
+        let stock = Recorder::new(&blank, &reads);
+        let query = |view: &dyn StockView| {
+            let branch = StockMotion::for_path(view, &small_tool()).unwrap();
+            assert_eq!(
+                branch.travel(
+                    Point3::Z * 12.,
+                    Point3::Z * 13.,
+                    Unit3::Z,
+                    0.,
+                    &mut Budget::new(10_000, 1024 * 1024, &|| false),
+                ),
+                Ok(Clearance::Clear)
+            );
+        };
+        query(&stock);
+        if successor {
+            let trial = stock
+                .commit(&slot(15.), &tools(), CommitOptions::default())
+                .unwrap();
+            query(trial.as_ref());
+        }
+        assert!(reads.observed().history);
+        reads.finish()
+    };
+    assert!(allowance(0, false).is_none());
+    // The first sufficient power of two is less than twice the cost of
+    // one sequence. The same sequence on a trial must share the cap.
+    let cap = (0..24)
+        .map(|bit| 1 << bit)
+        .find(|&bytes| allowance(bytes, false).is_some())
+        .unwrap();
+    assert!(allowance(cap, true).is_none());
+    assert!(allowance(cap * 2, true).unwrap().holds(&blank));
+}
+
+/// A shifted slot gives the same air at the cutter, but now admits a
+/// previously rejected margin. The old *chosen* high route is still clear.
+#[test]
+fn a_rejected_early_margin_probe_changes_the_warm_route() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Budget, Clearance},
+    };
+    let first = cut(&block(), 7.);
+    let shifted = cut(&block(), 7.1);
+    let choose = |view: &dyn StockView| {
+        let motion = StockMotion::for_path(view, &small_tool()).unwrap();
+        let route = |z, margin| {
+            let trial = motion.clone();
+            let mut budget = Budget::new(2_000_000, 1024 * 1024, &|| false);
+            let p = |y| Point3::new(7.975, y, z);
+            [8., 10.].into_iter().all(|y| {
+                trial.travel(p(y), p(y + 2.), Unit3::Z, margin, &mut budget) == Ok(Clearance::Clear)
+            })
+        };
+        assert!(route(7., 0.));
+        if route(7., 0.05) {
+            7
+        } else {
+            assert!(route(12., 0.05));
+            12
+        }
+    };
+    let reads = Reads::new();
+    let old = choose(&Recorder::new(&first, &reads));
+    let log = reads.finish().unwrap();
+    assert_eq!(old, 12);
+    assert!(log.holds(&first));
+    let warm = if log.holds(&shifted) {
+        old
+    } else {
+        choose(&shifted)
+    };
+    let fresh = choose(&cut(&block(), 7.1));
+    assert_eq!(fresh, 7);
+    assert_eq!(warm, fresh);
+}

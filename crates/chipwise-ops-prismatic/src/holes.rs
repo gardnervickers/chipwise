@@ -51,6 +51,10 @@ use chipwise_camcore::{
 };
 use chipwise_contact::ToolPose;
 use chipwise_geom::{Point2, Point3, Unit3, tolerance::ToleranceStage};
+use chipwise_stockview::{
+    motion::{self, Column, StockMotion},
+    proof::{Budget, Stop},
+};
 use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath};
 use serde::{Deserialize, Serialize};
 
@@ -237,7 +241,16 @@ pub enum HoleNote {
         /// Part-frame centre of the excluded hole mouth.
         mouth: Point3,
     },
-    /// The current stock is already open over the cutter footprint at depth.
+    /// The requested cut would not remove material beyond tolerance.
+    WithinTolerance {
+        /// Part-frame centre of the excluded hole mouth.
+        mouth: Point3,
+        /// Requested machining tolerance, independent of stock sampling.
+        tolerance_mm: f64,
+        /// Radial band excluded from the column, zero for a full-radius check.
+        edge_mm: f64,
+    },
+    /// The entire requested footprint is clear to full depth.
     AlreadyCleared {
         /// Part-frame centre of the excluded hole mouth.
         mouth: Point3,
@@ -462,14 +475,119 @@ impl PreparedHoles {
             };
             let tip_level = mouth_level - tip_depth;
 
+            let bottom = hole.mouth - axis * tip_depth;
+            let canceled = || env.cancellation.is_cancelled();
+            let mut budget = Budget::new(1_000_000, 1024 * 1024, &canceled);
+            let unresolved = |why| {
+                use chipwise_camcore::pipeline::{LinkRefusal, StockMotionFailure};
+                let failure = match why {
+                    Stop::Canceled => {
+                        return PlanError::new(
+                            &job.op,
+                            Stage::Pattern,
+                            Some(hole.mouth),
+                            PlanErrorKind::Cancelled,
+                            "Planning was cancelled.",
+                        );
+                    }
+                    Stop::Invalid => {
+                        return invalid(
+                            job,
+                            Some(hole.mouth),
+                            "Cannot bound the requested hole in the stock model.",
+                        );
+                    }
+                    Stop::Unknown(reason) => StockMotionFailure::Unresolved {
+                        component: None,
+                        reason,
+                    },
+                };
+                let mut error = PlanError::new(
+                    &job.op,
+                    Stage::Pattern,
+                    Some(hole.mouth),
+                    PlanErrorKind::CollisionUnresolved,
+                    format!("Cannot verify the stock at this hole. {failure}"),
+                );
+                error.link_refusal = Some(LinkRefusal::StockMotion { leg: None, failure });
+                error
+            };
+            // An absent or low sampled tip contact proposes a skip. It is
+            // not evidence that the complete requested hole was removed.
+            let mut approach_bound = levels.surface;
             if levels
                 .tip_at_contact
                 .is_none_or(|level| level <= tip_level + tol)
+                && let Some(stock) = env.stock
             {
-                result
-                    .notes
-                    .push(HoleNote::AlreadyCleared { mouth: hole.mouth });
-                continue;
+                let column = motion::column(
+                    stock,
+                    bottom + axis * tol,
+                    self.target.axis,
+                    radius,
+                    tol,
+                    &mut budget,
+                )
+                .map_err(unresolved)?;
+                let mouth = hole.mouth;
+                let within = |edge_mm| HoleNote::WithinTolerance {
+                    mouth,
+                    tolerance_mm: tol,
+                    edge_mm,
+                };
+                // Only a proven empty column can improve the skip decision
+                // or its explanation. Unknown never stands for empty space.
+                let empty = |start, radius, budget: &mut Budget<'_>| match motion::column(
+                    stock,
+                    start,
+                    self.target.axis,
+                    radius,
+                    tol,
+                    budget,
+                ) {
+                    Ok(Column::Empty) => Ok(true),
+                    Ok(Column::Upper(_)) | Err(Stop::Unknown(_)) => Ok(false),
+                    Err(stop) => Err(unresolved(stop)),
+                };
+                let skip = match column {
+                    Column::Empty => Some(if empty(bottom, radius, &mut budget)? {
+                        HoleNote::AlreadyCleared { mouth }
+                    } else {
+                        within(0.)
+                    }),
+                    Column::Upper(top) => {
+                        // This is an upper bound for a candidate R plane.
+                        // Do not invent contact at a neighboring height.
+                        approach_bound = Some(tip_level + tol + top);
+                        match mode {
+                            // Match RoundFootprint's exclusion at the rim only
+                            // for removal. Approach and pilot retain full scope.
+                            CutMode::Interpolate { .. } => empty(
+                                bottom + axis * tol,
+                                (radius - edge_tolerance).next_up(),
+                                &mut budget,
+                            )?
+                            .then(|| within(edge_tolerance)),
+                            CutMode::ThreadMill { .. } => None,
+                            CutMode::Cycle(_) => StockMotion::new(stock, env.assembly)
+                                .and_then(|motion| {
+                                    motion.already_cut(
+                                        bottom + axis * (tol + top),
+                                        bottom,
+                                        self.target.axis,
+                                        tol,
+                                        &mut budget,
+                                    )
+                                })
+                                .map_err(unresolved)?
+                                .then(|| within(0.)),
+                        }
+                    }
+                };
+                if let Some(note) = skip {
+                    result.notes.push(note);
+                    continue;
+                }
             }
             if let Some(pilot) = site.pilot_diameter_mm {
                 let stock = env.stock.ok_or_else(|| {
@@ -509,6 +627,18 @@ impl PreparedHoles {
                 if pilot_levels
                     .surface
                     .is_some_and(|level| level > tip_level + tol)
+                    || !matches!(
+                        motion::column(
+                            stock,
+                            bottom + axis * tol,
+                            self.target.axis,
+                            radius,
+                            tol,
+                            &mut budget
+                        )
+                        .map_err(unresolved)?,
+                        Column::Empty
+                    )
                 {
                     let depth = mouth_level - tip_level;
                     let message = match self.target.kind {
@@ -538,7 +668,7 @@ impl PreparedHoles {
                     return Err(invalid(job, Some(hole.mouth), message));
                 }
             }
-            let Some(surface) = levels.surface else {
+            let Some(surface) = approach_bound else {
                 return Err(invalid(
                     job,
                     Some(hole.mouth),
@@ -573,7 +703,9 @@ impl PreparedHoles {
                     // walls a smaller spot left in material above the mouth,
                     // lifts the plane over it. The holder above the stickout
                     // is left to the linker.
-                    let level = surface + self.retract_mm;
+                    let reserve = chipwise_camcore::link::travel_clearance(env.stock, tol)
+                        .max(linker.options().stock.margin);
+                    let level = surface + self.retract_mm.max(reserve + tol);
                     let shank = (0..=env.assembly.stickout().ceil() as usize)
                         .filter_map(|z| env.assembly.radius_at(z as f64))
                         .fold(radius, f64::max);
@@ -593,7 +725,7 @@ impl PreparedHoles {
                         None => None,
                     };
                     match ring {
-                        Some(ring) if ring >= level => ring + self.retract_mm,
+                        Some(ring) if ring >= level => ring + self.retract_mm.max(reserve + tol),
                         _ => level,
                     }
                 }

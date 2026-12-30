@@ -24,12 +24,12 @@ use axum::body::Bytes;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chipwise::replay::{
     Handover, Playback, PlaybackHandover, PlaybackInput, Previous, PreviousPlayback, Replay,
-    ReplayError, ReplayInput, ReplayMemo, StockCoverage, previous_program,
+    ReplayError, ReplayInput, ReplayMemo, previous_program,
 };
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_dexel::stock::SweptStock;
 use chipwise_finding::{Body, Class, Finding, Frame, code};
-use chipwise_sim::{motion::MotionProgram, playback, verdict::Simulation};
+use chipwise_sim::{motion::MotionProgram, playback};
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
@@ -115,6 +115,10 @@ impl Simulations {
 
     pub(crate) fn canceled(&self) -> &AtomicBool {
         &self.canceled
+    }
+
+    pub(crate) fn belongs_to(&self, canceled: &Arc<AtomicBool>) -> bool {
+        Arc::ptr_eq(&self.canceled, canceled)
     }
 
     pub(crate) fn is_current(&self) -> bool {
@@ -209,6 +213,11 @@ impl Simulations {
             .clone()
     }
 
+    pub(crate) fn completed_playback(&self, setup_id: &str) -> Option<Arc<SetupPlayback>> {
+        let playbacks = self.playbacks.lock().ok()?;
+        playbacks.get(setup_id)?.get()?.as_ref().ok().cloned()
+    }
+
     /// The replay of a setup, if it has finished without error.
     pub(crate) fn completed(&self, setup_id: &str) -> Option<Arc<SetupSimulation>> {
         let setups = self.setups.lock().ok()?;
@@ -251,7 +260,7 @@ impl Simulations {
                     let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    result.can_transfer_stock.then(|| Handover {
+                    result.can_transfer_stock().then(|| Handover {
                         coverage: result.stock_coverage.clone(),
                         stock: (result as _, this.transform_into(other)),
                     })
@@ -296,28 +305,20 @@ impl Simulations {
 }
 
 pub(crate) struct SetupSimulation {
-    pub(crate) stock: Arc<Simulation>,
-    pub(crate) tolerance: f64,
+    pub(crate) native: Replay,
     pub(crate) issues: Vec<Value>,
     pub(crate) evidence: chipwise::release::ReplayEvidence,
-    /// [output::program_identity] of the replayed NC; `None` when the setup
-    /// could not be posted and its planned motion was replayed instead.
-    pub(crate) program: Option<String>,
-    /// The replayed program's lowering, which an export with the same post
-    /// options reuses.
-    pub(crate) lowering: Option<output::Lowering>,
     pub(crate) key: Option<String>,
-    stock_coverage: StockCoverage,
-    can_transfer_stock: bool,
-    /// Jerk-limited total and per-operation motion, independently confirmed
-    /// with the posted program's blend options when replay succeeds.
-    machine_total: Option<f64>,
-    machine_ops: BTreeMap<String, f64>,
-    /// The machine the program was replayed on, which tests sweep again.
-    #[cfg(test)]
-    pub(crate) machine: Box<dyn chipwise_kinematics::Kinematics>,
     /// When each toolpath runs on the replay's own clock.
     ops: Vec<Operation>,
+}
+
+impl std::ops::Deref for SetupSimulation {
+    type Target = Replay;
+
+    fn deref(&self) -> &Replay {
+        &self.native
+    }
 }
 
 #[derive(Clone)]
@@ -388,58 +389,33 @@ impl SetupSimulation {
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
         let evidence = chipwise::release::ReplayEvidence::from_replay(&replay);
-        let can_transfer_stock = replay.can_transfer_stock();
-        let Replay {
-            stock,
-            tolerance,
-            program_findings,
-            stock_findings,
-            blank_note,
-            program: program_identity,
-            lowering,
-            stock_coverage,
-            machine_total,
-            machine_ops,
-            motion,
-            #[cfg(test)]
-            machine,
-            ops: op_ids,
-            ..
-        } = replay;
         // Rows keep the order the replay finds them in: the program's own
         // findings, the faces left with stock, then the stock's other findings.
         // Removal grants describe scope in the release evidence. They
         // require no corrective action or review in the Issues list.
-        let mut issues: Vec<_> = program_findings
+        let mut issues: Vec<_> = replay
+            .program_findings
             .iter()
             .filter(|f| f.code != code::AUTHORIZED_REMOVAL)
             .map(issue)
             .collect();
-        let mut ops = operations(program, &op_ids, &motion);
+        let mut ops = operations(program, &replay.ops, &replay.motion);
         // Stock left on the part's faces is not reported (Gardner,
         // 2026-12-10): the stock view shows it, and it may be meant. A
         // thread that was not cut cannot be seen there, so it is one note.
-        let (threads, others): (Vec<_>, Vec<_>) = stock_findings
+        let (threads, others): (Vec<_>, Vec<_>) = replay
+            .stock_findings
             .iter()
             .partition(|finding| finding.code == code::THREAD_NOT_CUT);
         issues.extend(threads::rows(part, &threads));
         issues.extend(others.into_iter().map(issue));
-        issues.extend(blank_note.as_ref().map(issue));
-        source_times(&mut ops, &op_ids, &motion.moves, &issues);
+        issues.extend(replay.blank_note.as_ref().map(issue));
+        source_times(&mut ops, &replay.ops, &replay.motion.moves, &issues);
         Ok(Self {
-            stock,
-            tolerance,
+            native: replay,
             issues,
             evidence,
-            program: program_identity,
-            lowering,
-            machine_total,
-            machine_ops,
             key: None,
-            stock_coverage,
-            can_transfer_stock,
-            #[cfg(test)]
-            machine,
             ops,
         })
     }
@@ -634,6 +610,7 @@ impl SetupPlayback {
             "timingPartial":self.timing_partial,
             "stockPitchMm":self.as_ref().grid().pitch,
             "stockInspection":self.native.can_inspect_stock(),
+            "decodedStockProgram":replay.and_then(|replay| replay.program.as_deref()),
             "volume":{"url":url,"clock":"move","key":self.native.volume_key.map(|key| format!("v2:{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":self.native.stock.remaining_mm3(),
@@ -722,7 +699,9 @@ pub(crate) fn issue(finding: &Finding) -> Value {
         issue["regionSize"] = json!(size);
         issue["regionFingerprint"] = json!(finding.fingerprint);
     }
-    if finding.class == Class::Inconclusive && finding.code == code::GOUGE_WITHIN_MESH {
+    if finding.class == Class::Inconclusive
+        && [code::GOUGE_WITHIN_MESH, code::STOCK_UNCERTAIN].contains(&finding.code)
+    {
         issue["status"] = json!("unresolved");
     }
     issue
@@ -1244,6 +1223,28 @@ mod tests {
         assert_eq!(row["message"], "Holder contacts remaining stock");
         assert_eq!(row["contact_body"], "stock");
         assert!(row.get("bounds").is_none());
+
+        let uncertain = Finding {
+            setup: Some("top".into()),
+            op: Some("op-3".into()),
+            line: Some(40),
+            source: Some(chipwise_finding::Span { span: 2, index: 7 }),
+            t: Some(7.5),
+            detail: Some("Continuous stock clearance unresolved on move 12 (work limit)".into()),
+            tool_part: Some(ToolPart::Shank),
+            body: Some(Body::Stock),
+            ..Finding::new(code::STOCK_UNCERTAIN, Class::Inconclusive, Severity::Note)
+        };
+        let row = issue(&uncertain);
+        assert_eq!(row["code"], "replay.stock_uncertain");
+        assert_eq!(row["status"], "unresolved");
+        assert_eq!(row["severity"], "note");
+        assert_eq!(row["tool_part"], "shank");
+        assert_eq!(row["source"], json!({"span":2,"index":7}));
+        assert_eq!(row["t"], 7.5);
+        assert_eq!(row["line"], 40);
+        assert_eq!(row["reason"], uncertain.text());
+        assert!(row.get("xyz").is_none());
     }
 
     /// A setup is posted beside the replay of the setup before it, and a

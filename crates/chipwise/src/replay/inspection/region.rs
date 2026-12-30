@@ -1,9 +1,14 @@
 //! Bind a continuous inspection to this exact planned prefix. No samples,
 //! final volumes, posted programs or prior inspection results participate.
 
-use super::{MAX_MOVES, Playback, Point, ReplayError, StockShape, Transform, check_canceled};
-use chipwise_dexel::stock::region::{Evidence, Inspector, Limit, Profile};
-use chipwise_geom::array::Pose;
+use super::{Playback, Point, ReplayError, Source, check_canceled};
+use crate::replay::PlannedCursor;
+use chipwise_dexel::stock::{
+    inspect::{Presence, Request, measure},
+    proof::{Bounds, Budget, Class, Prefix, Reason, Stop},
+    seed,
+};
+use chipwise_verify::continuous::append_motion;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A closed rectangle or volume in setup coordinates, at a planned clock.
@@ -32,71 +37,63 @@ pub enum RegionUncertainty {
     Budget,
 }
 
-// Signed permutations preserve axes and rectangles exactly. The origin
-// translations can round. Accumulate their error across ALL earlier setups.
-#[derive(Clone, Copy)]
-struct Mount {
-    axes: [(usize, f64); 3],
-    shift: Point,
-    error: f64,
-}
-
-impl Mount {
-    const CURRENT: Self = Self {
-        axes: [(0, 1.), (1, 1.), (2, 1.)],
-        shift: [0.; 3],
-        error: 0.,
-    };
-
-    fn prior(self, map: Transform) -> Option<Self> {
-        let mut result = self;
-        for (out, (axis, sign)) in self.axes.into_iter().enumerate() {
-            // map sends this stage to the prior frame. Invert its row.
-            let i = (0..3).find(|&i| map[4 * i + axis].abs() == 1.)?;
-            let s = sign * map[4 * i + axis];
-            let t = map[4 * i + 3];
-            result.axes[out] = (i, s);
-            result.shift[out] -= s * t;
-            result.error += 8. * f64::EPSILON * (1. + self.shift[out].abs() + t.abs());
-        }
-        (result.error.is_finite() && result.shift.iter().all(|v| v.is_finite())).then_some(result)
-    }
-
-    fn point(self, p: Point) -> Point {
-        std::array::from_fn(|i| self.shift[i] + self.axes[i].1 * p[self.axes[i].0])
-    }
-
-    fn pose(self, p: Pose) -> Pose {
-        Pose {
-            tip: self.point(p.tip),
-            axis: self.axes.map(|(i, s)| s * p.axis[i]),
-        }
-    }
-
-    fn blank(self, shape: StockShape) -> StockShape {
-        match shape {
-            StockShape::Box { min, max } => {
-                let [a, b] = [min, max].map(|p| self.point(p));
-                StockShape::Box {
-                    min: std::array::from_fn(|i| a[i].min(b[i])),
-                    max: std::array::from_fn(|i| a[i].max(b[i])),
-                }
-            }
-            StockShape::Cylinder { start, end, radius } => StockShape::Cylinder {
-                start: self.point(start),
-                end: self.point(end),
-                radius,
-            },
-        }
-    }
-}
-
 impl Playback {
+    // Playback built by the engine carries a complete, identity-bound
+    // source, even for a remount or a mesh blank. Never replace a broken
+    // binding with an analytic box or a sampled handover.
+    fn region_prefix(
+        &self,
+        clock: f64,
+        handovers: usize,
+        budget: &mut Budget<'_>,
+    ) -> Result<Prefix, Stop> {
+        budget.charge(1)?;
+        let missing = Stop::Unknown(Reason::History);
+        if !self.inspection_complete {
+            return Err(missing);
+        }
+        let cursor = PlannedCursor::from_playback_clock(clock, self.motion.moves.len())
+            .map_err(|_| Stop::Invalid)?;
+        if self.source.is_some() {
+            return self.stock_at(cursor).map_err(|_| missing)?.prefix(budget);
+        }
+        // A standalone playback can carry an explicit original analytic
+        // blank and exact handovers. Reconstruct its ordered motion with
+        // the same adapter. Never promote its displayed stock to a seed.
+        if self.motion.moves.is_empty() || self.tools.is_empty() {
+            return Err(missing);
+        }
+        let prefix = match (self.inspection.as_ref(), self.transferred) {
+            (Some(Source::Blank(shape)), false) => seed::shape(*shape).ok_or(missing)?,
+            (Some(Source::Remount(previous, map)), true) if handovers > 0 => {
+                let prior = previous.upgrade().ok_or(missing)?;
+                let inherited =
+                    prior.region_prefix(prior.motion.moves.len() as f64, handovers - 1, budget)?;
+                budget.reserve(seed::MOUNT_BYTES)?;
+                seed::remount(&inherited, *map).ok_or(missing)?
+            }
+            _ => return Err(missing),
+        };
+        let (count, fraction) = match cursor {
+            PlannedCursor::Through(i, u) => (i + 1, u),
+            PlannedCursor::End => (self.motion.moves.len(), 1.),
+            PlannedCursor::Before(i) => (i, 1.),
+        };
+        append_motion(
+            prefix,
+            self.machine.as_ref(),
+            &self.motion.moves[..count],
+            &self.tools,
+            fraction,
+            0.002,
+            budget,
+        )
+    }
+
     /// Inspect a setup-aligned closed box or rectangle of planned stock.
-    /// The two bounds are actual work positions in mm, including the slice
-    /// coordinate. The clock is a zero-based move index plus fraction, as
-    /// for [Self::inspect_stock]. A move at fraction zero contributes its
-    /// starting pose. No feed timing or decoded program is substituted.
+    /// The clock is a zero-based move index plus fraction, as for
+    /// [Self::inspect_stock]. A move at fraction zero contributes its
+    /// starting pose. For points or quantitative bounds use [Self::stock_at].
     pub fn inspect_region(
         &self,
         min: Point,
@@ -112,95 +109,43 @@ impl Playback {
         {
             return Err("Stock inspection requires ordered bounds spanning a rectangle or box in setup coordinates".into());
         }
-        let count = self.inspection_count(clock)?;
-        let Some((blank, previous)) = self.history() else {
-            return Ok(StockRegion::Unresolved(Why::History));
-        };
-        let mut stages = vec![(self, Mount::CURRENT, count, clock)];
-        let mut frame = Mount::CURRENT;
-        let mut moves = count;
-        for (prior, transform) in &previous {
-            check_canceled(canceled)?;
-            let Some(next) = frame.prior(*transform) else {
-                return Ok(StockRegion::Unresolved(Why::History));
-            };
-            frame = next;
-            let n = prior.motion.moves.len();
-            moves = moves.saturating_add(n);
-            stages.push((prior.as_ref(), frame, n, n as f64));
-        }
-        if stages.iter().any(|(play, ..)| !play.inspection_complete) {
-            return Ok(StockRegion::Unresolved(Why::History));
-        }
-        if moves > MAX_MOVES {
-            return Ok(StockRegion::Unresolved(Why::Budget));
-        }
-        let inspect = || {
-            let mut query = Inspector::new(frame.blank(blank), frame.error, min, max, canceled)?;
-            let mut nodes = 1usize << 19;
-            for (play, mount, n, at) in stages.into_iter().rev() {
-                let machine = play.machine.as_ref();
-                // Keep only the current assembly. A tool change rebuilds
-                // its profile, even across stages with equal tool numbers.
-                let mut tool = None::<(usize, Profile)>;
-                let mut spans = Vec::new();
-                for (i, m) in play.motion.moves[..n].iter().enumerate() {
-                    if canceled.load(Ordering::Relaxed) {
-                        return Err(Limit::Canceled);
-                    }
-                    let Some(index) = m.tool else {
-                        if m.is_non_cutting() {
-                            continue;
-                        }
-                        return Err(Limit::Motion);
+        let abandoned = || canceled.load(Ordering::Relaxed);
+        let mut budget = Budget::new(4 << 20, 4 << 20, &abandoned);
+        let mut inspect = || {
+            let prefix = self.region_prefix(clock, 32, &mut budget)?;
+            let bounds = Bounds { min, max };
+            if prefix.classify_seed(bounds, &mut budget)? == Class::Air {
+                return Ok(StockRegion::OutsideBlank);
+            }
+            let root = prefix.classify(bounds, &mut budget)?;
+            let result = measure(Ok(&prefix), Request::region(min, max), &mut budget)?;
+            match (result.any, result.solid) {
+                (Presence::Clear, _) => Ok(StockRegion::Covered),
+                (Presence::Material, Some(point)) => Ok(StockRegion::InteriorPoint(point.local)),
+                _ => {
+                    // Preserve the immediate cause if the search also ran
+                    // out of work trying to settle a possible contact.
+                    let reason = match root {
+                        Class::Unknown(Reason::Contact) => Reason::Contact,
+                        Class::Unknown(Reason::Boundary) => Reason::Boundary,
+                        _ => result.reason.unwrap_or(Reason::Boundary),
                     };
-                    if tool.as_ref().is_none_or(|(id, _)| *id != index) {
-                        tool = Some((
-                            index,
-                            Profile::new(play.tools.get(index).ok_or(Limit::Motion)?)?,
-                        ));
-                    }
-                    let (_, profile) = tool.as_ref().ok_or(Limit::Motion)?;
-                    let end = (at - i as f64).clamp(0., 1.);
-                    spans.push((0., end));
-                    while let Some((a, b)) = spans.pop() {
-                        nodes = nodes.checked_sub(1).ok_or(Limit::Budget)?;
-                        if canceled.load(Ordering::Relaxed) {
-                            return Err(Limit::Canceled);
-                        }
-                        let error = m
-                            .inspection_chord_error(machine, profile.reach(), [a, b])
-                            .ok_or(Limit::Motion)?;
-                        // The threshold only controls refinement. Every
-                        // accepted chord still carries its full error.
-                        let mid = a.midpoint(b);
-                        if error > 0.002 && b - a > 1. / 1024. && a < mid && mid < b {
-                            spans.push((mid, b));
-                            spans.push((a, mid));
-                            continue;
-                        }
-                        query = query.chord(
-                            profile,
-                            mount.pose(m.pose(machine, a)),
-                            mount.point(m.pose(machine, b).tip),
-                            error + mount.error,
-                            !m.is_non_cutting(),
-                        )?;
-                    }
+                    Err(Stop::Unknown(reason))
                 }
             }
-            query.finish()
         };
         let result = inspect();
         check_canceled(canceled)?;
-        Ok(match result {
-            Ok(Evidence::OutsideBlank) => StockRegion::OutsideBlank,
-            Ok(Evidence::Covered) => StockRegion::Covered,
-            Ok(Evidence::InteriorPoint(point)) => StockRegion::InteriorPoint(point),
-            Err(Limit::Budget) => StockRegion::Unresolved(Why::Budget),
-            Err(Limit::Motion) => StockRegion::Unresolved(Why::Motion),
-            Err(Limit::Boundary) => StockRegion::Unresolved(Why::Boundary),
-            Err(Limit::Canceled) => return Err(ReplayError::Canceled),
-        })
+        match result {
+            Ok(region) => Ok(region),
+            Err(Stop::Canceled) => Err(ReplayError::Canceled),
+            Err(Stop::Invalid) => Err("Invalid stock inspection clock or geometry".into()),
+            Err(Stop::Unknown(reason)) => Ok(StockRegion::Unresolved(match reason {
+                Reason::History => Why::History,
+                Reason::Memory | Reason::Work => Why::Budget,
+                Reason::Boundary | Reason::Precision => Why::Boundary,
+                _ => Why::Motion,
+            })),
+        }
     }
 }

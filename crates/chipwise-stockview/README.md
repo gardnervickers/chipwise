@@ -65,6 +65,22 @@ the order of candidate evaluation and acceptance. Supply between-operation motio
 
 ## Choosing a stock query
 
+- For motion approval, use [`motion::StockMotion`](src/motion.rs) with the
+  incoming `StockView` and full assembly. A provider supplies
+  `StockView::continuous_stock` (or `StockModel::continuous_stock_native`)
+  from the original solid and every earlier bounded sweep in order.
+  Without that history a guaranteed enclosing blank can still prove air
+  outside it. An empty sampled view cannot. No usable enclosure or an
+  unresolved check requires another proved route or refusal.
+- Use `travel` for a straight fixed-axis transfer and `advance` for an
+  ordered stroke with its motion error and role. Check before advancing.
+  Only a cutting stroke can enter stock with its cutter. An exact return
+  may reuse a proven cut with zero edge gap when the caller establishes
+  tool and compensation continuity. Shank and holder still need clearance.
+  Reuse decisions must bind the continuous prefix and motion inputs.
+  Height fields, ray probes, estimated contact distances and sampled
+  commit reports remain useful for search and diagnostics.
+
 - For material above an allowed stepdown, use [`CuttingBand`](src/clearance/sweep/band.rs)
   on the actual straight tip move at a fixed tool axis. Heights run from
   the tip toward the spindle. Adaptive uses `clear_at_stock_resolution`
@@ -470,6 +486,27 @@ turns it into timed straight moves, the same ones `DexelStock` sweeps. A
 model that keeps a `StockCache` per snapshot has its sections, height fields
 and clearance scenes kept between queries; return it from `cache`, and
 return a copy without it from `shared`.
+
+For motion approval on a sampled model, keep a `proof::Prefix` with each
+immutable snapshot and return a clone from `continuous_stock_native`.
+Start a known solid box or round bar with `AnalyticStock::new` and take
+its `continuous_stock()`. Never treat a bounding box as a solid blank.
+A provider can also implement `proof::Seed` for another original solid.
+
+Use [`lowered_with_history`](src/commit.rs) for both commit paths. It
+lowers the path once and applies the same assembly and motion bounds as
+native planning. Apply those moves to your model. Publish the completed
+model and its prefix together on the same branch. Discard both on
+cancellation. With an incomplete history, unbounded compensation or
+exhausted proof budget, a sampled successor must return `None` for
+continuous stock. Retaining the parent's prefix would silently omit a
+cut. A prefix fingerprint identifies geometry only. Reuse also requires
+the matching model, predecessor, ordered commands, tools and options.
+
+The [voxel provider](../chipwise-gate-extension/tests/voxel/model.rs)
+keeps its own grid, commit record and contact reports. Its
+[tests](../chipwise-gate-extension/tests/voxel/mod.rs) fork a snapshot,
+interrupt a commit and check that an unknown cut stays unknown.
 
 `conformance::check` takes a fresh box blank of any model, cuts a slot in it
 and checks the four properties listed on `StockModel`: certificates sound to

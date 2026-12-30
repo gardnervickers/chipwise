@@ -15,7 +15,7 @@ mod encoding;
 
 /// Camcore cache version. Bump the suffix when key encoding or planning
 /// behavior changes incompatibly within the same package version.
-pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/17");
+pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/18");
 
 /// A 32-byte SHA-256 content key, serialized as lowercase hexadecimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -289,6 +289,9 @@ fn operation_hasher(
     h.write_value(&env.assembly);
     h.write_value(&env.tolerance);
     h.write_value(&incoming_stock);
+    if let Some(view) = env.stock {
+        h.write_bytes(&view.continuous_stock()?.fingerprint()?);
+    }
 
     // Delimit each trait payload with its own digest. A component's schema
     // cannot change the frame boundaries of any following component.

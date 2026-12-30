@@ -200,6 +200,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "source": "verification",
             "kind": problem["kind"],
             "code": problem["code"],
+            "status": problem["contactStatus"],
             "machinePart": problem["machinePart"],
             "reason": problem["reason"],
             "finding": problem["finding"],
@@ -253,6 +254,54 @@ mod tests {
         assert_eq!(issue["acceptable"], false);
         assert_eq!(issue["workholdingFindings"], json!([finding]));
         assert!(issue["detail"].as_str().unwrap().contains("only 2%"));
+    }
+
+    #[test]
+    fn unresolved_stock_clearance_is_a_distinct_verification_note() {
+        let snapshot = json!({
+            "setups":[{"id":"top","name":"Top","ops":[{"id":"face","name":"Face"}]}],
+            "readiness":{"state":"ready","blockers":[]},
+        });
+        let verification = json!({"problems":[{
+            "id":1, "code":"replay.stock_uncertain", "kind":"limit", "contactStatus":"unresolved",
+            "severity":"note", "op":"face", "setup":"top",
+            "text":"Continuous stock clearance unresolved on move 23 (work limit)"
+        }]});
+        let issues = collect(&snapshot, Some(&verification));
+        let [row] = issues.as_slice() else {
+            panic!("{issues:?}")
+        };
+        assert_eq!(row["title"], "Stock clearance unresolved");
+        assert_eq!(row["severity"], "info");
+        assert_eq!(row["status"], "unresolved");
+        assert_eq!(row["acceptable"], true);
+        assert!(row["detail"].as_str().unwrap().contains("work limit"));
+    }
+
+    #[test]
+    fn grouped_stock_clearance_keeps_the_move_scope_in_the_issue_list() {
+        let snapshot = json!({
+            "setups":[{"id":"top","name":"Top","ops":[{"id":"face","name":"Face"}]}],
+            "readiness":{"state":"ready","blockers":[]},
+        });
+        let detail = "36 moves with recorded unresolved shank clearance across 3 separate runs. First is move 23 (possible boundary contact)";
+        let verification = json!({"problems":[
+            {"id":1, "code":"replay.stock_uncertain", "kind":"limit", "contactStatus":"unresolved",
+             "severity":"note", "op":"face", "setup":"top", "text":detail},
+            {"id":2, "code":"post.blend_unchecked", "kind":"limit", "severity":"warning",
+             "op":"face", "setup":"top", "text":"Controller corner blending is unchecked"}
+        ]});
+        let issues = collect(&snapshot, Some(&verification));
+        assert_eq!(issues.len(), 2);
+        let row = issues
+            .iter()
+            .find(|row| row["code"] == "replay.stock_uncertain")
+            .unwrap();
+        assert_eq!(row["title"], "Stock clearance unresolved");
+        assert_eq!(row["detail"], format!("{detail}."));
+        assert_eq!(row["status"], "unresolved");
+        assert_eq!(row["op"]["id"], "face");
+        assert_eq!(row["target"]["problem"], 1);
     }
 
     #[test]

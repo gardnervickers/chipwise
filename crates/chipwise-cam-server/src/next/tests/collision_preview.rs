@@ -144,26 +144,34 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
         .iter()
         .find(|program| program.setup == setup_id)
         .unwrap();
-    // The retained contacts hold release, but physical lowering still
-    // succeeds. The controller clock is identical with and without the
-    // collision outcome on exactly the same motions.
-    let mut control = planned.with_toolpaths(BTreeMap::from([(
+    // Strict lowering refuses these same motions if they lack the retained
+    // collision evidence used by the host to select preview lowering.
+    let without_outcomes = planned.with_toolpaths(BTreeMap::from([(
         setup_id.to_owned(),
         program.toolpaths.clone(),
     )]));
-    let ordinary =
-        crate::program::PlaybackProgram::build(&part, &control, program, None, None, false)
+    let strict = crate::program::PlaybackProgram::build(
+        &part,
+        &without_outcomes,
+        program,
+        None,
+        None,
+        false,
+    )
+    .err()
+    .expect("strict lowering must refuse the crossing");
+    assert!(
+        strict
+            .to_string()
+            .contains("Cutter overlaps incoming stock"),
+        "{strict}"
+    );
+    let retained =
+        crate::program::PlaybackProgram::build(&part, &planned, program, None, None, false)
             .unwrap();
     assert_eq!(setup["timing"], "controller");
     assert_eq!(op["timing"], setup["timing"]);
-    assert_eq!(setup["playbackTime"], json!(ordinary.total_s()));
-    // An explicit blend requires evidence for its per-operation caps.
-    // Collision preview uses the lowering clock when that proof is absent.
-    control.effective_post_options.path_mode = chipwise_post::PathMode::Blend;
-    let fallback =
-        crate::program::PlaybackProgram::build(&part, &control, program, None, None, true).unwrap();
-    assert_eq!(json!(fallback.timing()), "feed");
-    assert_eq!(fallback.total_s(), fallback.lowered().total_time_s);
+    assert_eq!(setup["playbackTime"], json!(retained.total_s()));
     let path = planned
         .programs
         .iter()
@@ -274,6 +282,59 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
         .collect();
     assert_eq!(held.len(), 1, "{posted}");
     assert_eq!(held[0]["target"]["findings"], json!(ids), "{posted}");
+
+    // An explicit blend needs per-operation caps. The real preview of the
+    // same job therefore uses the feed clock while keeping both crossings.
+    let mut saved = authored::program("cube.step", CUBE, false).unwrap();
+    saved["engine"]["post_options"]["pathMode"] = json!("blend");
+    let (blend_job, blend_snapshot) = upload(&app, "cube.step", CUBE, Some(&saved)).await;
+    let blend_setup = &blend_snapshot["setups"][0];
+    let blend_op = blend_setup["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["kind"] == FACING)
+        .unwrap();
+    assert_eq!(blend_op["status"], "generated", "{blend_op}");
+    let blend_errors = blend_op["errors"].as_array().unwrap();
+    assert_eq!(blend_errors.len(), 2, "{blend_op}");
+    assert!(
+        blend_errors
+            .iter()
+            .all(|error| error["code"] == "collision")
+    );
+    let blend_sim = call(
+        &app,
+        "GET",
+        &format!("{blend_job}/sim?setup={setup_id}&resolution=32"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(blend_setup["timing"], "feed", "{blend_setup}");
+    assert_eq!(blend_op["timing"], "feed", "{blend_op}");
+    assert_eq!(blend_sim["timing"], "feed", "{blend_sim}");
+    assert_eq!(
+        blend_setup["playbackTime"],
+        json!(retained.lowered().total_time_s)
+    );
+    for key in ["count", "from", "to"] {
+        assert_eq!(blend_sim["segments"][key], segments[key], "changed {key}");
+    }
+    wait_for_current_verification(&app, &blend_job).await;
+    let blend_post = call(
+        &app,
+        "POST",
+        &format!("{blend_job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(blend_post["export"]["eligible"], false, "{blend_post}");
+    assert!(
+        blend_post["files"].as_array().unwrap().is_empty(),
+        "{blend_post}"
+    );
 }
 
 // A straight cut along X a little below the cube's top, from air beyond

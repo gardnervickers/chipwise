@@ -459,6 +459,8 @@ export async function syncChecks() {
       const result = await loadSimulationManifest(api.simUrl(job!.jobId, job!.rev, id), {rev:job!.rev, setup:id, timeline:true}, signal);
       if (signal.aborted) return;
       if (result.empty || !result.timeline.verified || S.sims.get(id) !== sim) continue;
+      if (sim.timeline.stockState !== result.timeline.stockState) continue;
+      sim.timeline.decodedStockProgram = result.timeline.decodedStockProgram;
       sim.timeline.problems = result.timeline.problems;
       sim.timeline.verified = true;
       rebuildTimeline();

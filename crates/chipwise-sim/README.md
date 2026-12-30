@@ -2,6 +2,16 @@
 
 The dexel kernel lives in [`chipwise-dexel`](../chipwise-dexel/README.md). This crate decodes and times joint-space motion, replays it on that kernel, and judges the swept stock against a part in `verdict`: a `Simulation` with its regions, summary and deviation metrics. Blanks, tools, part meshes and stock queries are the kernel's own types, imported from `chipwise_dexel`.
 
+These simulation outputs use sampled stock. A thin remnant can lie between
+all the rays, so an empty collision list cannot establish clearance. Use
+[continuous replay](../../docs/continuous-replay.md) to check the moving
+assembly against the original solid and preceding commands. The library
+host exposes this evidence separately through
+`chipwise::Simulation::continuous_stock`. For an independently decoded
+program, supply the starting prefix and tool-bound moves to
+`chipwise::replay::verify_stock_motion`. Keep sampled contacts and the
+other machine, fixture and part checks in the verification report.
+
 Use `verdict::simulate` with timed joint moves, a kinematics model, and the tool table in move-index order. `JointMove::tool` and `JointMove::op` are zero-based table indices. The controller tool number lives in the tool table. `MoveSource` identifies a canonical span and move or sample and follows the move into its findings. Mark non-cutting work with a Rapid, Link, or Retract semantic to get the same stock-contact checks as a rapid even at feed rate. The stock sweep uses each move's supplied times. For G-code input, the decoder computes those times from the feed mode, spindle RPM for G95, and machine limits.
 
 Use `verdict::simulate_poses` with explicit part-frame poses and times. Both entry points use the same dexel kernel, tools and part tessellation. Pose moves translate the tip linearly and interpolate the axis along its shortest spherical arc. Split a rotation of a half turn or more into intermediate poses to specify its direction. To start another simulation with the prior final stock, pass a `StockTransfer` to the corresponding `_with_transfer` entry point. The identity transform continues in the same frame.

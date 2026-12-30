@@ -62,6 +62,7 @@ fn round_orbit(centre: P, orbit: f64) -> Motion {
     points.push(points[0]);
     Motion {
         kind: Kind::Helix,
+        lead_ins: Vec::new(),
         points,
         circle: Some(Circle {
             centre,
@@ -121,6 +122,12 @@ pub struct Circle {
 pub struct Motion {
     pub kind: Kind,
     pub points: Vec<P>,
+    /// Alternative starts for this cut only, relative to the unchanged
+    /// prefix. A host may offer a checked arrival and a short cutting
+    /// stroke from one of these sites to the first point. A descent on
+    /// that stroke must also satisfy its ramp policy. These points grant
+    /// no clearance. Only the actual accepted path changes stock.
+    pub lead_ins: Vec<P>,
     /// Present only for a round opening certified in the centre domain.
     /// A racetrack or a chord-only opening is also tagged as a helix.
     pub circle: Option<Circle>,
@@ -129,6 +136,7 @@ pub struct Motion {
 fn motion(kind: Kind, points: Vec<P>) -> Motion {
     Motion {
         kind,
+        lead_ins: Vec::new(),
         points,
         circle: None,
     }

@@ -5,6 +5,7 @@ import { Manifest } from '../../contracts/manifest.js';
 import { buildDocument } from '../../contracts/document.js';
 import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
+import { closeInspection } from './stockInspection.ts';
 import { S, STORE, clockSig, jobState, lensSig, litSig, redraw, startSig, tagsSig, toast, viewport } from './state.ts';
 import { beginGen, built, clearPlayback, collisionStops, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { openPanel, syncIssues, syncMark } from './select.ts';
@@ -117,6 +118,7 @@ export async function create(input: string | File) {
 export async function attach(id: string, request = ++opening, model?: object) {
   // The job being previewed is the job open.
   if (S.preview && id === S.preview.baseId) { hideStart(); return; }
+  if (S.inspection) closeInspection();
   let job;
   try { job = await api.job(id); }
   catch (error) {
@@ -423,6 +425,7 @@ export async function loadBodies() {
 // read again: its paths, simulations and checks stay as they are.
 export function showJob(job: Job, same: boolean, known: any = null) {
   const from = S.job;
+  if (S.inspection && job.jobId !== from?.jobId) closeInspection();
   const carry = same && from && S.planDone === `${from.jobId}:${from.rev}` && hasPlan(job);
   S.unsubscribe?.();
   clearTimeout(refreshTimer);
@@ -443,7 +446,12 @@ export function showJob(job: Job, same: boolean, known: any = null) {
     const key = `${job.jobId}:${job.rev}`;
     Object.assign(S, {planKey:key, planDone:key, published:job.rev, controller:new AbortController()});
     // Checks asked for under the job shown are asked again of this one.
-    for (const sim of S.sims.values()) if (sim.timeline?.verified === false) sim.asked = false;
+    for (const sim of S.sims.values()) {
+      // The published plan and pose clock carry across together. Inspection
+      // still names the receiving job's verification run.
+      if (sim.timeline) sim.timeline.stockState = job.stockState;
+      if (sim.timeline?.verified === false) sim.asked = false;
+    }
   }
   // The A-axis dial open on a toolpath stays open on it.
   const turning = dial.peek();

@@ -983,7 +983,7 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
     assert!(bytes(&warm) == bytes(&cold));
     assert!(*store.entries.lock().unwrap() == stored);
 
-    let cases: [(&str, fn(&mut PlannedOperation)); 8] = [
+    let cases: [(&str, fn(&mut PlannedOperation)); 10] = [
         ("missing objective", |planned| planned.intent = None),
         ("another setup", |planned| {
             Arc::make_mut(planned.intent.as_mut().unwrap())
@@ -1010,6 +1010,21 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
             for feed in feeds {
                 *feed = Feed::PerMinute(-1.0);
             }
+        }),
+        ("a hold with no collision", |planned| {
+            planned.collisions_kept = true
+        }),
+        ("a rapid through the original blank", |planned| {
+            planned.path.as_mut().unwrap().spans = vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::new(-20., 12., 24.), Point3::new(50., 12., 24.))
+                        .unwrap(),
+                    kind: MoveKind::Rapid,
+                    feed: Feed::Rapid,
+                    tag: Default::default(),
+                }],
+            }];
         }),
         ("a collision past the last span", |planned| {
             let span = planned.path.as_ref().unwrap().spans.len();
@@ -2066,17 +2081,26 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                 panic!("the contact is on a fixed-axis span");
             };
             assert_eq!(moves[0].kind, chipwise_toolpath::MoveKind::Rapid);
-            // The station is where the witness stands on that rapid.
-            let fraction = contact.move_fraction.unwrap().get();
-            assert!((0.0..1.0).contains(&fraction));
+            // The continuous witness is inside the incoming material and
+            // swept cutter. It is not a sampled tip or an inferred clock.
+            assert!(contact.move_fraction.is_none());
             let at = contact.at.unwrap();
             assert_eq!(at.frame, chipwise_finding::Frame::Part);
-            let curve = moves[0].curve;
-            let station = curve.point_at(curve.length() * fraction);
-            assert!(station.distance(Point3::from_array(at.xyz)) < 1e-9);
+            let [x, y, z] = at.xyz;
+            let from = moves[0].curve.start();
+            assert!(x > from.x && x < moves[0].curve.end().x);
+            assert!(z > from.z && z < test.part.bbox.max[2]);
+            let tools = crate::effective_tool_library(&plan.job).unwrap();
+            let tool = tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == path.tool.0)
+                .unwrap();
+            assert!((y - from.y).abs() < tool["diameter"].as_f64().unwrap() * 0.5);
             assert_eq!(
                 contact.detail.as_deref(),
-                Some("Cutter collided with remaining stock.")
+                Some("Cutter overlaps incoming stock.")
             );
             assert!(
                 outcome["stockOmission"]
@@ -2102,7 +2126,7 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                         && b["target"]["findings"] == json!(kept)
                 )
             );
-            // Planned again, the path and its commit are reused, and the
+            // Planned again, the path is reused, no commit is staged and the
             // contact is the same one.
             let again = test.plan_final(&mut cache, &edited);
             test.assert_calls(&[]);
@@ -2256,14 +2280,24 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
     operation(&mut job, third)
         .overrides
         .insert("test_collision".into(), json!(true));
-    test.assert_paths(&test.plan(&mut cache, &job), &[first, third]);
+    let preview = test.plan(&mut cache, &job);
+    test.assert_paths(&preview, &[first, third]);
     test.assert_calls(&[third]);
     assert_eq!(cache.operations.commits.len(), 1);
+    assert!(!preview.export.eligible);
+    assert!(
+        preview
+            .operation_outcomes
+            .iter()
+            .any(|outcome| outcome["id"] == third && outcome.holds_collision())
+    );
 
     let final_plan = test.plan_final(&mut cache, &job);
     test.assert_calls(&[]);
     test.assert_paths(&final_plan, &[first, third]);
-    assert_eq!(cache.operations.commits.len(), 2);
+    assert!(!final_plan.export.eligible);
+    // The rejected motion cannot even create a deferred commit.
+    assert_eq!(cache.operations.commits.len(), 1);
     assert_eq!(
         dexel(final_plan.committed_stock().unwrap()).history().len(),
         1

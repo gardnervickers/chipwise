@@ -423,7 +423,31 @@ fn assert_rotated_path(reference: &Toolpath, path: &Toolpath, rotation: DQuat, o
         for (movement, rotated) in moves.iter().zip(rotated_moves) {
             assert_eq!(movement.kind, rotated.kind);
             assert_eq!(movement.feed, rotated.feed);
-            assert_eq!(movement.tag, rotated.tag);
+            // The upright retract is an exact Z line. In either tilted
+            // frame the spindle rise ends with a bounded join to the
+            // representable station. Compare both in the upright frame.
+            let mut expected = movement.tag.clone();
+            assert!(expected.axial_rise.is_none());
+            if movement.kind == MoveKind::Retract {
+                let Curve3::Line { from, to } = movement.curve else {
+                    panic!("expected a straight spindle withdrawal");
+                };
+                assert_eq!(axis.get(), Vec3::Z);
+                assert_eq!(from.truncate(), to.truncate());
+                let height = to.z - from.z;
+                assert!(height > 0.);
+                let rise = rotated.tag.axial_rise.as_ref().expect("tilted rise");
+                let distance = rise.distance(rotated, *rotated_axis).unwrap();
+                assert_close(distance, height, 1e-8);
+                let start = rotated.curve.start();
+                let end = rotated.curve.end();
+                let high = start + rotated_axis.get().normalize() * distance;
+                assert!(high.distance(end) <= rise.join_bound_mm());
+                assert!((rotation.conjugate() * (high - origin) + origin).distance(to) < 1e-8);
+                expected.axial_rise =
+                    chipwise_toolpath::AxialRise::new(start, end, *rotated_axis).map(Box::new);
+            }
+            assert_eq!(expected, rotated.tag);
             assert_close(movement.curve.length(), rotated.curve.length(), 1e-8);
             for i in 0..=8 {
                 let f = f64::from(i) / 8.0;

@@ -348,6 +348,12 @@ impl AnalyticStock {
         })
     }
 
+    /// Self-contained source for the exact original enclosure used by a
+    /// machine-body checker independently of the sampled material surface.
+    pub fn owned_distance(&self) -> Result<crate::StockDistance<'static>> {
+        crate::clearance::owned_source(self, SharedStock::new(self.clone()))
+    }
+
     pub fn blank(&self) -> StockBlank {
         self.blank
     }
@@ -403,6 +409,10 @@ impl AnalyticStock {
 }
 
 impl StockModel for AnalyticStock {
+    fn continuous_stock_native(&self) -> Option<crate::proof::Prefix> {
+        chipwise_dexel::stock::seed::shape(crate::commit::shape(self.blank))
+    }
+
     fn bounds(&self) -> Aabb3 {
         self.bounds
     }

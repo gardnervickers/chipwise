@@ -1893,12 +1893,7 @@ async fn raw_samples_start_with_empty_jobs() {
     }
 }
 
-/// A hole on the 30° face of `angled-hole.step` is picked for a spot drill
-/// and a drill whose tool direction runs down that hole. Both find it in
-/// their own tilted chart and plan at that index, though the setup looks
-/// straight down and cannot see the hole.
-#[tokio::test]
-async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
+async fn tilted_hole_job() -> (Job, Value, Vec<String>) {
     let job = Job::upload_empty(
         "angled-hole.step",
         include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
@@ -1916,6 +1911,32 @@ async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
     // The hole's axis runs from its mouth into the part along (0, 1/2, -√3/2).
     let (sin, cos) = 30f64.to_radians().sin_cos();
     let ids = drill_along(&job, &setup, &mut at, [0.0, -sin, cos], "holes:7").await;
+    (job, at, ids)
+}
+
+async fn posted_drill(job: &Job, planned: &Value) -> String {
+    let verified = job.verify(rev(planned)).await;
+    // An unresolved sweep could still let this job post. Check the
+    // complete return and the actual release independently.
+    for problem in verified["problems"].as_array().unwrap() {
+        assert_ne!(problem["code"], "replay.stock_uncertain", "{problem}");
+        assert_ne!(problem["code"], "replay.rapid_into_stock", "{problem}");
+    }
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    let url = posted["files"][0]["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{posted}"));
+    let response = request("GET", url, "", Body::empty(), None).await;
+    String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap()
+}
+
+/// A hole on the 30° face of `angled-hole.step` is picked for a spot drill
+/// and a drill whose tool direction runs down that hole. Both find it in
+/// their own tilted chart and plan at that index, though the setup looks
+/// straight down and cannot see the hole.
+#[tokio::test]
+async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
+    let (job, at, ids) = tilted_hole_job().await;
     let mut planned = job.plan(rev(&at)).await;
     for id in &ids {
         let op = op_by_id(&planned, id);
@@ -1926,12 +1947,7 @@ async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
     // with C at 0, and no move at the index is posted without them.
     for post in ["linuxcnc", "iso-tcp"] {
         planned = job.settings(json!({"post":post}), rev(&planned)).await;
-        job.verify(rev(&planned)).await;
-        let posted =
-            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
-        let url = posted["files"][0]["url"].as_str().unwrap();
-        let response = request("GET", url, "", Body::empty(), None).await;
-        let program = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        let program = posted_drill(&job, &planned).await;
         let rotary = |word: char| {
             program.lines().find_map(|line| {
                 line.split_whitespace()
@@ -1949,6 +1965,42 @@ async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
             .position(|line| line.contains(" A") || line.starts_with('A'));
         let first_cut = program.lines().position(|line| line.starts_with("G1"));
         assert!(first_rotary < first_cut, "{post}\n{program}");
+    }
+}
+
+/// Vary the feed and the withdrawal schedule on the existing indexed
+/// job. Neither peck re-entry nor a final rapid may skip a feed station.
+#[tokio::test]
+async fn tilted_drill_returns_follow_pecks_and_breakthrough() {
+    let (job, mut at, ids) = tilted_hole_job().await;
+    for params in [
+        json!({"cycle":"G83","peck":3.2}),
+        json!({"cycle":"G73","peck":3.2,"peckReduction":0.5,"minimumPeck":1.9,
+               "fullRetractEvery":2,"breakthroughBand":1.8,"breakthroughFeed":87.}),
+    ] {
+        at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{}", ids[1]),
+                json!({"params":params}),
+                rev(&at),
+            )
+            .await;
+        let planned = job.plan(rev(&at)).await;
+        let drill = op_by_id(&planned, &ids[1]);
+        assert_eq!(drill["status"], "generated", "{drill}");
+        let program = posted_drill(&job, &planned).await;
+        assert!(
+            program
+                .lines()
+                .filter(|line| line.starts_with("G1 "))
+                .count()
+                > 4,
+            "{program}"
+        );
+        if params.get("breakthroughFeed").is_some() {
+            assert!(program.contains("F87"), "{program}");
+        }
     }
 }
 

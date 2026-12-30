@@ -2,9 +2,9 @@
 //! grid of cells over a box blank. A cell is stock until a cutter covers its
 //! centre.
 //!
-//! It is a [StockSnapshot] too, with the four answers an application cannot
-//! do without, so a job can be planned on it. It promises no fingerprint and
-//! measures no extents.
+//! As a [StockSnapshot] it offers no cache fingerprint or measured extents.
+//! For continuous motion approval it keeps the original box and ordered
+//! cuts alongside the sampled grid. Both belong to the same snapshot.
 
 use std::{any::Any, collections::HashMap, sync::Arc};
 
@@ -13,8 +13,10 @@ use chipwise_geom::{
     Aabb3, FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
 };
 use chipwise_stockview::{
-    Collision, CommitOptions, CommitRecord, Component, Lowered, Presence, ProbeResult, Region,
-    StockContact, StockError, StockModel, StockSnapshot, StockView, ToolTable, Toolpath, lowered,
+    AnalyticStock, Collision, CommitOptions, CommitRecord, Component, Lowered, Presence,
+    ProbeResult, Region, StockBlank, StockContact, StockError, StockModel, StockSnapshot,
+    StockView, ToolTable, Toolpath, lowered_with_history,
+    proof::{Budget, Prefix},
 };
 
 /// Deliberate defects, so the conformance suite can be seen to catch them.
@@ -39,6 +41,7 @@ pub struct VoxelStock {
     dims: [usize; 3],
     pitch: Vec3,
     cells: Arc<Vec<bool>>,
+    history: Option<Prefix>,
     record: Option<Arc<CommitRecord>>,
     time: f64,
     spindle: Option<f64>,
@@ -58,6 +61,9 @@ impl VoxelStock {
             dims,
             pitch: size / Vec3::new(dims[0] as f64, dims[1] as f64, dims[2] as f64),
             cells: Arc::new(vec![true; dims.iter().product()]),
+            history: AnalyticStock::new(StockBlank::Box(bounds), pitch)
+                .ok()
+                .and_then(|blank| blank.continuous_stock()),
             record: None,
             time: 0.0,
             spindle: None,
@@ -139,6 +145,10 @@ fn cutter_depth(point: Point3, tip: Point3, axis: Vec3, radius: f64, flute: f64)
 }
 
 impl StockModel for VoxelStock {
+    fn continuous_stock_native(&self) -> Option<Prefix> {
+        self.history.clone()
+    }
+
     fn bounds(&self) -> Aabb3 {
         self.bounds
     }
@@ -352,7 +362,14 @@ impl StockSnapshot for VoxelStock {
     }
 
     fn estimated_bytes(&self) -> usize {
-        size_of::<Self>() + self.cells.len()
+        let mut bytes = size_of::<Self>() + self.cells.len();
+        if let Some(history) = &self.history {
+            history.visit_shared_allocations(&mut |_, size| {
+                bytes += size;
+                true
+            });
+        }
+        bytes
     }
 
     fn commit_with_contacts(
@@ -396,7 +413,16 @@ impl VoxelStock {
         let assembly = tools
             .get(&path.tool)
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
-        let lowered = lowered(path, options, self.time, self.spindle, assembly.reach())?;
+        let mut budget = Budget::new(16_000_000, 32 << 20, &|| false);
+        let (lowered, history) = lowered_with_history(
+            self,
+            path,
+            tools,
+            options,
+            self.time,
+            self.spindle,
+            &mut budget,
+        )?;
         let mut cells = (*self.cells).clone();
         let mut removed = 0_usize;
         let mut collisions: Vec<Collision> = Vec::new();
@@ -455,6 +481,8 @@ impl VoxelStock {
         }
         let next = Self {
             cells: Arc::new(cells),
+            // Never reuse a predecessor when this commit has no proof.
+            history: history.ok(),
             record: Some(Arc::new(CommitRecord {
                 op: path.op.clone(),
                 move_count: lowered.moves.len(),

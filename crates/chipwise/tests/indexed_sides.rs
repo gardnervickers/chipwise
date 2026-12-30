@@ -137,6 +137,24 @@ fn replay_and_post(machine: &str, custom: bool) {
             // and the tool stays above the swept bar.
             assert!(turns.next().is_none());
             assert!(moves[at..].iter().all(|m| m.to[3] == 180.));
+            // Check actual decoded joint moves, not only the angle word.
+            // A pure spindle-axis move after the index must stay in the
+            // identical part-frame column for its whole length.
+            let mut columns = 0;
+            for leg in &moves[at + 1..] {
+                let pose = |f| leg.pose(&*setup.replay().machine, f);
+                assert_eq!(pose(0.5).axis, [0., 0., -1.]);
+                if leg.is_constant_axis_linear()
+                    && leg.from[..2] == leg.to[..2]
+                    && leg.from[2] != leg.to[2]
+                {
+                    columns += 1;
+                    for f in [0.5, 1.] {
+                        assert_eq!(pose(f).tip[..2], pose(0.).tip[..2]);
+                    }
+                }
+            }
+            assert!(columns > 0);
             let last = moves.last().unwrap();
             assert!(last.to[2] >= 18.0, "{:?}", last.to);
             assert!(
@@ -378,7 +396,8 @@ fn three_indexed_copies_cut_the_previous_stock_and_post() {
 
 /// Plan setup Z and A90 together. Keep the first operation intact, then
 /// promote the indexed operation's fed links to uncertified rapids. The
-/// decoder must refuse the changed operation with and without a warm cache.
+/// whole-motion check rejects a rapid that relied on a zero-gap feed.
+/// Check the decoder's independent rapid policy with an air crossing.
 #[test]
 fn indexed_roughing_holds_its_rapids_to_their_clearance_fresh_and_from_kept_stretches() {
     use chipwise::{post::post_setup_for_replay, replay::ReplayMemo};
@@ -415,13 +434,41 @@ fn indexed_roughing_holds_its_rapids_to_their_clearance_fresh_and_from_kept_stre
     }
 
     use chipwise_toolpath::{Feed, MoveKind};
-    let mut promoted = 0;
-    let mut paths = program.toolpaths.to_vec();
-    for path in paths.iter_mut().skip(1) {
-        for span in &mut path.spans {
-            let Span::ConstantAxis { moves, .. } = span else {
+    let restore = |paths: Vec<chipwise_toolpath::Toolpath>| {
+        let paths = paths
+            .into_iter()
+            .zip(program.toolpaths.options())
+            .map(|(path, limits)| ValidatedToolpath::restore(path, limits).unwrap())
+            .collect();
+        planned.with_toolpaths(BTreeMap::from([(program.setup.clone(), paths)]))
+    };
+    for air in [false, true] {
+        let mut paths = program.toolpaths.to_vec();
+        let mut promoted = 0;
+        for span in &mut paths[1].spans {
+            let Span::ConstantAxis { axis, moves } = span else {
                 continue;
             };
+            if air {
+                // The first descent starts above the 7 mm radius bar,
+                // below the requested rapid floor. Cross and return here.
+                let Some(first) = moves.first().filter(|m| m.kind == MoveKind::Link) else {
+                    continue;
+                };
+                let a = first.curve.start();
+                assert_eq!(*axis, chipwise_geom::Unit3::Y);
+                assert!(a.y > 7.);
+                let b = a + chipwise_geom::Vec3::X;
+                let way = |p, q| chipwise_toolpath::Move {
+                    kind: MoveKind::Rapid,
+                    feed: Feed::Rapid,
+                    curve: chipwise_geom::Curve3::line(p, q).unwrap(),
+                    tag: Default::default(),
+                };
+                moves.splice(0..0, [way(a, b), way(b, a)]);
+                promoted = 2;
+                break;
+            }
             for motion in moves {
                 if motion.kind == MoveKind::Link {
                     assert!(!motion.tag.rapid_clearance_certified);
@@ -431,20 +478,32 @@ fn indexed_roughing_holds_its_rapids_to_their_clearance_fresh_and_from_kept_stre
                 }
             }
         }
-    }
-    assert!(promoted > 0, "no fed transfers at the second index");
-    let paths = paths
-        .into_iter()
-        .zip(program.toolpaths.options())
-        .map(|(path, limits)| ValidatedToolpath::restore(path, limits).unwrap())
-        .collect();
-    let uncertified = planned.with_toolpaths(BTreeMap::from([(program.setup.clone(), paths)]));
-    for memo in [None, Some(&memo)] {
-        let refusal = post(&uncertified, memo).err().expect("posted uncertified");
-        assert!(
-            refusal.to_string().contains("has no clearance certificate"),
-            "{refusal}"
-        );
+        assert!(promoted > 0, "no fed transfers at the second index");
+        let uncertified = restore(paths);
+        let mut previous = None;
+        for cache in [None, Some(&memo)] {
+            let refusal = post(&uncertified, cache)
+                .err()
+                .expect("posted uncertified")
+                .to_string();
+            if air {
+                assert!(
+                    refusal.contains("has no clearance certificate"),
+                    "{refusal}"
+                );
+            } else {
+                assert!(refusal.contains(&program.toolpaths[1].op.0), "{refusal}");
+                assert!(
+                    refusal.contains("Cutter clearance from incoming stock is unresolved"),
+                    "{refusal}"
+                );
+            }
+            if let Some(expected) = previous {
+                assert_eq!(expected, refusal);
+            }
+            previous = Some(refusal);
+        }
+        assert_eq!(post(planned, Some(&memo)).unwrap().0.text, fresh.text);
     }
 }
 
@@ -493,6 +552,37 @@ fn an_authored_retract_keeps_the_indexed_rapid_floor() {
         .post(&document, &plan, &verification, &PostRequest::default())
         .unwrap();
     assert!(!posted.files.is_empty(), "held: {:?}", posted.held);
+
+    // Planning used the two separately transformed part coordinates.
+    // Verify the actual commanded motion independently after post rounding.
+    use chipwise_sim::motion::{Interpolation, MoveKind, MoveSemantic};
+    let [setup] = verification.setups() else {
+        panic!("one setup")
+    };
+    assert!(setup.posted());
+    let moves = &setup.motion().moves;
+    let audit = setup.continuous_stock();
+    assert_eq!(audit.checked, moves.len());
+    assert_eq!(audit.stopped, None);
+    assert_eq!(
+        (audit.contacts, audit.unresolved),
+        (0, 0),
+        "{:?}",
+        audit.issues
+    );
+    let mut withdrawals = 0;
+    for m in moves
+        .iter()
+        .filter(|m| m.semantic == Some(MoveSemantic::Retract))
+    {
+        assert_eq!(m.interp, Interpolation::Joint);
+        assert_eq!(m.kind, MoveKind::Linear);
+        assert_eq!(m.from[..2], m.to[..2]);
+        assert_eq!(m.from[3..], m.to[3..]);
+        assert!(m.to[2] > m.from[2]);
+        withdrawals += 1;
+    }
+    assert!(withdrawals > 0);
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub(super) struct BandLimits {
     grouped: bool,
     cutter_radius: f64,
     flute_length: f64,
+    stickout: f64,
     leads: Leads,
     finishing: Option<Finishing>,
 }
@@ -199,7 +200,8 @@ pub(super) fn prepare(
             bores,
             grouped,
             cutter_radius,
-            flute_length: flute.min(stickout),
+            flute_length: flute,
+            stickout,
             leads,
             finishing,
         },
@@ -219,6 +221,7 @@ pub(super) fn generate(
         grouped,
         cutter_radius,
         flute_length,
+        stickout,
         leads,
         finishing,
     } = limits;
@@ -245,7 +248,7 @@ pub(super) fn generate(
     let full_depth = !params::multiple_depths(params::MULTIPLE_DEPTHS.get(operation.overrides()))
         .map_err(error)?;
     let stepdown = if full_depth {
-        flute_length
+        flute_length.min(stickout)
     } else {
         positive(&STEPDOWN)?
     };
@@ -285,7 +288,7 @@ pub(super) fn generate(
         radial_allowance_mm: (target.incoming_radial_stock_mm - target.final_offset_mm).max(0.),
         max_radial_stock_mm: max_radial,
         final_offset_mm: target.final_offset_mm,
-        flute_length_mm: flute_length,
+        flute_length_mm: flute_length.min(stickout),
         full_depth,
         spring_pass: target.spring_pass,
         direction: target.direction,
@@ -466,7 +469,10 @@ pub(super) fn generate(
                 return outcome.map(|planned| (planned, candidate));
             }
         },
-        |failure| link_error(failure, setup),
+        |failure| {
+            let height = bands.iter().map(|b| b.top - b.cut_z).fold(0., f64::max);
+            wall_reach_context(link_error(failure, setup), height, flute_length, stickout)
+        },
     );
     let ((mut planned, used_pattern), warning) = plan?;
     planned.spindle_rpm = Some(rpm);
@@ -1027,6 +1033,49 @@ fn positive_number(value: Option<f64>, key: &str) -> Result<f64, String> {
     value
         .filter(|n| n.is_finite() && *n > 0.0)
         .ok_or_else(|| format!("{key} must be positive."))
+}
+
+/// The selected bands establish the required reach. Keep the location,
+/// cause and uncertainty of the stock check on the original leg.
+fn wall_reach_context(
+    mut error: NextPlanError,
+    height: f64,
+    flute: f64,
+    stickout: f64,
+) -> NextPlanError {
+    use chipwise_camcore::pipeline::{LinkRefusal, StockMotionFailure};
+    use chipwise_stockview::{Component, proof::Reason};
+
+    if let NextPlanError::Pipeline {
+        source, message, ..
+    } = &mut error
+        && height >= flute
+        && stickout > flute
+        && let Some(LinkRefusal::StockMotion {
+            leg: Some(_),
+            failure,
+        }) = source.link_refusal
+        && matches!(
+            failure,
+            StockMotionFailure::Contact {
+                component: Component::Shank,
+                ..
+            } | StockMotionFailure::Unresolved {
+                component: Some(Component::Shank),
+                ..
+            } | StockMotionFailure::Unresolved {
+                component: None,
+                reason: Reason::Work
+            }
+        )
+    {
+        let detail = format!(
+            " The selected wall cuts span up to {height:.3} mm with {flute:.3} mm flutes. Check stock at the top edge or choose longer flutes. Extra stickout alone does not move the shank back."
+        );
+        source.message.push_str(&detail);
+        message.push_str(&detail);
+    }
+    error
 }
 
 pub(crate) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {

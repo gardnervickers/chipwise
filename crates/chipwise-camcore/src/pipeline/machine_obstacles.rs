@@ -8,7 +8,7 @@ use chipwise_contact::{
 use chipwise_cutter::Assembly;
 use chipwise_geom::{Aabb3, Bvh, Point3, Unit3};
 use chipwise_kinematics::{Joints, MachineHit, MachineModel, MachinePoseClearance, Setup};
-use chipwise_stockview::{StockDistance, StockView};
+use chipwise_stockview::{AnalyticStock, StockDistance, StockView, motion};
 
 use super::{FingerprintHasher, PoseHit, PoseHitKind, PoseObstacles};
 
@@ -119,9 +119,13 @@ pub struct LazyStockDistance<'a> {
 }
 
 impl<'a> LazyStockDistance<'a> {
-    /// Borrow a stock snapshot. `None` when it is empty.
+    /// Missing sampled material still has an original stock enclosure.
     pub fn new(view: &'a dyn StockView) -> Option<Self> {
-        let bounds = view.material_bounds()?;
+        let bounds = motion::enclosure(view)
+            .and_then(|blank| {
+                AnalyticStock::new(blank, chipwise_contact::SweepOptions::default().tolerance).ok()
+            })
+            .and_then(|stock| stock.material_bounds())?;
         Some(Self {
             view,
             bounds: Some(bounds),
@@ -131,7 +135,13 @@ impl<'a> LazyStockDistance<'a> {
 
     fn source(&self) -> Option<&StockDistance<'a>> {
         self.source
-            .get_or_init(|| self.view.distance_source().ok())
+            .get_or_init(|| {
+                let blank = motion::machine_enclosure(self.view)?;
+                AnalyticStock::new(blank, chipwise_contact::SweepOptions::default().tolerance)
+                    .ok()?
+                    .owned_distance()
+                    .ok()
+            })
             .as_ref()
     }
 }

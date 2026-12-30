@@ -401,7 +401,7 @@ pub(super) fn plan_with_axis_policy(
             scene.set_authorized_removal(volumes.clone());
         }
         scene.add_part("plate", &case.part, 0.0, 0.0).unwrap();
-        scene.prepare_removal_clearance(&assembly, TOL);
+        scene.prepare_removal_clearance(&assembly, case.tolerance_mm);
     }
     for fixture in &case.fixtures {
         scene
@@ -424,7 +424,9 @@ pub(super) fn plan_with_axis_policy(
             model: &machine,
             setup: &setup,
         },
-        tolerance: ToleranceBudget::finishing().scaled_to(TOL).unwrap(),
+        tolerance: ToleranceBudget::finishing()
+            .scaled_to(case.tolerance_mm)
+            .unwrap(),
         stock: Some(stock),
         cancellation: Default::default(),
         progress: None,

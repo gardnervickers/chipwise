@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chipwise_dexel::stock::StockTransfer;
+use chipwise_dexel::stock::{StockTransfer, seed};
 use chipwise_gcode::linuxcnc::source_lines;
 use chipwise_geom::removal::RemovalVolumes;
 use chipwise_kinematics::Transform;
@@ -256,7 +256,7 @@ pub fn simulate_chain(
     }
     let profile = read_profile(machine)?;
     let stock_input = stock.map(read_stock).transpose()?;
-    let mut previous = None;
+    let mut previous: Option<crate::simulation::Replayed> = None;
     let mut reports = Vec::new();
     let mut errors = false;
     let mut total = Summary::default();
@@ -277,7 +277,7 @@ pub fn simulate_chain(
             Some(
                 previous
                     .as_ref()
-                    .and_then(|stock| StockTransfer::new(stock, transform))
+                    .and_then(|stock| StockTransfer::new(&stock.stock, transform))
                     .ok_or_else(|| {
                         format!(
                             "Cannot transfer stock into setup {}: unsupported remount",
@@ -302,19 +302,22 @@ pub fn simulate_chain(
             Some(&part),
             ReplayOptions {
                 transfer,
+                incoming: setup
+                    .to_previous
+                    .and_then(|map| seed::remount(previous.as_ref()?.prefix.as_ref()?, map)),
                 timeline: false,
                 face_ids: alignment.face_ids.as_deref(),
                 ..alignment.options(setup)
             },
         )
         .map_err(|error| format!("Setup {} ({}): {error}", setup.id, program.display()))?;
-        let summary = stock.summary;
+        let summary = stock.stock.summary;
         total.leftover_max_mm = summary.leftover_max_mm;
         total.gouge_max_mm = total.gouge_max_mm.max(summary.gouge_max_mm);
         total.authorized_gouge_max_mm = total
             .authorized_gouge_max_mm
             .max(summary.authorized_gouge_max_mm);
-        total.collisions += summary.collisions;
+        total.collisions += report["summary"]["collisions"].as_u64().unwrap_or_default() as usize;
         errors |= failed;
         let fields = report["summary"]
             .as_object_mut()
@@ -328,7 +331,13 @@ pub fn simulate_chain(
         report["setupId"] = json!(setup.id);
         report["program"] = json!(program);
         report["stockFit"] = json!(fit);
-        report["status"] = json!(if failed { "FAIL" } else { "PASS" });
+        report["status"] = json!(if failed {
+            "FAIL"
+        } else if report["continuousStock"]["clear"] == true {
+            "PASS"
+        } else {
+            "INCONCLUSIVE"
+        });
         reports.push(report);
         previous = Some(stock);
     }

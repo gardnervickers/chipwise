@@ -284,6 +284,42 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
             };
             offer(judge, prefix)?;
             let before = std::ptr::from_ref(judge.stock()).cast::<()>();
+            // The first travel grazes the closed top of the box without
+            // crossing a ray. A later travel crosses the middle of the box.
+            // Report the earlier unresolved approach, without reaching or
+            // publishing the cut that follows either refusal.
+            let left = rest[0].from;
+            let right = rest[0].to;
+            let top_left = Point3::new(left.x, left.y, 0.3);
+            let top_right = Point3::new(right.x, right.y, 0.3);
+            let rejected = [
+                leg(
+                    top_left,
+                    top_right,
+                    MoveKind::Link,
+                    PreparedIntent::Travel,
+                    10,
+                ),
+                leg(top_right, right, MoveKind::Link, PreparedIntent::Travel, 11),
+                leg(right, left, MoveKind::Link, PreparedIntent::Travel, 12),
+                rest[0],
+            ];
+            let Err(refusal) = judge.offer(axis, &rejected) else {
+                panic!("tangent approach passed")
+            };
+            assert_eq!(refusal.leg, 0, "{}", refusal.error);
+            assert!(
+                matches!(
+                    refusal.error.link_refusal,
+                    Some(chipwise_camcore::pipeline::LinkRefusal::StockMotion {
+                        leg: Some((0, 0)),
+                        ..
+                    })
+                ),
+                "{}",
+                refusal.error
+            );
+            assert_eq!(std::ptr::from_ref(judge.stock()).cast::<()>(), before);
             let mut group = |judge: &mut dyn PreparedJudge| {
                 if matches!(self.end, GroupEnd::EmptyUnwind) {
                     panic_any(AbandonedGroup);

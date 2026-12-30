@@ -335,6 +335,22 @@ impl DecodedProgram {
                 .filter(|m| positioning.binary_search(&m.line).is_err());
             for (actual, piece) in moves.zip(&posted.decoded_moves) {
                 let canonical = planned[piece.move_index].0;
+                if piece.index_steps == 1 && !piece.spline && actual.op == Some(canonical.op) {
+                    actual.chip_clearance |=
+                        canonical.tag.as_ref().is_some_and(|tag| tag.chip_clearance);
+                }
+                // A compensation request can rule out a zero-gap exception
+                // even when the controller has no wear transition here.
+                // It cannot clear the decoder's own compensated state.
+                actual.controller_compensated |= planned[piece.move_index..]
+                    .iter()
+                    .take(piece.index_steps.max(1))
+                    .any(|(m, _)| {
+                        m.tag.as_ref().is_some_and(|tag| {
+                            tag.compensation != chipwise_toolpath::CompensationSide::Off
+                                || tag.wear.is_some()
+                        })
+                    });
                 if actual.op == Some(canonical.op) {
                     actual.source = readback_source(canonical, piece);
                 }

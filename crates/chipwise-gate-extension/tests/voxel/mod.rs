@@ -224,3 +224,133 @@ fn an_application_can_keep_a_voxel_stock_for_a_job() {
     assert!(contacts.is_empty(), "{contacts:?}");
     assert_eq!(voxels(&taken), voxels(&cut));
 }
+
+#[test]
+fn equal_size_voxel_branches_keep_separate_histories_and_drop_incomplete_ones() {
+    use chipwise_stockview::{
+        motion::StockMotion,
+        proof::{Bounds, Budget, Class, Reason, Stop},
+    };
+    let stock = VoxelStock::new(blank(), 0.5);
+    let slot = |y| {
+        path(
+            "slot",
+            vec![line(
+                Point3::new(-5., y, 8.),
+                Point3::new(29., y, 8.),
+                MoveKind::Cut,
+            )],
+        )
+    };
+    let tools = endmill();
+    let cut = |stock: &dyn StockSnapshot, path: &Toolpath| {
+        stock
+            .commit_with_contacts(path, &tools, CommitOptions::default())
+            .unwrap()
+            .0
+    };
+    let a = cut(&stock, &slot(4.));
+    let b = cut(&stock, &slot(12.));
+    let query = |stock: &dyn StockView| {
+        let proof = stock.continuous_stock().unwrap();
+        let region = Bounds {
+            min: [11., 3., 8.5],
+            max: [13., 5., 9.5],
+        };
+        let class = proof
+            .classify(region, &mut Budget::new(10_000, 1 << 20, &|| false))
+            .unwrap();
+        (class, proof.fingerprint().unwrap())
+    };
+    let left = query(a.as_ref());
+    assert_eq!(left.0, Class::Air);
+    assert_eq!(query(&stock).0, Class::Solid);
+    assert_eq!(query(b.as_ref()).0, Class::Solid);
+    assert_ne!(left.1, query(b.as_ref()).1);
+    assert_eq!(left, query(a.fresh_view().as_ref()));
+    assert_eq!(
+        left,
+        query(cut(&VoxelStock::new(blank(), 0.25), &slot(4.)).as_ref())
+    );
+
+    let native = DexelStock::new(StockBlank::Box(blank()), Default::default()).unwrap();
+    assert_eq!(left, query(cut(&native, &slot(4.)).as_ref()));
+
+    // A controller offset with no bound admits a nominal voxel update only.
+    let mut shifted = slot(12.);
+    let Span::ConstantAxis { moves, .. } = &mut shifted.spans[0] else {
+        unreachable!()
+    };
+    moves[0].tag.compensation = chipwise_toolpath::CompensationSide::Left;
+    let sampled = cut(a.as_ref(), &shifted);
+    assert!(!sampled.occupied(Point3::new(12., 12., 9.)).unwrap().inside);
+    assert!(sampled.continuous_stock().is_none());
+    assert!(matches!(
+        StockMotion::new(sampled.as_ref(), tools.get(&shifted.tool).unwrap()),
+        Err(Stop::Unknown(Reason::History))
+    ));
+    // A later known cut cannot fill the gap. The original fork remains usable.
+    assert!(
+        cut(sampled.as_ref(), &slot(8.))
+            .continuous_stock()
+            .is_none()
+    );
+    assert_eq!(left, query(a.as_ref()));
+}
+
+#[test]
+fn a_stopped_external_commit_cannot_publish_a_partial_history() {
+    use chipwise_stockview::{
+        lowered_with_history,
+        proof::{Budget, Reason, Stop},
+    };
+    let stock = VoxelStock::new(blank(), 0.5);
+    let tools = endmill();
+    let job = path(
+        "slot",
+        (0..24)
+            .map(|i| {
+                line(
+                    Point3::new(i as f64, 8., 8.),
+                    Point3::new((i + 1) as f64, 8., 8.),
+                    MoveKind::Cut,
+                )
+            })
+            .collect(),
+    );
+    let run = |budget: &mut Budget<'_>| {
+        lowered_with_history(
+            &stock,
+            &job,
+            &tools,
+            CommitOptions::default(),
+            0.,
+            None,
+            budget,
+        )
+        .unwrap()
+        .1
+    };
+    let mut budget = Budget::new(100_000, 1 << 20, &|| false);
+    let expected = run(&mut budget).unwrap();
+    let mut short = Budget::new(budget.stats().work - 1, 1 << 20, &|| false);
+    assert!(matches!(run(&mut short), Err(Stop::Unknown(Reason::Work))));
+    let polls = std::cell::Cell::new(0);
+    let stop = || {
+        polls.set(polls.get() + 1);
+        polls.get() > 16
+    };
+    assert!(matches!(
+        run(&mut Budget::new(100_000, 1 << 20, &stop)),
+        Err(Stop::Canceled)
+    ));
+    let retry = run(&mut Budget::new(100_000, 1 << 20, &|| false)).unwrap();
+    assert_eq!(
+        expected.fingerprint().unwrap(),
+        retry.fingerprint().unwrap()
+    );
+    assert_ne!(
+        retry.fingerprint(),
+        stock.continuous_stock().unwrap().fingerprint()
+    );
+}

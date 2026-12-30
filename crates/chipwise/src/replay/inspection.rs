@@ -478,6 +478,7 @@ impl Playback {
     }
 }
 
+pub(super) mod continuous;
 mod region;
 pub use region::{RegionUncertainty, StockRegion};
 

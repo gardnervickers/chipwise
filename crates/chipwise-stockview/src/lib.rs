@@ -15,6 +15,7 @@ mod commit;
 pub mod conformance;
 mod engagement;
 pub mod measure;
+pub mod motion;
 mod probe;
 mod rest;
 mod section;
@@ -30,7 +31,7 @@ pub use clearance::{
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact, StockReadTiles,
-    StockTimingSummary, ToolTable, lowered,
+    StockTimingSummary, ToolTable, lowered, lowered_with_history,
 };
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
@@ -47,7 +48,7 @@ pub use views::{Bitmap, DropField, Grid2, HeightField};
 pub use chipwise_cutter::{Assembly, Profile};
 /// Closed triangle surface used to seed a non-analytic stock blank.
 pub use chipwise_dexel::part::PartMesh as BlankMesh;
-pub use chipwise_dexel::stock::Settings as DexelSettings;
+pub use chipwise_dexel::stock::{Settings as DexelSettings, proof};
 /// A stock contact reported by a commit, and the part of the tool it names.
 pub use chipwise_dexel::{stock::Collision, tool::Component};
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
@@ -187,6 +188,22 @@ pub struct ContactHeights {
 
 /// Part-frame planning queries. Returned views share immutable cached data.
 pub trait StockView: Send + Sync {
+    /// Original part-frame solid and continuous, ordered removal history.
+    /// Independent of ray spacing, reconstructed contours and [Self::material_bounds].
+    /// Missing evidence cannot certify clearance. A provider may instead
+    /// supply a proven outer blank via [Self::enclosing_blank] for exterior
+    /// checks only. A consumer retaining answers must bind the complete prefix.
+    fn continuous_stock(&self) -> Option<proof::Prefix> {
+        None
+    }
+
+    /// The same continuous stock restricted to the motion queries. A
+    /// recording decorator may attach a [motion::MotionLog] to this source.
+    /// Providers supply geometry only through [Self::continuous_stock].
+    fn motion_source(&self) -> motion::MotionSource {
+        motion::MotionSource::from_stock(self)
+    }
+
     fn occupied(&self, point: Point3) -> Result<Occupancy>;
 
     /// Classifies independent points in input order, including per-point errors.
@@ -538,7 +555,10 @@ pub trait StockView: Send + Sync {
         None
     }
 
-    /// Whether a region is free of stock, as one three-valued answer.
+    /// Whether a region is free in this provider's model, as one
+    /// three-valued answer. Dexel probes refer to the ray representation.
+    /// For approval of motion through the original solid and its bounded
+    /// cuts, use [motion::StockMotion].
     /// Anything but [Presence::Clear] leaves clearance unresolved, and a
     /// model without a certificate for a shape answers [Presence::Unknown].
     ///
@@ -604,6 +624,14 @@ const MAX_CELLS: usize = 64_000_000;
 /// - **Determinism.** The same question returns the same bits, whatever the
 ///   thread count and whatever was asked before.
 pub trait StockModel: Send + Sync + Sized {
+    /// Supply [StockView::continuous_stock]. Only a preserved original solid
+    /// and its ordered, conservatively bounded history qualify. Model bounds,
+    /// even on an empty snapshot, need not enclose unresolved original stock.
+    /// See [lowered_with_history] to maintain this alongside a sampled model.
+    fn continuous_stock_native(&self) -> Option<proof::Prefix> {
+        None
+    }
+
     /// A box enclosing all material this snapshot could hold.
     fn bounds(&self) -> Aabb3;
 
@@ -760,7 +788,8 @@ pub trait StockModel: Send + Sync + Sized {
     /// Remove what the toolpath cuts and return the successor. Report a
     /// non-cutting part of the tool meeting material as a collision in the
     /// successor's [Self::last_commit]. [lowered] turns the toolpath into
-    /// timed straight moves.
+    /// timed straight moves. [lowered_with_history] also prepares a
+    /// continuous successor for [Self::continuous_stock_native].
     fn commit(
         &self,
         _path: &Toolpath,
@@ -977,6 +1006,10 @@ fn clearance_box_is_empty<M: StockModel>(model: &M, bounds: Aabb3) -> bool {
 }
 
 impl<M: StockModel> StockView for M {
+    fn continuous_stock(&self) -> Option<proof::Prefix> {
+        self.continuous_stock_native()
+    }
+
     fn cell_support(
         &self,
         frame: &PlaneFrame,

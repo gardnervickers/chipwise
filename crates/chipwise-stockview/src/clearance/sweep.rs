@@ -396,7 +396,9 @@ impl<'a> LocalStockClearance<'a> {
     }
 }
 
-/// Certify a swept assembly against a local stock snapshot, without meshing it.
+/// Check a swept assembly against a local stock snapshot, without meshing it.
+/// A dexel answer covers the ray representation. Use [crate::motion::StockMotion]
+/// before accepting motion through a region with unknown support between rays.
 ///
 /// With `cutting` enabled only non-cutting bands require clearance. Each
 /// swept interval is bounded by the pose at its midpoint plus the supplied
@@ -495,7 +497,9 @@ pub struct SweptStatus {
 /// Whether a swept assembly stays clear of stock, from one source. Every
 /// band is widened by `options.required_margin`, and with `cutting` only the
 /// non-cutting bands have to clear. The other options steer a mesh sweep
-/// only, which is also the only source that can fail.
+/// only, which is also the only source that can fail. On dexel stock the
+/// result describes this representation and can omit unsampled material.
+/// For motion approval use [crate::motion::StockMotion].
 pub fn swept_stock_status(
     source: SweptSource<'_>,
     path: &dyn PoseCurve,

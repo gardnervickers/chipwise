@@ -6,7 +6,7 @@
 //! retract. A pass no arrival reaches is skipped and reported.
 
 use chipwise_cam::engine::spec::heights::Retraction;
-use chipwise_camcore::pipeline::MoveFeeds;
+use chipwise_camcore::pipeline::{MoveFeeds, PlanError};
 use chipwise_geom::{Aabb2, Point2, Point3, Region2};
 use chipwise_stockview::{PlaneFrame, Region, StockView};
 
@@ -90,6 +90,8 @@ pub(super) struct Heights<'a> {
     pub(super) ramp_angle: f64,
     /// Combined tessellation and output budget in mm.
     pub(super) entry_error: f64,
+    /// Maximum posting displacement per endpoint of a straight entry.
+    pub(super) post_error: f64,
     pub(super) rates: Rates<'a>,
 }
 
@@ -161,6 +163,9 @@ pub(super) struct Driven {
     /// Helix entries and passes left because outside-only entry
     /// held back their way in.
     pub(super) withheld: usize,
+    /// Stock refusals on entries or cuts no alternative could deliver.
+    /// This evidence concerns the attempted motion, not measured leftovers.
+    pub(super) blocked: Vec<PlanError>,
 }
 
 /// Whether a fresh descent may land at `at` under outside-only entry:
@@ -198,10 +203,36 @@ pub(super) fn stock_footprint(
     Some(grown.region)
 }
 
+pub(super) struct Declined {
+    pub(super) point: usize,
+    pub(super) stock: Option<Box<PlanError>>,
+}
+
+fn cutter_boundary(error: &PlanError) -> bool {
+    use chipwise_camcore::pipeline::{LinkRefusal, StockMotionFailure};
+    use chipwise_stockview::{Component, proof::Reason};
+    matches!(
+        error.link_refusal,
+        Some(LinkRefusal::StockMotion {
+            leg: Some((_, 0)),
+            failure: StockMotionFailure::Unresolved {
+                component: Some(Component::Cutter),
+                reason: Reason::Boundary,
+            }
+        })
+    )
+}
+
+impl From<usize> for Declined {
+    fn from(point: usize) -> Self {
+        Self { point, stock: None }
+    }
+}
+
 /// Offers `path`, which starts where the tool is, and reports the index of
 /// the first refused point on refusal. Accepted motion is kept.
 pub(super) type Offer<'a, J> =
-    dyn FnMut(&mut J, Option<PathPoint>, &[PathPoint], usize) -> Result<(), usize> + 'a;
+    dyn FnMut(&mut J, Option<PathPoint>, &[PathPoint], usize) -> Result<(), Declined> + 'a;
 
 fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
     PathPoint {
@@ -727,6 +758,7 @@ pub(super) fn enter(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level<J: ?Sized>(
     level: &Level,
+    lead_ins: &[Vec<Point>],
     judge: &mut J,
     abandoned: impl Fn() -> bool,
     room: impl Fn(&J, Point3, Point3) -> bool,
@@ -749,12 +781,19 @@ pub(super) fn level<J: ?Sized>(
             Ok(())
         }
     };
-    let mut try_offer = |judge: &mut J, from, path: &[PathPoint], pass| {
-        check()?;
-        let answer = offer(judge, from, path, pass);
-        check()?;
-        Ok::<_, String>(answer)
-    };
+    let mut blocked = Vec::new();
+    let mut try_offer =
+        |judge: &mut J, from, path: &[PathPoint], pass, refusal: &mut Option<Box<PlanError>>| {
+            check()?;
+            let answer = offer(judge, from, path, pass).map_err(|failure| {
+                if refusal.is_none() {
+                    *refusal = failure.stock;
+                }
+                failure.point
+            });
+            check()?;
+            Ok::<_, String>(answer)
+        };
     let depth = level.depth;
     let mut entries = entries.into_iter().peekable();
     let mut accepted = usize::from(first_accepted);
@@ -794,6 +833,7 @@ pub(super) fn level<J: ?Sized>(
                 skipped_orbits.push(entry.orbit);
                 continue;
             }
+            let mut refusal = None;
             let mut entered = false;
             // Start just above the stock the helix can meet: where the live
             // stock proves the tool's whole sweep round the orbit empty
@@ -847,13 +887,15 @@ pub(super) fn level<J: ?Sized>(
                     let mut path = choice.candidate(way).to_vec();
                     let arrival = path.len();
                     path.extend_from_slice(turns.as_deref().unwrap_or(&descent[1..]));
-                    let mut answer = try_offer(judge, *tail, &path, first_pass + accepted)?;
+                    let mut answer =
+                        try_offer(judge, *tail, &path, first_pass + accepted, &mut refusal)?;
                     if turns.is_some() && answer.is_err_and(|refused| refused >= arrival) {
                         // A refused offer advances no stock. Retry the whole
                         // arrival and chord ramp against the same prefix.
                         path.truncate(arrival);
                         path.extend_from_slice(&descent[1..]);
-                        answer = try_offer(judge, *tail, &path, first_pass + accepted)?;
+                        answer =
+                            try_offer(judge, *tail, &path, first_pass + accepted, &mut refusal)?;
                     }
                     match answer {
                         Ok(()) => {
@@ -877,6 +919,9 @@ pub(super) fn level<J: ?Sized>(
                 accepted += 1;
                 on_plan = true;
             } else {
+                if let Some(error) = refusal {
+                    blocked.push(*error);
+                }
                 unproved = unproved.union(&sweep);
                 skipped_orbits.push(entry.orbit);
             }
@@ -895,42 +940,148 @@ pub(super) fn level<J: ?Sized>(
             .get(index)
             .and_then(|route| route.as_deref())
             .filter(|_| on_plan);
-        // Only travel can change after refusal. The kernel priced this
-        // entire cut against all preceding sweeps, including its roll-in.
-        let start = cut[0];
-        let mut choice = choose(*tail, start, depth, level, heights, stay_down);
-        choice.prefer_room(heights.rates, |a, b| room(judge, a, b));
+        let mut refusal = None;
         let mut admitted = None;
+        let backups = lead_ins.get(index).into_iter().flatten().copied();
         on_plan = false;
-        for way in choice.order(heights.rates) {
-            let mut path = choice.candidate(way).to_vec();
-            if heights.outside_only
-                && path.iter().any(|point| point.z_chart_depth > depth)
-                && !*admitted.get_or_insert_with(|| {
-                    let read = level_footprint.get_or_insert_with(|| read_footprint(judge));
-                    outside_footprint(read.as_ref(), start)
-                })
+        // Retain the preferred arrival and every ordinary alternative.
+        // Require the entire original prefix for a new approach stroke.
+        // Only generated backup lifts change rank. A blocked terminal
+        // descent can repeat under several transfer heights. Try a distinct
+        // landing before those repeats, retaining the original order of each
+        // group. No answer is reused. Rebuild and check each retry from
+        // the unchanged accepted tail, including the original full pass.
+        let mut starts = Some(std::iter::once(cut[0]).chain(backups).enumerate());
+        let mut deferred = std::collections::VecDeque::new();
+        'arrival: while let Some((attempt, start, retry)) = starts
+            .as_mut()
+            .and_then(Iterator::next)
+            .map(|(i, start)| (i, start, None))
+            .or_else(|| {
+                deferred
+                    .pop_front()
+                    .map(|(i, start, way)| (i, start, Some(way)))
+            })
+        {
+            let direct = attempt == 0;
+            if !direct
+                && (refusal.is_none()
+                    || heights.outside_only
+                    || tail.is_none()
+                    || !unproved.is_empty())
             {
-                continue;
+                break;
             }
-            let arrival = path.len();
-            path.extend(
-                cut[1..]
-                    .iter()
-                    .map(|&point| at(point, depth, MoveKind::Cut)),
-            );
-            match try_offer(judge, *tail, &path, first_pass + accepted)? {
-                Ok(()) => {
-                    *tail = path.last().copied();
-                    accepted += 1;
-                    on_plan = true;
-                    break;
+            let floor = stay_down.filter(|_| direct);
+            let rise = if direct {
+                0.
+            } else {
+                let run = chipwise_trig::hypot(start[0] - cut[0][0], start[1] - cut[0][1]);
+                let guard = 2. * heights.post_error;
+                // Protect both ends of a new straight entry against
+                // rounding in both the plane and the axial direction.
+                let drop = (run - guard) * chipwise_trig::tan(heights.ramp_angle) - guard;
+                drop.max(0.).min(LAND_MM).min(level.stepdown())
+            };
+            let mut choice = choose(*tail, start, depth + rise, level, heights, floor);
+            let ways = if let Some(way) = retry {
+                vec![way]
+            } else {
+                choice.prefer_room(heights.rates, |a, b| room(judge, a, b));
+                choice.order(heights.rates)
+            };
+            let mut blocked_height = None;
+            for way in ways {
+                let mut path = choice.candidate(way).to_vec();
+                // Inside one choice the site, destination depth, feed,
+                // axis and prefix are fixed. Only the top of the final
+                // straight plunge may differ. Compare it exactly.
+                let landing = match path.as_slice() {
+                    [.., from, to]
+                        if !direct
+                            && retry.is_none()
+                            && heights.clearance.is_none()
+                            && heights.feed.is_none()
+                            && heights.retract.is_none()
+                            && heights.retraction.is_none()
+                            && to.kind == MoveKind::Landing
+                            && from.xy() == to.xy() =>
+                    {
+                        Some(from.z_chart_depth.to_bits())
+                    }
+                    _ => None,
+                };
+                if landing.is_some() && landing == blocked_height {
+                    deferred.push_back((attempt, start, way));
+                    continue;
                 }
-                Err(refused) if refused >= arrival => break,
-                Err(_) => {}
+                if heights.outside_only
+                    && path.iter().any(|point| point.z_chart_depth > depth)
+                    && !*admitted.get_or_insert_with(|| {
+                        let read = level_footprint.get_or_insert_with(|| read_footprint(judge));
+                        outside_footprint(read.as_ref(), start)
+                    })
+                {
+                    continue;
+                }
+                // An alternative cuts laterally *to* the original anchor.
+                // No descent or transfer gains permission to remove stock.
+                let arrival = path.len();
+                let original = arrival + usize::from(!direct);
+                if !direct {
+                    let kind = if rise > 0. {
+                        MoveKind::Ramp
+                    } else {
+                        MoveKind::Cut
+                    };
+                    path.push(at(cut[0], depth, kind));
+                }
+                path.extend(
+                    cut[1..]
+                        .iter()
+                        .map(|&point| at(point, depth, MoveKind::Cut)),
+                );
+                let mut current = None;
+                let answer = try_offer(judge, *tail, &path, first_pass + accepted, &mut current)?;
+                if let Err(i) = answer
+                    && i.checked_add(1) == Some(arrival)
+                    && current.as_deref().is_some_and(cutter_boundary)
+                {
+                    blocked_height = landing;
+                }
+                if refusal.is_none() {
+                    refusal = current;
+                }
+                match answer {
+                    Ok(()) => {
+                        *tail = path.last().copied();
+                        accepted += 1;
+                        on_plan = true;
+                        break 'arrival;
+                    }
+                    Err(refused) if refused >= original => {
+                        // A cut failure still ends the search for new
+                        // starts. Do not lose an earlier postponed lift.
+                        if retry.is_some() {
+                            break 'arrival;
+                        }
+                        starts = None;
+                        break;
+                    }
+                    Err(refused) if refused >= arrival => {
+                        if retry.is_some() {
+                            deferred.retain(|(i, _, _)| *i != attempt);
+                        }
+                        break;
+                    }
+                    Err(_) => {}
+                }
             }
         }
         if !on_plan {
+            if let Some(error) = refusal {
+                blocked.push(*error);
+            }
             unproved = unproved.union(&envelope(&cut));
             missed.push(cut);
             if admitted == Some(false) {
@@ -947,6 +1098,7 @@ pub(super) fn level<J: ?Sized>(
         passes: accepted,
         missed,
         withheld,
+        blocked,
     })
 }
 
@@ -1040,6 +1192,7 @@ mod tests {
             outside_only: false,
             ramp_angle: DEFAULT_RAMP_ANGLE,
             entry_error: 0.04,
+            post_error: 0.01,
             rates: Rates {
                 timing: CLOCK.get_or_init(|| timer(15000.)),
                 frame: chipwise_cam::engine::OperationFrame {
@@ -1059,6 +1212,30 @@ mod tests {
         }
     }
 
+    fn blocked(point: usize) -> super::Declined {
+        use chipwise_camcore::pipeline::{
+            LinkRefusal, PlanError, PlanErrorKind, Stage, StockMotionFailure,
+        };
+        let mut error = PlanError::new(
+            &chipwise_toolpath::OpId("level".into()),
+            Stage::Linking,
+            None,
+            PlanErrorKind::CollisionUnresolved,
+            "Unresolved stock movement",
+        );
+        error.link_refusal = Some(LinkRefusal::StockMotion {
+            leg: Some((point, 0)),
+            failure: StockMotionFailure::Unresolved {
+                component: Some(chipwise_stockview::Component::Cutter),
+                reason: chipwise_stockview::proof::Reason::Boundary,
+            },
+        });
+        super::Declined {
+            point,
+            stock: Some(Box::new(error)),
+        }
+    }
+
     #[test]
     fn continuous_rejection_preserves_whole_passes_and_propagates_to_dependent_sweeps() {
         let original = vec![[0., 0.], [2., 0.], [3., 1.], [3., 3.]];
@@ -1071,6 +1248,7 @@ mod tests {
         let mut tail = None;
         let result = super::level(
             &level(),
+            &[],
             &mut (),
             || false,
             |_, _, _| true,
@@ -1092,7 +1270,7 @@ mod tests {
                 let cut = path.iter().position(|p| p.kind == MoveKind::Cut).unwrap();
                 offers.push(path[cut..].iter().map(|p| p.xy()).collect::<Vec<_>>());
                 if offers.len() == 1 {
-                    Err(cut + 1)
+                    Err(blocked(cut + 1))
                 } else {
                     Ok(())
                 }
@@ -1102,7 +1280,219 @@ mod tests {
         assert_eq!(offers, [original[1..].to_vec(), remote[1..].to_vec()]);
         assert_eq!(result.passes, 1);
         assert_eq!(result.missed, [original, next, after]);
+        assert_eq!(result.blocked.len(), 1);
+        let failure = result.blocked[0].finding();
+        assert_eq!(failure.code.as_str(), "plan.stock_clearance");
+        assert!(failure.observed.is_none());
         assert_eq!(tail.unwrap().xy(), remote[1]);
+    }
+
+    #[test]
+    fn a_checked_lead_preserves_the_pass_after_a_blocked_descent_only() {
+        // Independently checked square half-space stock X>=0, Z<=0.
+        // Its face is exactly tangent at X=-2. An occupied-ray test
+        // can miss this case even with a 0.01 mm requested gap.
+        let run = |anchor: f64, alternate: f64, outside_only: bool, active: bool| {
+            let level = Level {
+                tool_radius: 2.,
+                ..level()
+            };
+            let mut tail = active.then(|| at([-5., 0.], level.depth, MoveKind::Cut));
+            let mut accepted = Vec::new();
+            let mut ramped = false;
+            let pass = vec![[anchor, 2.], [-1., 2.], [0., 3.]];
+            let driven = super::level(
+                &level,
+                &[vec![[alternate, 2.]]],
+                &mut (),
+                || false,
+                |_, _, _| true,
+                |_, _, _, [_, top]| top,
+                |_| Some(Region2::default()),
+                vec![pass.clone()],
+                vec![],
+                vec![],
+                &mut tail,
+                Heights {
+                    outside_only,
+                    ..heights()
+                },
+                0,
+                false,
+                &mut |_, from, path, _| {
+                    let mut previous = from;
+                    for (i, &p) in path.iter().enumerate() {
+                        if matches!(p.kind, MoveKind::Cut | MoveKind::Ramp) {
+                            let entry = previous.unwrap();
+                            assert_eq!(entry.kind, MoveKind::Landing);
+                            let rise = entry.z_chart_depth - level.depth;
+                            ramped = p.kind == MoveKind::Ramp;
+                            if ramped {
+                                assert!(rise > 0.);
+                                let run = p.x - entry.x;
+                                assert!(
+                                    (rise + 0.02) / (run - 0.02)
+                                        <= chipwise_trig::tan(DEFAULT_RAMP_ANGLE) + 1e-12
+                                );
+                            } else {
+                                assert_eq!(rise, 0.);
+                            }
+                            accepted.push(entry.xy());
+                            for (offset, q) in path[i..].iter().enumerate() {
+                                if offset > 0 {
+                                    assert_eq!(q.kind, MoveKind::Cut);
+                                }
+                                assert_eq!(q.z_chart_depth, level.depth);
+                                accepted.push(q.xy());
+                            }
+                            break;
+                        }
+                        if let Some(a) = previous {
+                            if a.x.max(p.x) + level.tool_radius + 0.01 >= 0.
+                                && a.z_chart_depth.min(p.z_chart_depth) <= 0.01
+                            {
+                                return Err(blocked(i));
+                            }
+                        }
+                        previous = Some(p);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            if accepted.is_empty() {
+                assert_eq!(driven.missed, [pass]);
+                assert_eq!(driven.blocked.len(), 1);
+            } else {
+                assert!(driven.blocked.is_empty());
+                assert!(accepted.ends_with(&pass));
+            }
+            (accepted, ramped)
+        };
+        assert_eq!(run(-2.1, -2.25, false, true).0.len(), 3);
+        assert_eq!(
+            run(-2., -2.25, false, true).0,
+            [[-2.25, 2.], [-2., 2.], [-1., 2.], [0., 3.]]
+        );
+        assert!(run(-2., -3.5, false, true).1);
+        assert!(run(-1.95, -1.99, false, true).0.is_empty());
+        assert!(run(-2., -2.25, true, true).0.is_empty());
+        assert!(run(-2., -2.25, false, false).0.is_empty());
+    }
+
+    #[test]
+    fn identical_backup_landings_are_retried_on_the_actual_prefix() {
+        // The transfers differ above the final 0.5 mm. After a landing
+        // refusal at X=-1, try another leading stroke before returning to
+        // that station. A refusal has no authority over any other trial.
+        let run = |authored: bool, earlier_cut: bool, boundary: bool, distinct: bool| {
+            let level = level();
+            let mut visited = Vec::new();
+            let mut tail = Some(at([-4., 0.], level.depth, MoveKind::Cut));
+            let result = super::level(
+                &level,
+                &[vec![[-1., 0.], [-2., 0.]]],
+                &mut (),
+                || false,
+                |_, _, _| true,
+                |_, _, _, [_, top]| top,
+                |_| Some(Region2::default()),
+                vec![vec![[0., 0.], [1., 0.]]],
+                vec![],
+                vec![],
+                &mut tail,
+                Heights {
+                    retraction: authored.then_some(Retraction::Full),
+                    ..heights()
+                },
+                0,
+                false,
+                &mut |_, _, path, _| {
+                    let i = path
+                        .iter()
+                        .position(|p| p.kind == MoveKind::Landing)
+                        .unwrap();
+                    let x = path[i].x;
+                    visited.push(x);
+                    if x == 0. && earlier_cut
+                        || x == -2. && distinct
+                        || x == -1. && visited.iter().filter(|&&p| p == x).count() > 1
+                    {
+                        assert_eq!(path.last().unwrap().xy(), [1., 0.]);
+                        return Ok(());
+                    }
+                    let mut failure = blocked(i);
+                    if !boundary {
+                        let error = failure.stock.as_mut().unwrap();
+                        if let Some(chipwise_camcore::pipeline::LinkRefusal::StockMotion {
+                            failure:
+                                chipwise_camcore::pipeline::StockMotionFailure::Unresolved {
+                                    reason,
+                                    ..
+                                },
+                            ..
+                        }) = &mut error.link_refusal
+                        {
+                            *reason = chipwise_stockview::proof::Reason::Work;
+                        }
+                    }
+                    Err(failure)
+                },
+            )
+            .unwrap();
+            assert_eq!(result.passes, 1);
+            assert!(result.missed.is_empty() && result.blocked.is_empty());
+            assert_eq!(tail.unwrap().xy(), [1., 0.]);
+            visited
+        };
+        // No alternate works on the first try. Retry and accept the
+        // changed transfer, still asking the judge about the complete cut.
+        let visited = run(false, false, true, false);
+        let alternatives = &visited[visited.iter().position(|&x| x != 0.).unwrap()..];
+        assert!(alternatives.starts_with(&[-1., -2.]));
+        assert_eq!(alternatives.last(), Some(&-1.));
+        // A distinct successful arrival retires the deferred trials.
+        assert!(run(false, false, true, true).ends_with(&[-1., -2.]));
+        assert_eq!(run(false, true, true, false), [0.]);
+        // Explicit policy and work stops preserve ordinary price order.
+        for (explicit, boundary) in [(true, true), (false, false)] {
+            assert!(run(explicit, false, boundary, true).ends_with(&[-1., -1.]));
+        }
+    }
+
+    #[test]
+    fn every_arrival_failed_reports_one_refusal_for_the_omitted_pass() {
+        let second = vec![[4., 1.], [5., 2.], [5., 5.]];
+        let mut arrivals = 0;
+        let result = super::level(
+            &level(),
+            &[],
+            &mut (),
+            || false,
+            |_, _, _| true,
+            |_, _, _, [_, top]| top,
+            |_| Some(Region2::default()),
+            vec![vec![[0., 0.], [4., 0.]], second.clone()],
+            vec![],
+            vec![None, Some(vec![second[0]])],
+            &mut None,
+            heights(),
+            0,
+            false,
+            &mut |_, _, _, pass| {
+                if pass == 0 {
+                    return Ok(());
+                }
+                arrivals += 1;
+                Err(blocked(0))
+            },
+        )
+        .unwrap();
+        assert!(arrivals > 1);
+        assert_eq!(result.passes, 1);
+        assert_eq!(result.missed, [second]);
+        assert_eq!(result.blocked.len(), 1);
+        assert!(result.blocked[0].finding().observed.is_none());
     }
 
     #[test]
@@ -1112,6 +1502,7 @@ mod tests {
         let mut checked = Vec::new();
         let result = super::level(
             &level(),
+            &[],
             &mut (),
             || false,
             |_, _, _| true,
@@ -1134,11 +1525,16 @@ mod tests {
                     second[1..]
                 );
                 checked.push(path[0].kind);
-                if checked.len() == 1 { Err(0) } else { Ok(()) }
+                if checked.len() == 1 {
+                    Err(blocked(0))
+                } else {
+                    Ok(())
+                }
             },
         )
         .unwrap();
         assert_eq!(checked, [MoveKind::StayDown, MoveKind::Retract]);
+        assert!(result.blocked.is_empty());
         assert_eq!(result.passes, 2);
         assert!(result.missed.is_empty());
     }
@@ -1206,6 +1602,7 @@ mod tests {
             };
             let result = super::level(
                 &level(),
+                &[],
                 &mut (),
                 || calls.get() >= stop_at,
                 |_, _, _| true,
@@ -1225,7 +1622,7 @@ mod tests {
                 &mut |_, _, _, _| {
                     calls.set(calls.get() + 1);
                     if calls.get() >= stop_at {
-                        Err(0)
+                        Err(0.into())
                     } else {
                         Ok(())
                     }
@@ -1613,6 +2010,7 @@ mod tests {
             let mut offered = Vec::new();
             let driven = super::level(
                 &level(),
+                &[],
                 &mut (),
                 || false,
                 |_, _, _| true,
@@ -1630,7 +2028,7 @@ mod tests {
                         let floor = path.iter().all(|point| point.z_chart_depth == -5.0);
                         offered.push(floor);
                         if floor && refuse_floor {
-                            return Err(0);
+                            return Err(0.into());
                         }
                     }
                     Ok(())
@@ -1667,6 +2065,7 @@ mod tests {
             let mut accepted = None;
             let result = super::level(
                 &level,
+                &[],
                 &mut (),
                 || false,
                 |_, _, _| true,
@@ -1692,7 +2091,7 @@ mod tests {
                     starts.push(start);
                     if refuse_low && near(start, low) {
                         // A way down to the start meets stock.
-                        return Err(ramp - 1);
+                        return Err((ramp - 1).into());
                     }
                     accepted = Some(start);
                     Ok(())
@@ -1766,6 +2165,7 @@ mod tests {
             let mut entry = None;
             let result = super::level(
                 &level,
+                &[],
                 &mut stock,
                 || false,
                 |_, _, _| true,
@@ -1788,7 +2188,7 @@ mod tests {
                 &mut |_, _, path, _| {
                     if let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) {
                         if refuse_low && path[ramp - 1].z_chart_depth < top - 1e-6 {
-                            return Err(ramp - 1);
+                            return Err((ramp - 1).into());
                         }
                         entry = Some((path[..ramp].to_vec(), path[ramp - 1..].to_vec()));
                     }
@@ -1855,6 +2255,7 @@ mod tests {
         let frame = plane(level.depth);
         let driven = super::level(
             level,
+            &[],
             &mut stock,
             || false,
             |_, _, _| true,
@@ -1879,7 +2280,7 @@ mod tests {
             false,
             &mut |stock, from, path, _| {
                 if cancelled {
-                    return Err(0);
+                    return Err(0.into());
                 }
                 let mut previous = from;
                 let mut cuts = Vec::new();
@@ -1905,7 +2306,7 @@ mod tests {
                                 flute: 20.0,
                             };
                             if !stock.proves_clear(&sweep, 0.02) {
-                                return Err(index);
+                                return Err(index.into());
                             }
                         } else if a.distance(b) > 1e-9 {
                             cuts.push((a, b));
@@ -2104,6 +2505,7 @@ mod tests {
             let mut offers = Vec::new();
             let result = super::level(
                 &level,
+                &[],
                 &mut (),
                 || false,
                 |_, _, _| true,
@@ -2128,7 +2530,7 @@ mod tests {
                         refuse_chords
                     };
                     if refused {
-                        return Err(path.len() - 1);
+                        return Err((path.len() - 1).into());
                     }
                     Ok(())
                 },

@@ -185,11 +185,17 @@ pub(super) struct Committed {
     view: Arc<std::sync::OnceLock<Arc<dyn StockSnapshot>>>,
 }
 
+/// This host owns the boundary retention and proof identity of its
+/// built-in snapshots only. A custom stock may still answer fresh checks.
+fn native_snapshot(stock: &dyn StockSnapshot) -> Option<&DexelStock> {
+    DexelStock::behind(stock)
+}
+
 impl Committed {
     /// When the boundary has grown beyond spare replay space, detach only
     /// the cache's handle. Current readers still own their immutable views.
     pub(super) fn trim_view(&mut self, spare: &mut usize) {
-        let Some(view) = self.view.get().and_then(|v| DexelStock::behind(v.as_ref())) else {
+        let Some(view) = self.view.get().and_then(|v| native_snapshot(v.as_ref())) else {
             return;
         };
         let bytes = view.boundary_buffer_bytes();
@@ -288,6 +294,9 @@ pub(super) struct Sweep {
     assembly: Assembly,
     sweep_key: Option<Key>,
     budget: ToleranceBudget,
+    /// At most one successful canonical proof, scoped to the cached
+    /// operation. Neither the input stock nor an index is retained.
+    approved: std::sync::OnceLock<(Key, Key)>,
 }
 
 impl Sweep {
@@ -295,9 +304,87 @@ impl Sweep {
         Self {
             blank,
             sweep_key: digest((blank, &assembly, budget)),
+            approved: Default::default(),
             assembly,
             budget,
         }
+    }
+
+    /// This key covers exactly the fixed zero-gap publication policy.
+    /// Assembly and tolerance bind the profile, reach and chord bound.
+    /// The ordered stock digest includes the seed, removal history and its
+    /// uncertainty. The finalized path retains all coordinates, movement
+    /// roles, rapid vs feed, compensation transitions and cycle parameters.
+    /// A changed numeric rate must still yield a valid command clock.
+    /// Keep this separate from the fixed feeds used for stock commits.
+    /// No deserialized result, sampled material ID or custom snapshot can
+    /// supply an approval.
+    fn approval_key(
+        &self,
+        stock: &JobStock,
+        view: &dyn chipwise_stockview::StockView,
+        path: &Toolpath,
+    ) -> Option<(Key, Key)> {
+        if let Some(state) = &stock.committed {
+            native_snapshot(state.stock.as_ref())?;
+        }
+        let commands = chipwise_camcore::link::stock_command_key(path)?;
+        let geometry = digest((
+            self.sweep_key?,
+            stock.history_key()?,
+            view.continuous_stock()?.fingerprint()?,
+            commands.geometry,
+        ))?;
+        Some((geometry, commands.rates))
+    }
+
+    /// Check publication, including restored and registered planner paths.
+    /// A mesh blank already has a committed snapshot before its first cut.
+    /// For an untouched analytic blank avoid discretizing the job just for
+    /// this check. A missing proof on committed stock stays unresolved.
+    pub(super) fn approve(
+        &self,
+        stock: &JobStock,
+        path: &Toolpath,
+        cancellation: &crate::CancellationToken,
+    ) -> Result<(), super::NextPlanError> {
+        let blank;
+        let view: &dyn chipwise_stockview::StockView = match &stock.committed {
+            Some(state) => state.stock.as_ref(),
+            None => {
+                blank = AnalyticStock::new(self.blank, self.budget.total()).map_err(|error| {
+                    super::NextPlanError::Input {
+                        operation: path.op.0.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+                &blank
+            }
+        };
+        let stage = chipwise_camcore::pipeline::Stage::Linking;
+        cancellation.check(&path.op, stage)?;
+        let key = self.approval_key(stock, view, path);
+        if let Some((geometry, rates)) = key
+            && let Some(&(known, previous_rates)) = self.approved.get()
+            && known == geometry
+            && (rates == previous_rates
+                || chipwise_camcore::link::stock_clock_valid(path, &self.assembly, self.budget))
+        {
+            cancellation.check(&path.op, stage)?;
+            return Ok(());
+        }
+        chipwise_camcore::link::certify_stock_path(
+            view,
+            &self.assembly,
+            path,
+            self.budget,
+            cancellation,
+        )?;
+        cancellation.check(&path.op, stage)?;
+        if let Some(key) = key {
+            let _ = self.approved.set(key);
+        }
+        Ok(())
     }
 
     /// The limits a path swept by this assembly is validated to: the job
@@ -398,10 +485,15 @@ impl JobStock {
         }
     }
 
-    /// The ordered commits that made the stock, for a plan that read the
-    /// record of the last one.
+    /// The ordered commit chain and its actual continuous input. A
+    /// material fingerprint alone cannot distinguish sub-pitch changes.
+    /// A model without a comparable history can still be queried afresh.
     pub(super) fn history_key(&self) -> Option<Key> {
-        self.key().and_then(digest)
+        let key = self.key()?;
+        match &self.committed {
+            Some(state) => digest((key, state.stock.continuous_stock()?.fingerprint()?)),
+            None => digest(key),
+        }
     }
 
     /// Stage a finalized path to commit before the next operation reads the
@@ -469,7 +561,7 @@ impl JobStock {
     /// but must not keep evicted mesh and index buffers alive.
     pub(crate) fn program_view(&self) -> Option<Arc<dyn StockSnapshot>> {
         let snapshot = self.query_view()?;
-        Some(match DexelStock::behind(snapshot.as_ref()) {
+        Some(match native_snapshot(snapshot.as_ref()) {
             Some(native) => Arc::new(native.borrowed_boundary_view()),
             None => snapshot,
         })
@@ -577,17 +669,27 @@ impl JobStock {
         // blank, as a job with nothing cut does.
         let carried = self.committed.as_ref().and_then(|stock| {
             let (min, max) = rounded(stock.stock.extents(None)?);
-            // Extents are exact along each ray axis before rounding. Material
-            // between rays is within the sampling error, and none lies outside
-            // the blank. The enclosure also covers the rounding.
+            // Keep the sampled faces for placement. Between rays material
+            // can stand arbitrarily far above a faced area. For motion the
+            // rounded box merely proposes a tighter enclosure.
             let grown = |grow: f64| Bounds {
                 min: std::array::from_fn(|axis| (min[axis] - grow).max(blank.min[axis])),
                 max: std::array::from_fn(|axis| (max[axis] + grow).min(blank.max[axis])),
             };
-            Some((
-                grown(0.0),
-                grown(stock.stock.sampling_error() + EXTENT_GRID / 2.0),
-            ))
+            let proposal = grown(stock.stock.sampling_error() + EXTENT_GRID / 2.0);
+            let enclosure = chipwise_stockview::motion::tighten_enclosure(
+                stock.stock.as_ref(),
+                Aabb3 {
+                    min: Point3::from_array(proposal.min),
+                    max: Point3::from_array(proposal.max),
+                },
+            )
+            .map(|bounds| Bounds {
+                min: bounds.min.to_array(),
+                max: bounds.max.to_array(),
+            })
+            .unwrap_or(blank);
+            Some((grown(0.0), enclosure))
         });
         let source = if carried.is_some()
             && self
@@ -1234,6 +1336,140 @@ mod entry_tests {
         block()
             .commit(&path, &tools, CommitOptions::default())
             .unwrap()
+    }
+
+    #[test]
+    fn cached_publication_checks_the_full_motion_and_continuous_input() {
+        let budget = ToleranceBudget::finishing();
+        let make = |diameter| {
+            Sweep::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::ZERO,
+                    max: Point3::from_array(BLANK.max),
+                }),
+                Assembly::new(
+                    Cutter::new(CutterShape::Flat { diameter }, 3.).unwrap(),
+                    AssemblyGeometry {
+                        stickout: 4.,
+                        shank_diameter: diameter,
+                        neck: None,
+                        gauge_length: None,
+                        spindle_nose: None,
+                    },
+                    None,
+                )
+                .unwrap(),
+                budget,
+            )
+        };
+        let sibling = |dexels| {
+            let mut stock = JobStock::with_test_stock(BLANK, 0.01, dexels);
+            // Model siblings with identical external history identifiers.
+            stock.committed.as_mut().unwrap().key = stock.blank_key;
+            stock
+        };
+        let faced = sibling(first_side_cut_to(18., 36.));
+        let raw = sibling(block());
+        let path = |z, feed| Toolpath {
+            op: OpId("cross".into()),
+            tool: ToolId("mill".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::new(10., 15., 19.), Point3::new(30., 15., z))
+                        .unwrap(),
+                    kind: MoveKind::Link,
+                    feed,
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let link = path(19., Feed::PerMinute(200.));
+        let sweep = make(1.);
+        let key = |sweep: &Sweep, stock: &JobStock, path: &Toolpath| {
+            sweep.approval_key(
+                stock,
+                stock.committed.as_ref().unwrap().stock.as_ref(),
+                path,
+            )
+        };
+        assert!(sweep.approved.get().is_none());
+        let token = crate::CancellationToken::default();
+        sweep.approve(&faced, &link, &token).unwrap();
+        let certified = Some(*sweep.approved.get().unwrap());
+        // A finite positive input can still overflow the synthetic stock
+        // clock. A hit may reuse geometry only after that clock is valid.
+        let overflow = path(19., Feed::PerMinute(f64::MIN_POSITIVE));
+        let fresh = make(1.).approve(&faced, &overflow, &token).unwrap_err();
+        assert!(fresh.to_string().contains("duration is not representable"));
+        let cached = sweep.approve(&faced, &overflow, &token).unwrap_err();
+        assert_eq!(cached.to_string(), fresh.to_string());
+        assert_eq!(certified, sweep.approved.get().copied());
+        let faster = path(19., Feed::PerMinute(210.));
+        let (geometry, rates) = certified.unwrap();
+        let (unchanged, edited) = key(&sweep, &faced, &faster).unwrap();
+        assert_eq!(geometry, unchanged);
+        assert_ne!(rates, edited);
+        sweep.approve(&faced, &faster, &token).unwrap();
+        let per_rev = path(19., Feed::PerRevolution(200.));
+        assert_ne!(geometry, key(&sweep, &faced, &per_rev).unwrap().0);
+        let dwell = |seconds| {
+            let mut event = link.clone();
+            event
+                .spans
+                .push(Span::Event(MachineEvent::Dwell { seconds }));
+            key(&sweep, &faced, &event).unwrap().0
+        };
+        assert_ne!(dwell(0.5), dwell(1.));
+        assert_ne!(
+            certified,
+            key(
+                &sweep,
+                &faced,
+                &path(19_f64.next_up(), Feed::PerMinute(200.))
+            )
+        );
+        assert_ne!(certified, key(&sweep, &faced, &path(19., Feed::Rapid)));
+        assert_ne!(certified, key(&make(1_f64.next_up()), &faced, &link));
+        assert_ne!(certified, key(&sweep, &raw, &link));
+        let error = sweep.approve(&raw, &link, &token).unwrap_err();
+        let finding = error.finding();
+        assert_eq!(finding.code.as_str(), "plan.stock_clearance");
+        assert_eq!(finding.class, chipwise_finding::Class::Collision);
+        assert_eq!(finding.source.map(|s| (s.span, s.index)), Some((0, 0)));
+        assert!(finding.observed.is_none());
+        let evidence = error.diagnostic(&top());
+        assert_eq!(evidence["code"], "stock_clearance");
+        assert_eq!(evidence["stockOutcome"], "contact");
+        assert_eq!(evidence["stockComponent"], "cutter");
+        assert_eq!(evidence["stockSpan"], 0);
+        let point = finding.at.unwrap().xyz;
+        assert!(point[2] > 19. && point[2] < 20.);
+        assert_eq!(evidence["at"]["xyz"], json!(point));
+
+        // Same tool passes tangent to the top. No strictly interior point
+        // and no measurable penetration may be fabricated at this limit.
+        let mut tangent = path(20., Feed::PerMinute(200.));
+        if let Span::ConstantAxis { moves, .. } = &mut tangent.spans[0] {
+            moves[0].curve =
+                Curve3::line(Point3::new(10., 15., 20.), Point3::new(30., 15., 20.)).unwrap();
+        }
+        let error = sweep.approve(&raw, &tangent, &token).unwrap_err();
+        let finding = error.finding();
+        assert_eq!(finding.class, chipwise_finding::Class::Inconclusive);
+        assert!(finding.observed.is_none());
+        let evidence = error.diagnostic(&top());
+        assert_eq!(evidence["stockOutcome"], "unresolved");
+        assert_eq!(evidence["stockReason"], "boundary");
+        assert_eq!(evidence["stockComponent"], "cutter");
+        sweep.approve(&faced, &link, &token).unwrap();
+        let cold = make(1.);
+        assert!(cold.approved.get().is_none());
+        assert!(cold.approve(&raw, &link, &token).is_err());
+        assert!(cold.approved.get().is_none());
+        token.cancel();
+        assert!(sweep.approve(&faced, &link, &token).is_err());
     }
 
     /// The top setup at the blank's origin, and the same block turned over

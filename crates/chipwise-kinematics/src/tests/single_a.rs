@@ -92,6 +92,58 @@ fn single_a_preserves_the_mount_pivot_sign_and_winding() {
 }
 
 #[test]
+fn exact_quadrants_preserve_the_pivot_remount_and_legal_winding() {
+    let profile = profiles::named("xyza-table").unwrap();
+    let (linear, base) = profile_joints(&profile);
+    for sign in [1., -1.] {
+        let rotary = RotaryAxis {
+            axis: [1., 0., 0.],
+            parallel_to: None,
+            center: [3., -7., 20.],
+            sign,
+            ..base.clone()
+        };
+        let chain = RotaryChain::new(MOUNT, linear, vec![rotary]).unwrap();
+        // About the pivot, (35,-40,125) has offset (32,-33,105).
+        // Apply the signed coordinate swap, then the inverse mount
+        // (z-6,17-x,-11-y). No trigonometric reference is involved.
+        for (angle, tip, axis) in [
+            (450., [47., -18., -109.], [0., 0., -1.]),
+            (-450., [-19., -18., 101.], [0., 0., 1.]),
+            (540., [-91., -18., -37.], [-1., 0., 0.]),
+            (-720., [119., -18., 29.], [1., 0., 0.]),
+        ] {
+            let j = [35., -40., 125., angle * sign, 0., 0.];
+            let p = chain.forward(j);
+            assert_eq!(p.tip, tip);
+            assert_eq!(p.axis, axis);
+            assert_eq!(chain.joints_for_tip(tip, j, 0.), j);
+            assert_eq!(chain.inverse(p, j).unwrap().best, j);
+            for nearby in [j[3].next_down(), j[3].next_up()] {
+                let mut displaced = j;
+                displaced[3] = nearby;
+                assert_ne!(chain.forward(displaced).axis, axis);
+            }
+        }
+    }
+    // A quarter turn about (0,3,4) is not a coordinate permutation.
+    // Its inverse rotates v to n (n dot v) - n cross v for n=(0,.6,.8).
+    let rotary = RotaryAxis {
+        axis: [0., 3., 4.],
+        parallel_to: None,
+        center: [3., -7., 20.],
+        sign: 1.,
+        ..base
+    };
+    let chain = RotaryChain::new(MOUNT, linear, vec![rotary]).unwrap();
+    let j = [35., -40., 125., 90., 0., 0.];
+    let p = chain.forward(j);
+    close(p.tip, [84.56, 103.4, -16.92]);
+    close(p.axis, [0.64, 0.6, -0.48]);
+    close(chain.joints_for_tip(p.tip, j, 0.), j);
+}
+
+#[test]
 fn single_a_checks_linear_travel_after_machine_offsets() {
     let profile = profiles::named("xyza-table").unwrap();
     let (linear, rotary) = profile_joints(&profile);

@@ -262,6 +262,55 @@ pub fn triangles(part: &Part, body: &Body) -> (Vec<[f64; 3]>, Vec<u32>) {
     }
 }
 
+/// The workbench's display extraction tolerates incomplete records. A
+/// stock seed cannot silently drop a face or wrap a vertex index, even
+/// when the surviving triangles happen to form a closed component.
+fn check_stock_source(part: &Part, body: &Body) -> Option<()> {
+    let mesh = match (body.product, body.placement) {
+        (Some(product), Some(_)) => &part.analysis["product_meshes"][product.to_string()],
+        (None, None) => &part.mesh,
+        _ => return None,
+    };
+    let positions = mesh["positions"].as_array()?;
+    if !positions.len().is_multiple_of(3)
+        || !positions
+            .iter()
+            .all(|v| v.as_f64().is_some_and(f64::is_finite))
+    {
+        return None;
+    }
+    let count = positions.len() / 3;
+    u32::try_from(count).ok()?;
+    let indices = mesh["indices"].as_array()?;
+    let valid = |values: &[Value]| {
+        values.len().is_multiple_of(3)
+            && values
+                .iter()
+                .all(|v| v.as_u64().is_some_and(|n| n < count as u64))
+    };
+    if !valid(indices) {
+        return None;
+    }
+    if body.product.is_none() {
+        for &face in &body.faces {
+            let range = mesh["faces"].get(face)?;
+            let start = usize::try_from(range[0].as_u64()?).ok()?;
+            let len = usize::try_from(range[1].as_u64()?).ok()?;
+            if len == 0 {
+                let hidden = part.analysis["other_face_indices"]
+                    .get(face.to_string())?
+                    .as_array()?;
+                if !valid(hidden) || hidden.is_empty() {
+                    return None;
+                }
+            } else if start.checked_add(len)? > indices.len() / 3 {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
 /// Record the part's own solids and the file's other products as bodies
 /// in a fresh analysis. In an assembly the part's solids carry its product's
 /// name, as the others do.
@@ -463,13 +512,12 @@ impl BodyMesh {
         &self,
         transform: impl Fn([f64; 3]) -> [f64; 3],
     ) -> Result<chipwise_stockview::BlankMesh, String> {
-        let mesh = self.solid()?;
+        // Retain the import check, but never certify stock from a welded
+        // or simplified mesh. A small open seam can disappear in solid().
+        self.solid()?;
         chipwise_stockview::BlankMesh::new(
-            mesh.vertices()
-                .iter()
-                .map(|p| transform(p.to_array()))
-                .collect(),
-            mesh.triangles().to_vec(),
+            self.positions.iter().copied().map(transform).collect(),
+            self.triangles.clone(),
         )
     }
 }
@@ -495,6 +543,10 @@ pub fn apply(part: &Part, job: &mut Job) -> Result<Option<Part>, String> {
             .iter()
             .find(|body| body.id == id)
             .ok_or_else(|| format!("The part has no body {id}"))?;
+        if selection.stock.as_deref() == Some(id) {
+            check_stock_source(part, body)
+                .ok_or_else(|| format!("Body {id} has invalid stock triangles"))?;
+        }
         let (positions, indices) = triangles(part, body);
         let (triangles, tail) = indices.as_chunks::<3>();
         if !tail.is_empty() {
@@ -1062,6 +1114,74 @@ mod tests {
         apply(&block, &mut job).unwrap();
         assert!(job.fixtures.boxes()[0].mesh.is_some());
     }
+
+    #[test]
+    fn lossy_display_extraction_cannot_authorize_a_stock_body() {
+        let part = analyse_step(BODIES).unwrap();
+        let stock = bodies(&part)
+            .into_iter()
+            .find(|b| b.bounds.is_some_and(|b| b.min[2] == -1.))
+            .unwrap();
+        let mut job = Job::default();
+        job.bodies.stock = Some(stock.id.clone());
+        let restricted = apply(&part, &mut job).unwrap().unwrap();
+        let face = stock.faces[0];
+        let at = 3 * part.mesh["faces"][face][0].as_u64().unwrap() as usize;
+        let extra = 1_u64 << 32;
+        let copy = |p: &Part| Part {
+            model: None,
+            sha256: p.sha256.clone(),
+            bbox: p.bbox,
+            mesh: p.mesh.clone(),
+            analysis: p.analysis.clone(),
+        };
+        let mut wrapped = copy(&part);
+        wrapped.mesh["indices"][at] = json!(part.mesh["indices"][at].as_u64().unwrap() + extra);
+        assert_eq!(triangles(&wrapped, &stock), triangles(&part, &stock));
+        let mut hidden = copy(&restricted);
+        let index = &mut hidden.analysis["other_face_indices"][face.to_string()][0];
+        *index = json!(index.as_u64().unwrap() + extra);
+        assert_eq!(triangles(&hidden, &stock), triangles(&restricted, &stock));
+        let mut bad_range = copy(&part);
+        bad_range.mesh["faces"][face][0] = json!(u64::MAX);
+        let mut dropped = copy(&part);
+        dropped.mesh["positions"]
+            .as_array_mut()
+            .unwrap()
+            .push(Value::Null);
+        assert_eq!(triangles(&dropped, &stock), triangles(&part, &stock));
+        for corrupt in [wrapped, hidden, bad_range, dropped] {
+            assert!(
+                apply(&corrupt, &mut job.clone())
+                    .err()
+                    .unwrap()
+                    .contains("invalid stock triangles")
+            );
+        }
+    }
+
+    #[test]
+    fn body_stock_keeps_a_sub_weld_seam_out_of_continuous_evidence() {
+        for gap in [0., 1e-8] {
+            let mesh = BodyMesh {
+                positions: vec![
+                    [0.; 3],
+                    [4., 0., 0.],
+                    [0., 4., 0.],
+                    [0., 0., 4.],
+                    [gap, 0., 0.],
+                ],
+                triangles: vec![[4, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            };
+            assert!(mesh.solid().unwrap().is_closed());
+            let blank = mesh.part_mesh(|p| p).unwrap();
+            let mut stock = crate::engine::stock::JobStock::new(mesh.bounds().unwrap(), 0.1);
+            stock.seed_body(&blank, 0.1).unwrap();
+            let snapshot = stock.query_view().unwrap();
+            assert_eq!(snapshot.continuous_stock().is_some(), gap == 0.);
+        }
+    }
+
     /// The sloping face of x+y+z=4 leaves most of its bounding box empty.
     #[test]
     fn body_mesh_keeps_the_empty_corner_in_planning_and_fixture_clearance() {

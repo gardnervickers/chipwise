@@ -32,7 +32,11 @@
 .stock-section header, .stock-section .section-bar, .section-legend, .section-center, .section-center label, .stock-section .at-tool {
   display: flex; align-items: center; gap: 6px;
 }
-.stock-section header { font-size: 13px; }
+.stock-section header {
+  position: sticky; top: 0; z-index: 1;
+  padding: 8px 10px; margin: -10px -10px 0;
+  background: #0d1829; font-size: 13px;
+}
 .stock-section header b { margin-right: auto; font-weight: 600; }
 .stock-section header .num { color: var(--text-2); font-size: 11.5px; }
 .stock-section .seg { flex: 1; }
@@ -57,7 +61,7 @@
 .section-image .section-region-outline { stroke: #81ddff; fill: #81ddff22; }
 .section-image .section-region-witness { fill: #f5a524; stroke: #10213b; }
 .section-image text { font-size: 11px; letter-spacing: .02em; font-weight: 600; fill: #fff; stroke: none; }
-.section-tools { justify-content: space-between; color: var(--text-2); font-size: 11.5px; }
+.section-tools { justify-content: space-between; flex-wrap: wrap; color: var(--text-2); font-size: 11.5px; }
 .section-tools .btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .section-region { display: grid; gap: 6px; }
 .section-region small { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
@@ -65,7 +69,7 @@
 .section-region-bounds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .section-region-bounds label { display: grid; min-width: 0; gap: 3px; color: var(--text-2); font-size: 11.5px; }
 .section-region-bounds .input { width: 100%; min-width: 0; height: 27px; padding: 0 5px; font-size: 12px; }
-.section-region output:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+.stock-check-empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .section-region-result {
   display: grid; gap: 3px; padding: 7px; border: 1px solid var(--line-2);
   border-radius: 5px; background: #0c1a2d; font-size: 12px;
@@ -90,14 +94,14 @@
 .section-scale span:first-child { margin-right: auto; }
 .section-scale .box { width: 84px; }
 .section-scale .box input { height: 27px; font-size: 12px; padding-left: 4px; }
-.surface-sample { display: grid; gap: 9px; }
-.surface-sample output {
-  display: grid; gap: 5px; padding: 9px; border-radius: 5px;
-  background: #0c1a2d; outline: 1px solid var(--line-2); font-size: 13px;
-}
-.surface-sample output strong { font-weight: 600; }
-.surface-sample small, .surface-coordinate, .surface-reach { font-size: 11.5px; color: var(--text-2); }
-.surface-coordinate { display: flex; flex-wrap: wrap; gap: 8px; }
-.surface-reach { justify-content: space-between; }
-.surface-reach .box { width: 84px; }
-.surface-reach .box input { height: 27px; font-size: 12px; }
+
+.check-source { font-size: 11.5px; color: var(--text-2); flex-wrap: wrap; }
+.check-source .input { flex: 1; min-width: 0; height: 27px; font-size: 12px; }
+.check-pause { font-size: 11.5px; color: var(--text-2); }
+.surface-check .seg button { min-width: 0; padding-inline: 4px; white-space: normal; text-overflow: clip; line-height: 1.15; }
+.stock-check-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.stock-check-actions .primary { flex: 1; }
+.section-region-result .num { overflow-wrap: anywhere; }
+.section-marker .stock-witness { fill: #f5a524; stroke: #10213b; }
+.stock-proof-details summary { cursor: pointer; font-size: 11.5px; color: var(--text-2); }
+.stock-proof-details small { display: block; margin-top: 4px; }

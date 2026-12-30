@@ -226,6 +226,12 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         }
         "finish_stock" => "Too much stock for finishing",
         "finish_stock_unresolved" => "Could not verify stock for finishing",
+        "stock_clearance" if diagnostic["stockOutcome"] == "contact" => {
+            "Tool assembly contacts stock"
+        }
+        "stock_clearance" if diagnostic["stockOutcome"] == "unresolved" => {
+            "Clearance from stock unresolved"
+        }
         "stock_clearance" => "Could not verify shank and holder clearance from stock",
         "tab_setup" | "tab_placement" => {
             if code == "tab_setup" {
@@ -430,6 +436,11 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         "bodies",
         "entryBlock",
         "stockAboveTipMm",
+        "stockOutcome",
+        "stockReason",
+        "stockComponent",
+        "stockSpan",
+        "stockItem",
         "leadSide",
     ] {
         if let Some(value) = diagnostic.get(key) {

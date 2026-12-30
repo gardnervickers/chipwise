@@ -195,7 +195,8 @@ impl StandardLinker<'_> {
             }
         }
 
-        let stock = self.stock.or(env.stock).ok_or_else(|| {
+        self.check_stock(job, env)?;
+        let stock = env.stock.or(self.stock).ok_or_else(|| {
             invalid("Supply the incoming stock to certify the hole cycle's rapid planes.")
         })?;
         let stock_bounds = stock.material_bounds();
@@ -215,6 +216,7 @@ impl StandardLinker<'_> {
         )
         .map_err(|e| contact_error(job, location, e))?;
         let checks = Checks {
+            proof: None,
             job,
             env,
             options: &self.options,
@@ -251,6 +253,9 @@ impl StandardLinker<'_> {
             travel_clearance: super::stock::travel_clearance(Some(stock), env.tolerance.total()),
         };
 
+        let approval =
+            super::approval::Approval::new(stock, env.assembly, &job.op, &env.cancellation)?;
+        let travel_gap = checks.travel_margin(self.options.stock.margin);
         let adjusted = local_descent
             .iter()
             .zip(cycles)
@@ -263,6 +268,9 @@ impl StandardLinker<'_> {
                 checks.reset_avoid();
                 let route = rapid_route(&checks, home, top, home, axis)?;
                 let margin = checks.travel_margin(self.options.stock.margin);
+                if !approval.station(top, axis, margin) || !approval.route(&route, margin) {
+                    return Ok(None);
+                }
                 let clear = checks
                     .station_air(ToolPose { tip: top, axis }, margin)
                     .and_then(|clear| {
@@ -305,7 +313,10 @@ impl StandardLinker<'_> {
                     && adjusted_at(index + 1).is_none()
                     && reaches_minimum(from)
                     && reaches_minimum(to)
-                    && checks.try_cycle_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
+                    && {
+                        let legs = rapid_route(&checks, from, to, from, axis)?;
+                        approval.route(&legs, travel_gap) && checks.try_cycle_transfer(&legs)?
+                    },
             );
         }
         let mut spans = Vec::new();
@@ -337,7 +348,8 @@ impl StandardLinker<'_> {
             };
             let approach = rapid_route(&checks, home, hole.top, home, axis)?;
             // The R plane ends a rapid.
-            if !checks.station_air(station, checks.travel_margin(self.options.stock.margin))? {
+            approval.require_station(hole.top, axis, travel_gap)?;
+            if !checks.station_air(station, travel_gap)? {
                 return Err(checks.error(
                     hole.top,
                     PlanErrorKind::CollisionUnresolved,
@@ -423,6 +435,16 @@ impl StandardLinker<'_> {
                 issue.map_or_else(|| "Invalid linked hole cycle.".into(), ToString::to_string),
             )
         })?;
+        // Stations also cover zero-length arrivals. This last pass checks
+        // actual grouped transfers, approaches, non-cutting bands through
+        // each plunge, exact returns and every leg of the raised fallback.
+        approval.path(
+            &path,
+            env.assembly,
+            env.tolerance,
+            travel_gap,
+            self.options.stock.margin,
+        )?;
         Ok(path.spans)
     }
 }

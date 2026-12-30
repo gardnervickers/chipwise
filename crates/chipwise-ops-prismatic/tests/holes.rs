@@ -493,7 +493,14 @@ fn repeated_drill_uses_committed_stock_and_cross_axis_is_reported() {
         .unwrap();
     let mouth = spec.holes.holes[0].mouth;
     let (planned, _) = plan(&case, spec, &next, Rigid::identity(), true).unwrap();
-    assert_eq!(planned.notes, [HoleNote::AlreadyCleared { mouth }]);
+    assert_eq!(
+        planned.notes,
+        [HoleNote::WithinTolerance {
+            mouth,
+            tolerance_mm: TOL,
+            edge_mm: 0.
+        }]
+    );
     assert!(planned.path.is_none());
 
     let mut wrong = Cut {
@@ -509,6 +516,164 @@ fn repeated_drill_uses_committed_stock_and_cross_axis_is_reported() {
     let error = plan(&case, &wrong, &blank, Rigid::identity(), true).unwrap_err();
     assert_eq!(error.kind, PlanErrorKind::InvalidInput);
     assert_eq!(error.location, Some(mouth));
+}
+
+#[test]
+fn a_missing_height_cannot_skip_a_drill_that_still_crosses_a_web() {
+    use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_stockview::StockBlank;
+    let (case, specs) = build();
+    let cut = &specs[0];
+    let center = cut.holes.holes[0].mouth;
+    let blank = DexelStock::new(
+        StockBlank::Box(chipwise_geom::Aabb3 {
+            min: center - Point3::ONE,
+            max: center + Point3::new(1., 1., 0.),
+        }),
+        DexelSettings {
+            spacing: Some(0.5),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let mut tools = ToolTable::new();
+    let tool = ToolId("mill".into());
+    tools.insert(
+        tool.clone(),
+        Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 2. }, 3.).unwrap(),
+            AssemblyGeometry {
+                stickout: 4.,
+                shank_diameter: 2.,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    // Mill around the drill axis at radius +/- 0.05. Only the larger
+    // square leaves the central 0.1 mm web. Neither leaves a sampled ray.
+    for d in [1.05, 0.95] {
+        let points = [(-d, -d), (d, -d), (d, d), (-d, d), (-d, -d)]
+            .map(|(x, y)| center + Point3::new(x, y, -1.1));
+        let path = Toolpath {
+            op: OpId("perimeter".into()),
+            tool: tool.clone(),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: points
+                    .windows(2)
+                    .map(|p| Move {
+                        curve: Curve3::line(p[0], p[1]).unwrap(),
+                        kind: MoveKind::Cut,
+                        feed: Feed::PerMinute(120.),
+                        tag: Default::default(),
+                    })
+                    .collect(),
+            }],
+            tolerance: Default::default(),
+        };
+        let stock = blank
+            .commit(&path, &tools, CommitOptions::default())
+            .unwrap();
+        assert!(stock.material_bounds().is_none());
+        let planned = plan(&case, cut, &stock, Rigid::identity(), false)
+            .unwrap()
+            .0;
+        assert_eq!(planned.path.is_some(), d > 1.);
+        assert_eq!(planned.notes.is_empty(), d > 1.);
+    }
+}
+
+#[test]
+fn a_bore_skips_only_if_the_remaining_rim_is_within_tolerance() {
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+    let (mut case, specs) = build();
+    let bore = specs.iter().find(|spec| spec.id == "large-bore").unwrap();
+    let mouth = bore.holes.holes[0].mouth;
+    // The requested radius is 0.825 mm. The last 9x9 cell centre is
+    // at 0.733..., so all the sampled columns miss the strip at its rim.
+    let stock = |rim| {
+        AnalyticStock::new(
+            StockBlank::Box(chipwise_geom::Aabb3 {
+                min: mouth + Point3::new(0.825 - rim, -0.2, -1.25),
+                max: mouth + Point3::new(1., 0.2, 0.),
+            }),
+            0.002,
+        )
+        .unwrap()
+    };
+    let thin = stock(0.01);
+    let thick = stock(0.04);
+    for (tol, incoming, skip) in [
+        (0.02, &thin, true),
+        (0.005, &thin, false),
+        (0.02, &thick, false),
+    ] {
+        case.tolerance_mm = tol;
+        let result = plan(&case, bore, incoming, Rigid::identity(), false)
+            .unwrap()
+            .0;
+        assert_eq!(result.path.is_none(), skip, "tol={tol}, {:?}", result.notes);
+        if skip {
+            assert_eq!(
+                result.notes,
+                [HoleNote::WithinTolerance {
+                    mouth,
+                    tolerance_mm: tol,
+                    edge_mm: tol
+                }]
+            );
+        } else {
+            assert!(result.notes.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_tip_contact_inside_the_requested_depth_tolerance_can_still_be_skipped() {
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+    let (case, specs) = build();
+    let cut = &specs[0];
+    let mouth = cut.holes.holes[0].mouth;
+    // The blind hole has a 1.10 mm full bore and 0.60 mm drill point.
+    let bottom = mouth - Point3::Z * 1.70;
+    let stock = AnalyticStock::new(
+        StockBlank::Box(chipwise_geom::Aabb3 {
+            min: bottom - Point3::ONE,
+            max: bottom + Point3::new(1., 1., TOL / 2.),
+        }),
+        TOL,
+    )
+    .unwrap();
+    let planned = plan(&case, cut, &stock, Rigid::identity(), false)
+        .unwrap()
+        .0;
+    assert_eq!(
+        planned.notes,
+        [HoleNote::WithinTolerance {
+            mouth,
+            tolerance_mm: TOL,
+            edge_mm: 0.
+        }]
+    );
+    assert!(planned.path.is_none());
+
+    let clear = AnalyticStock::new(
+        StockBlank::Box(chipwise_geom::Aabb3 {
+            min: bottom - Point3::ONE,
+            max: bottom + Point3::new(1., 1., -TOL / 2.),
+        }),
+        TOL,
+    )
+    .unwrap();
+    let planned = plan(&case, cut, &clear, Rigid::identity(), false)
+        .unwrap()
+        .0;
+    assert_eq!(planned.notes, [HoleNote::AlreadyCleared { mouth }]);
+    assert!(planned.path.is_none());
 }
 
 #[test]

@@ -284,6 +284,38 @@ fn small_positive_return_with_no_probe_agreement_is_not_empty() {
 }
 
 #[test]
+fn attribution_requires_both_stock_checks() {
+    use chipwise::replay::{StockAudit, verify_stock_motion};
+    use chipwise_dexel::stock::{proof::Reason, seed};
+    let check = |height| {
+        let moves = path(&[[-2., 0., height], [12., 0., height]], &[Sem::Link]);
+        let stock = seed::shape(StockShape::Box {
+            min: [0., -2., -2.],
+            max: [10., 2., 0.],
+        })
+        .unwrap();
+        let tool =
+            Tool::from_shape(17, CutterShape::Flat { diameter: 2. }, 3., 8., 2., &[]).unwrap();
+        verify_stock_motion(
+            stock,
+            &Xyz::default(),
+            &moves,
+            &[tool],
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let clear = check(0.1);
+    assert_eq!(stock_exclusion(0, &clear), None);
+    let hit = check(-1.);
+    assert_eq!(hit.contacts, 1);
+    assert!(stock_exclusion(0, &hit).unwrap().contains("contacts"));
+    assert!(stock_exclusion(1, &clear).unwrap().contains("contacts"));
+    let gap = StockAudit::unavailable(1, Reason::History);
+    assert!(stock_exclusion(0, &gap).unwrap().contains("unresolved"));
+}
+
+#[test]
 fn posted_cuts_use_nc_lines_and_the_profile_clock() -> Result<()> {
     use chipwise::job::{Job, Setup, Stock};
     let part = Part::from_step(include_bytes!(
@@ -310,6 +342,10 @@ fn posted_cuts_use_nc_lines_and_the_profile_clock() -> Result<()> {
     let posted = engine.evaluate_post(&doc, &plan, &verified, &Default::default())?;
     let sim = &verified.setups()[0];
     assert!(sim.posted() && sim.stock_chain_complete());
+    assert_eq!(
+        stock_exclusion(sim.stock().collisions.len(), sim.continuous_stock()),
+        None
+    );
     let replay = sim.replay();
     let frame = setup_frame(plan.planned(), Some(sim.setup()))?;
     let ops = operations(&plan, &doc.resolve(&plan)?, replay)?;

@@ -167,6 +167,12 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
         .unwrap_err();
     assert_eq!(blocked.kind, PlanErrorKind::CollisionUnresolved);
     assert_eq!(blocked.location, Some(holes[0].1.top));
+    let finding = blocked.finding();
+    let [x, y, z] = finding.at.unwrap().xyz;
+    let ball_center = holes[0].1.top + Vec3::Z;
+    assert!(ball_center.distance(Point3::new(x, y, z)) < 1.);
+    assert!(z > holes[0].1.top.z && z < -1.);
+    assert!(finding.source.is_none() && finding.move_fraction.is_none());
 }
 
 #[test]
@@ -367,6 +373,106 @@ fn hole_preview_keeps_the_witness_on_the_blocked_plunge() {
             assert!(rapid.cycle_stroke.is_none());
             assert!(rapid.blocks_post());
         }
+    }
+}
+
+#[test]
+fn a_linker_cannot_replace_the_incoming_stock_for_approval() {
+    use chipwise_camcore::pipeline::{DirectRetractLinker, Linked, Linker, ResolvedPass, resolve};
+    use chipwise_toolpath::Move;
+    struct Replace;
+    impl Linker for Replace {
+        fn link(
+            &self,
+            _: &[ResolvedPass],
+            _: &OpInput<'_>,
+            env: &mut PlanEnv<'_>,
+        ) -> Result<Linked<Vec<Span>>, PlanError> {
+            env.stock = None;
+            Ok(Linked::whole(vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: chipwise_geom::Curve3::line(
+                        Point3::new(-1., 0., -1.25),
+                        Point3::new(1., 0., -1.25),
+                    )
+                    .unwrap(),
+                    kind: MoveKind::Link,
+                    feed: Feed::PerMinute(100.),
+                    tag: Default::default(),
+                }],
+            }]))
+        }
+    }
+    let stock = stock_under_work();
+    let wrong = AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: Point3::new(-12., -3., -5.),
+            max: Point3::new(24., 3., -1.5),
+        }),
+        0.005,
+    )
+    .unwrap();
+    let part = box_mesh(Point3::new(-8., -4., -5.), Point3::new(8., 4., -3.));
+    let mut scene = ClearanceScene::new();
+    scene.add_part("part", &part, 0., 0.).unwrap();
+    scene
+        .add_source(
+            "stock",
+            ObstacleKind::Stock,
+            stock.distance_source().unwrap(),
+            0.,
+            0.,
+        )
+        .unwrap();
+    let mut env = PlanEnv {
+        part: &part,
+        part_bvh: &Bvh::new(&part),
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: &tool(),
+        admissible: &Admissible::All,
+        tolerance: ToleranceBudget::finishing(),
+        stock: Some(&stock),
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let rows = Poses(vec![
+        [-1., 1.]
+            .map(|x| PoseSample {
+                tip: Point3::new(x, 0., 1.),
+                axis: Unit3::Z,
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(250.),
+                contact: None,
+                tag: Default::default(),
+            })
+            .to_vec(),
+    ]);
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let job = operation(&chart, &rows);
+    let resolved = resolve(&job, &env).unwrap();
+    let passes = &resolved.passes;
+    let standard = StandardLinker::new(LinkOptions::default(), Some(&wrong));
+    let mismatch = standard.link_with_report(passes, &job, &env).unwrap_err();
+    assert_eq!(mismatch.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(mismatch.message.contains("differs"), "{mismatch}");
+    DirectRetractLinker.link(passes, &job, &mut env).unwrap();
+    let blocked = plan(&job, &mut env, &Replace).unwrap_err();
+    assert_eq!(
+        blocked.kind,
+        PlanErrorKind::CollisionUnresolved,
+        "{blocked}"
+    );
+    assert!(env.stock.is_none());
+    for linker in [
+        &DirectRetractLinker as &dyn Linker,
+        &StandardLinker::new(LinkOptions::default(), None),
+    ] {
+        let missing = linker.link(passes, &job, &mut env).unwrap_err();
+        assert_eq!(missing.kind, PlanErrorKind::CollisionUnresolved);
+        assert!(missing.message.contains("incoming stock view"), "{missing}");
     }
 }
 
@@ -754,7 +860,7 @@ fn linked(
         assembly,
         admissible: &Admissible::All,
         tolerance: ToleranceBudget::finishing(),
-        stock: None,
+        stock,
         cancellation: Default::default(),
         progress: None,
     };

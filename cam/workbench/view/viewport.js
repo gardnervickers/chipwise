@@ -1415,7 +1415,7 @@ export class Viewport extends EventTarget {
     return {origin:ray.origin.toArray(), direction:ray.direction.toArray()};
   }
 
-  // Returns {face, point (setup frame), normal (setup frame)} under the cursor, or null.
+  // Returns the face, triangle index, and setup-frame point and normal under the cursor.
   pick(x, y) {
     const s = this.setups.get(this.active);
     if (!s?.part || this.transition) return null;
@@ -1427,7 +1427,7 @@ export class Viewport extends EventTarget {
     const normal = hit.face.normal.clone().normalize();
     if (normal.dot(this.raycaster.ray.direction.clone().transformDirection(inverse)) > 0) normal.negate();
     const face = hit.object.userData.faceIds?.[hit.faceIndex];
-    return {face, point, normal};
+    return {face, triangle:hit.faceIndex, point, normal};
   }
 
   // Every face of the part along the line of sight at the cursor, nearest

@@ -1,6 +1,7 @@
 //! Spatial queries against the tessellated finished part.
 
 use chipwise_geom::array::{Point, add, cross, dot, norm, scale, sub};
+use std::sync::{Arc, OnceLock};
 
 /// The closest point on the tessellation with its caller-supplied face ID.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,8 +15,12 @@ pub struct SurfaceHit {
 
 #[derive(Clone, Debug)]
 pub struct PartMesh {
-    triangles: Vec<Triangle>,
-    nodes: Vec<Node>,
+    // Keep the original faces and their BVH available to a stock seed
+    // independently of the caller's mesh handle and the sampled rays.
+    triangles: Arc<Vec<Triangle>>,
+    nodes: Arc<Vec<Node>>,
+    complete: bool,
+    pub(crate) closed_surface: Arc<OnceLock<Option<[u8; 32]>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -53,8 +58,7 @@ impl PartMesh {
     /// Build the BVH from a closed part tessellation in the part frame.
     /// The input triangle indices are used as face IDs.
     pub fn new(positions: Vec<Point>, triangles: Vec<[u32; 3]>) -> Result<Self, String> {
-        let face_ids = (0..triangles.len()).collect();
-        Self::with_face_ids(positions, triangles, face_ids)
+        Self::build_until(&positions, &triangles, None, |_| Ok(()), str::to_owned)
     }
 
     /// Supply one face ID per triangle, for example to group STEP face tessellation.
@@ -63,17 +67,52 @@ impl PartMesh {
         triangles: Vec<[u32; 3]>,
         face_ids: Vec<usize>,
     ) -> Result<Self, String> {
-        if triangles.len() != face_ids.len() {
-            return Err("Part mesh needs a face ID for each triangle".into());
+        Self::build_until(
+            &positions,
+            &triangles,
+            Some(&face_ids),
+            |_| Ok(()),
+            str::to_owned,
+        )
+    }
+
+    pub(crate) fn storage_for(count: usize) -> Option<usize> {
+        let overhead = 6 * size_of::<usize>()
+            + size_of::<Vec<Triangle>>()
+            + size_of::<Vec<Node>>()
+            + size_of::<OnceLock<Option<[u8; 32]>>>();
+        count
+            .checked_mul(size_of::<Triangle>())?
+            .checked_add(count.div_ceil(2).checked_mul(size_of::<Node>())?)?
+            .checked_add(overhead)
+    }
+
+    /// Use borrowed triangles so constructing an independently replayable
+    /// stock seed does not also copy positions, indices and dummy face IDs.
+    pub(crate) fn build_until<E>(
+        positions: &[Point],
+        triangles: &[[u32; 3]],
+        face_ids: Option<&[usize]>,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+        invalid: impl Fn(&'static str) -> E,
+    ) -> Result<Self, E> {
+        if face_ids.is_some_and(|ids| triangles.len() != ids.len()) {
+            return Err(invalid("Part mesh needs a face ID for each triangle"));
         }
-        if positions.iter().flatten().any(|value| !value.is_finite()) {
-            return Err("Part mesh coordinates must be finite".into());
+        for chunk in positions.chunks(256) {
+            charge(chunk.len())?;
+            if chunk.iter().flatten().any(|value| !value.is_finite()) {
+                return Err(invalid("Part mesh coordinates must be finite"));
+            }
         }
-        let mut faces = Vec::with_capacity(triangles.len());
-        for (indices, face) in triangles.into_iter().zip(face_ids) {
+        let supplied = triangles.len();
+        let mut faces = Vec::with_capacity(supplied);
+        for (index, indices) in triangles.iter().enumerate() {
+            charge(1)?;
+            let face = face_ids.map_or(index, |ids| ids[index]);
             let points = indices.map(|index| positions.get(index as usize));
             let [Some(&a), Some(&b), Some(&c)] = points else {
-                return Err("Part mesh index is out of bounds".into());
+                return Err(invalid("Part mesh index is out of bounds"));
             };
             let ab = sub(b, a);
             let ac = sub(c, a);
@@ -98,13 +137,17 @@ impl PartMesh {
             });
         }
         if faces.is_empty() {
-            return Err("The part has no usable triangles".into());
+            return Err(invalid("The part has no usable triangles"));
         }
-        let mut nodes = Vec::new();
-        build(&mut faces, 0, &mut nodes);
+        // Each non-root leaf has at least four triangles, so a full
+        // binary tree uses at most half as many nodes as input faces.
+        let mut nodes = Vec::with_capacity(faces.len().div_ceil(2));
+        build(&mut faces, 0, &mut nodes, &mut charge)?;
         Ok(Self {
-            triangles: faces,
-            nodes,
+            complete: faces.len() == supplied,
+            triangles: Arc::new(faces),
+            nodes: Arc::new(nodes),
+            closed_surface: Arc::default(),
         })
     }
 
@@ -114,13 +157,80 @@ impl PartMesh {
     pub fn surface_fingerprint(&self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        for triangle in &self.triangles {
+        if !self.complete {
+            // A source with discarded triangles cannot share the initial
+            // stock proof of an otherwise identical complete source.
+            hash.update(b"incomplete surface");
+        }
+        for triangle in self.triangles.iter() {
             for coordinate in triangle.vertices.into_iter().flatten() {
                 hash.update(coordinate.to_le_bytes());
             }
             hash.update((triangle.face as u64).to_le_bytes());
         }
         hash.finalize().into()
+    }
+
+    pub(crate) fn original_faces(&self) -> Option<impl ExactSizeIterator<Item = [Point; 3]> + '_> {
+        self.complete
+            .then(|| self.triangles.iter().map(|t| t.vertices))
+    }
+
+    pub(crate) fn visit_memory(&self, visit: &mut dyn FnMut(usize, usize) -> bool) {
+        let header = 2 * size_of::<usize>();
+        visit(
+            Arc::as_ptr(&self.triangles) as usize,
+            header + size_of::<Vec<Triangle>>() + self.triangles.capacity() * size_of::<Triangle>(),
+        );
+        visit(
+            Arc::as_ptr(&self.nodes) as usize,
+            header + size_of::<Vec<Node>>() + self.nodes.capacity() * size_of::<Node>(),
+        );
+        visit(
+            Arc::as_ptr(&self.closed_surface) as usize,
+            header + size_of_val(&*self.closed_surface),
+        );
+    }
+
+    /// Strict box pruning only. The visitor gets each node (including
+    /// pruned nodes, to account for traversal), then intersecting leaves.
+    pub(crate) fn visit_box<E>(
+        &self,
+        min: Point,
+        max: Point,
+        mut visit: impl FnMut(Option<(usize, [Point; 3])>) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        fn walk<E>(
+            mesh: &PartMesh,
+            index: usize,
+            min: Point,
+            max: Point,
+            visit: &mut impl FnMut(Option<(usize, [Point; 3])>) -> Result<bool, E>,
+        ) -> Result<bool, E> {
+            if !visit(None)? {
+                return Ok(false);
+            }
+            let overlaps = |b: Bounds| (0..3).all(|i| b.max[i] >= min[i] && b.min[i] <= max[i]);
+            let node = &mesh.nodes[index];
+            if !overlaps(node.bounds) {
+                return Ok(true);
+            }
+            match &node.contents {
+                Contents::Triangles(range) => {
+                    for i in range.clone() {
+                        let face = &mesh.triangles[i];
+                        if overlaps(face.bounds) && !visit(Some((i, face.vertices)))? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                &Contents::Branch { left, right } => {
+                    Ok(walk(mesh, left, min, max, visit)? && walk(mesh, right, min, max, visit)?)
+                }
+            }
+        }
+        walk(self, 0, min, max, &mut visit)
     }
 
     /// Signed distance to the mesh, negative inside. A point whose sign
@@ -392,7 +502,13 @@ fn segment_distance(relative: Point, edge: Point) -> f64 {
     dot(delta, delta)
 }
 
-fn build(triangles: &mut [Triangle], first: usize, nodes: &mut Vec<Node>) -> usize {
+fn build<E>(
+    triangles: &mut [Triangle],
+    first: usize,
+    nodes: &mut Vec<Node>,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<usize, E> {
+    charge(triangles.len())?;
     let bounds = triangles
         .iter()
         .map(|t| t.bounds)
@@ -412,11 +528,11 @@ fn build(triangles: &mut [Triangle], first: usize, nodes: &mut Vec<Node>) -> usi
         let middle = triangles.len() / 2;
         triangles.select_nth_unstable_by(middle, |a, b| a.center[axis].total_cmp(&b.center[axis]));
         let (left, right) = triangles.split_at_mut(middle);
-        let left = build(left, first, nodes);
-        let right = build(right, first + middle, nodes);
+        let left = build(left, first, nodes, charge)?;
+        let right = build(right, first + middle, nodes, charge)?;
         nodes[index].contents = Contents::Branch { left, right };
     }
-    index
+    Ok(index)
 }
 
 /// A reusable incumbent for nearby planning distance queries.

@@ -73,7 +73,7 @@ function GridPitch() {
   const comparison = Number.isFinite(tolerance) && tolerance > 0
     ? `Stock comparison tolerance is ${tolerance} mm.`
     : 'Stock comparison uses a separate tolerance.';
-  const title = `Replay sampling spacing (X × Y × Z) ${pitch.map(mm).join(' × ')} mm. ${comparison} Stock thinner than half a cell can still be detected.`;
+  const title = `Playback grid spacing (X × Y × Z) ${pitch.map(mm).join(' × ')} mm. ${comparison} Grid spacing is not an accuracy bound. Thin stock can be missed.`;
   return <span class="num" title={title}>{mm(Math.max(...pitch))} mm</span>;
 }
 

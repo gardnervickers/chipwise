@@ -31,7 +31,11 @@ struct ThreadCallout {
 
 /// Author the drawing's thread callout explicitly. Neither the STEP name
 /// nor a matching pilot diameter asks for threading in a new job.
-async fn check_sample(name: &'static str, thread: Option<ThreadCallout>) -> Value {
+async fn check_sample(
+    name: &'static str,
+    thread: Option<ThreadCallout>,
+    longer_flutes_for: Option<std::ops::RangeInclusive<u32>>,
+) -> Value {
     let _sample = ACTIVE_SAMPLES.acquire().await.unwrap();
     let file = format!("{name}.step");
     let step = std::fs::read(
@@ -79,10 +83,27 @@ async fn check_sample(name: &'static str, thread: Option<ThreadCallout>) -> Valu
             )
             .unwrap();
     }
+    let check_stock_replay = longer_flutes_for.is_some();
+    if check_stock_replay {
+        // Stock the alternative in this job before planning. The original
+        // operations are all pinned, including the wall's 22 mm flute tool.
+        draft
+            .edit(
+                "tool",
+                Some("mill-6-long"),
+                &common::json!({"copyFrom":"em6","name":"6 mm extended flute","flute_length":22.5}),
+                None,
+                &part,
+            )
+            .unwrap();
+    }
     let job = Job::upload(&file, &step, Some(serde_json::to_value(draft).unwrap())).await;
-    // The mold plans for about four minutes on a busy host. Stay under the
-    // ten minutes after which the test runner stops a test.
+    // Large samples can take several minutes before verification settles.
     let plan = job.plan_within(1, test_wait().max(SAMPLE_PLAN_WAIT)).await;
+    let plan = match longer_flutes_for {
+        Some(faces) => retry_wall_with_longer_flutes(&job, &plan, faces).await,
+        None => plan,
+    };
     let proof = proof::check_proof(name, &job, rev(&plan)).await;
     for file in rows(&proof.post["files"]) {
         let url = file["url"].as_str().unwrap();
@@ -94,6 +115,9 @@ async fn check_sample(name: &'static str, thread: Option<ThreadCallout>) -> Valu
     assert_job_is_complete(name, &proof.snapshot);
     assert_holding_geometry(name, &proof.snapshot);
     let verification = job.verify(rev(&plan)).await;
+    if check_stock_replay {
+        assert_clear_stock_replay(&plan, &verification);
+    }
     // Check all programs for gouges, collisions and rapids into stock.
     if name == "mold" {
         assert_simulation_available(&verification);
@@ -220,6 +244,7 @@ async fn authored_bracket() {
             pitch: 0.8,
             tool: "tm3-long",
         }),
+        None,
     )
     .await;
     assert_threads("bracket", &snapshot, Some(("M5×0.8", 0.8)));
@@ -236,6 +261,94 @@ async fn authored_bracket() {
     );
 }
 
+/// A setup can post with a note when its continuous check stops early.
+/// Require decoded evidence for each setup even on the revision that omits
+/// the refused wall. The remaining operations must still be checked.
+fn assert_clear_stock_replay(plan: &Value, verification: &Value) {
+    assert_simulation_available(verification);
+    for setup in rows(&plan["setups"]) {
+        let id = setup["id"].as_str().unwrap();
+        assert!(
+            verification["programs"][id].is_string(),
+            "{id}: no decoded program"
+        );
+        assert!(
+            verification["evidence"][id].is_string(),
+            "{id}: no replay evidence"
+        );
+    }
+    for problem in rows(&verification["problems"]) {
+        assert_ne!(
+            problem["code"],
+            chipwise_finding::code::STOCK_UNCERTAIN.as_str(),
+            "{problem}"
+        );
+        assert_ne!(problem["class"], "collision", "{problem}");
+    }
+}
+
+/// The original tool reaches exactly to the top of the 22 mm wall. At
+/// full depth its lower shank rim has zero nominal gap to the faced top.
+/// Verify the refusal, then explicitly change only the wall's tool.
+async fn retry_wall_with_longer_flutes(
+    job: &Job,
+    plan: &Value,
+    faces: std::ops::RangeInclusive<u32>,
+) -> Value {
+    let selected = common::json!(faces.map(|n| format!("face-{n}")).collect::<Vec<_>>());
+    let wall = ops(plan)
+        .find(|op| op["kind"] == "contour" && op["resolvedTargets"]["faces"] == selected)
+        .expect("the requested pocket wall");
+    assert_eq!(wall["enabled"], true);
+    assert_eq!(wall["toolId"], "em6");
+    assert_eq!(wall["params"]["stickout"]["value"], 28.);
+    for (id, length) in [("em6", 22.), ("mill-6-long", 22.5)] {
+        let tool = rows(&plan["toolLibrary"]).find(|t| t["id"] == id).unwrap();
+        assert_eq!(tool["fluteLength"], length);
+        assert_eq!(tool["diameter"], 6.);
+    }
+    assert_eq!(wall["status"], "refused", "{wall}");
+    let reason = &wall["refusal"];
+    assert_eq!(reason["findingCode"], "plan.stock_clearance");
+    assert_eq!(reason["stockOutcome"], "unresolved");
+    assert_eq!(reason["stockReason"], "work");
+    assert!(reason["stockSpan"].is_number() && reason["stockItem"].is_number());
+    assert!(
+        reason["detail"]
+            .as_str()
+            .unwrap()
+            .contains("22.000 mm with 22.000 mm flutes"),
+        "{reason}"
+    );
+    assert_clear_stock_replay(plan, &job.verify(rev(plan)).await);
+    let id = wall["id"].as_str().unwrap();
+    let change = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            common::json!({"toolId":"mill-6-long"}),
+            rev(plan),
+        )
+        .await;
+    let retry = job
+        .plan_within(rev(&change), test_wait().max(SAMPLE_PLAN_WAIT))
+        .await;
+    let restored = ops(&retry).find(|op| op["id"] == id).unwrap();
+    assert_eq!(restored["toolId"], "mill-6-long");
+    assert_eq!(restored["resolvedTargets"], wall["resolvedTargets"]);
+    assert_eq!(
+        restored["params"]["stickout"]["value"],
+        wall["params"]["stickout"]["value"]
+    );
+    assert_eq!(restored["status"], "generated", "{restored}");
+    assert_eq!(ops(plan).count(), ops(&retry).count());
+    for before in ops(plan).filter(|op| op["id"] != id) {
+        let after = ops(&retry).find(|op| op["id"] == before["id"]).unwrap();
+        assert_eq!(before["toolId"], after["toolId"]);
+    }
+    retry
+}
+
 #[tokio::test]
 async fn authored_manifold() {
     let snapshot = check_sample(
@@ -247,6 +360,7 @@ async fn authored_manifold() {
             pitch: 1.25,
             tool: "tm6",
         }),
+        Some(14..=21),
     )
     .await;
     assert_threads("manifold", &snapshot, Some(("M8×1.25", 1.25)));
@@ -254,6 +368,6 @@ async fn authored_manifold() {
 
 #[tokio::test]
 async fn authored_mold() {
-    let snapshot = check_sample("mold", None).await;
+    let snapshot = check_sample("mold", None, None).await;
     assert_threads("mold", &snapshot, None);
 }

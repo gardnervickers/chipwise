@@ -490,7 +490,16 @@ fn with_environment<'scene, T>(
     let path = {
         // The profile's bodies and travel in the same scene and stock, so
         // recovery can react before lowering would refuse the motion.
-        let stock = LazyStockDistance::new(input.stock);
+        let stock = if input.machine.bodies().is_empty() {
+            None
+        } else {
+            Some(LazyStockDistance::new(input.stock).ok_or_else(|| {
+                failure(
+                    Stage::Configure,
+                    "Cannot verify the machine stock enclosure.",
+                )
+            })?)
+        };
         let machine = MachineObstacles::new(
             input.machine,
             input.setup,
@@ -538,8 +547,12 @@ pub struct LowerTool<'a> {
     pub axis_lever_mm: Option<f64>,
 }
 
+/// General lowering, including application-supplied stock views.
+pub type LowerInput<'a> = LowerRequest<'a, dyn StockView + 'a>;
+
 /// Ordered paths and their shared machine and clearance environment.
-pub struct LowerInput<'a> {
+/// Keep the source type until the choice of clearance evidence is made.
+pub struct LowerRequest<'a, S: ?Sized> {
     /// One or more canonical paths in job order.
     pub paths: &'a [Toolpath],
     /// Machine profile used for planning.
@@ -551,7 +564,7 @@ pub struct LowerInput<'a> {
     /// Part and fixtures used for linking.
     pub scene: &'a ClearanceScene<'a>,
     /// Stock snapshot used for linking and reposition clearance.
-    pub stock: &'a dyn StockView,
+    pub stock: &'a S,
     /// Assemblies and lever overrides keyed by canonical tool ID.
     pub tools: &'a BTreeMap<String, LowerTool<'a>>,
 }

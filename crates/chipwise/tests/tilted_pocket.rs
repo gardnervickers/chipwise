@@ -2,11 +2,11 @@
 //! Rough the tilted plate twice at one locked angle (#202).
 
 use chipwise::{
-    Document, Engine, EngineOptions, Job, Part, PlanControl, SimControl, Verification,
+    Document, Engine, EngineOptions, Job, Part, PlanControl, SimControl,
     job::{Origin, OriginZ, Setup, Stock, Workholding},
 };
 use chipwise_cam::Orientation;
-use chipwise_sim::motion::{Feed, MoveKind as Posted};
+use chipwise_sim::motion::{Feed, JointMove, MoveKind as Posted, MoveSemantic};
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
@@ -14,6 +14,7 @@ use serde_json::json;
 // the controller has no native command for this helix.
 const RAMP: f64 = 337.;
 const TILT: f64 = 28.;
+const RAMP_ANGLE: f64 = 3.75;
 
 #[test]
 fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
@@ -24,12 +25,7 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
     let mut reached_floor = None;
     let mut descending = false;
     let mut end = None;
-    for m in result.setups()[0]
-        .motion()
-        .moves
-        .iter()
-        .filter(|m| m.feed == Some(Feed::PerMin(RAMP)))
-    {
+    for m in result {
         assert_eq!(m.kind, Posted::Linear);
         // Compare along the tool, since even level chords move in Z.
         let from = c * m.from[2] - s * m.from[1];
@@ -56,10 +52,7 @@ fn indexed_adaptive_keeps_the_descent_and_floor_lap_in_the_carriage_plane() {
     let result = rough("xyza-table");
     let mut descending = false;
     let mut lap = 0.;
-    for mov in &result.setups()[0].motion().moves {
-        if mov.feed != Some(Feed::PerMin(RAMP)) {
-            continue;
-        }
+    for mov in result {
         let Posted::Arc { normal, sweep, .. } = mov.kind else {
             panic!("expected circular entry at line {}", mov.line)
         };
@@ -78,7 +71,7 @@ fn indexed_adaptive_keeps_the_descent_and_floor_lap_in_the_carriage_plane() {
     assert!((lap - std::f64::consts::TAU).abs() < 1e-6, "lap {lap}");
 }
 
-fn rough(machine: &str) -> Verification {
+fn rough(machine: &str) -> Vec<JointMove> {
     let part = Part::from_step(include_bytes!(
         "../../../cam/fixtures/coupons/tilted-pocket.step"
     ))
@@ -127,7 +120,8 @@ fn rough(machine: &str) -> Verification {
     op.overrides
         .insert("max_engagement_pct".into(), json!(35.0));
     op.overrides.insert("ramp_mm_min".into(), json!(RAMP));
-    op.overrides.insert("ramp_angle_deg".into(), json!(3.75));
+    op.overrides
+        .insert("ramp_angle_deg".into(), json!(RAMP_ANGLE));
     let second = job.duplicate_operation(&first).unwrap();
     for op in &mut job.operations {
         op.name = "Clear stock".into();
@@ -199,6 +193,77 @@ fn rough(machine: &str) -> Verification {
             );
         }
     }
+    // Ramp feed also applies to an independent straight approach to a
+    // new pass. Identify those by their authored source. Every such lead
+    // must descend into its original level cut at the requested feed and
+    // angle. The circular entry, including the entire lap, stays separate.
+    let mut entry = Vec::new();
+    let mut sources = Vec::new();
+    for m in &replay.motion().moves {
+        if m.semantic != Some(MoveSemantic::Ramp) && m.feed != Some(Feed::PerMin(RAMP)) {
+            continue;
+        }
+        assert_eq!(m.semantic, Some(MoveSemantic::Ramp));
+        assert_eq!(m.feed, Some(Feed::PerMin(RAMP)));
+        let src = m.source.expect("ramp source");
+        let Span::ConstantAxis { moves, .. } = &path.spans[src.span as usize] else {
+            panic!("constant axis ramp")
+        };
+        let motion = &moves[src.index as usize];
+        assert_eq!(motion.kind, MoveKind::Ramp);
+        assert_eq!(motion.feed, chipwise_toolpath::Feed::PerMinute(RAMP));
+        if sources.last() != Some(&src) {
+            sources.push(src);
+        }
+        if motion.curve.sweep().is_some() {
+            entry.push(*m);
+            continue;
+        }
+        let Span::ConstantAxis { moves: next, .. } = &path.spans[src.span as usize + 1] else {
+            panic!("missing pass after lead")
+        };
+        assert_eq!(next[0].kind, MoveKind::Cut);
+        assert_eq!(motion.curve.end(), next[0].curve.start());
+        assert!(motion.curve.end().dot(axis) >= 3.5 + 0.2 - 1e-6);
+        assert_eq!(m.kind, Posted::Linear);
+        let chart = |p: chipwise_geom::Vec3| {
+            chipwise_geom::Vec3::new(p.x, c * p.y + s * p.z, c * p.z - s * p.y)
+        };
+        let d = chipwise_geom::Vec3::from_array(std::array::from_fn(|i| m.to[i] - m.from[i]));
+        let actual = if machine == "xyza-table" { d } else { chart(d) };
+        let expected = chart(motion.curve.end() - motion.curve.start());
+        assert!(
+            actual.distance(expected) < 0.001,
+            "line {}: {actual:?} vs {expected:?}",
+            m.line
+        );
+        assert!(
+            actual.z < 0.
+                && -actual.z
+                    <= actual.truncate().length() * chipwise_trig::tan(RAMP_ANGLE.to_radians()),
+            "line {}: {actual:?}",
+            m.line
+        );
+    }
+    let authored = path.spans.iter().enumerate().flat_map(|(span, s)| {
+        let moves = match s {
+            Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        };
+        moves
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.kind == MoveKind::Ramp)
+            .map(move |(i, _)| (span, i))
+    });
+    assert!(
+        sources
+            .iter()
+            .map(|s| (s.span as usize, s.index as usize))
+            .eq(authored),
+        "every ramp in order"
+    );
+
     // Both operations have the same display name. Removing the first
     // changes the second from already clear to the only retained path.
     document.edit(|job| job.operations.retain(|op| op.id != first));
@@ -215,5 +280,5 @@ fn rough(machine: &str) -> Verification {
     assert_eq!(surviving.path, expected.path);
     assert_eq!(surviving.omitted, expected.omitted);
     assert!(plan.outcome(&id, &second).unwrap().no_material_remaining);
-    verification
+    entry
 }

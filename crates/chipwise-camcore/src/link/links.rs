@@ -33,6 +33,28 @@ use super::{
 
 const RECENT_CHORDS: usize = 128;
 
+// Only the explicit spindle withdrawal producer may request this law.
+// An arbitrary supplied line keeps its original geometry.
+fn withdrawal_span(m: Motion, job: &crate::pipeline::OpInput<'_>, tag: &MoveTag) -> Span {
+    if m.kind == MoveKind::Retract
+        && m.axis
+            .get()
+            .to_array()
+            .into_iter()
+            .filter(|&v| v != 0.)
+            .count()
+            > 1
+        && let Curve3::Line { from, to } = m.curve
+        && let Some(rise) = chipwise_toolpath::AxialRise::new(from, to, m.axis)
+    {
+        let mut tag = tag.clone();
+        tag.axial_rise = Some(Box::new(rise));
+        motion_span(m, job, &tag)
+    } else {
+        motion_span(m, job, tag)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) spans: Vec<Span>,
@@ -249,7 +271,11 @@ impl Connection {
             .zip(tag.pass)
             .filter(|(stock, next)| !stock.same_pass_limits(previous.pass, *next))
             .map_or(tag, |_| &departure_tag);
-        self.add(motions, checks, tag);
+        self.spans.extend(
+            motions
+                .into_iter()
+                .map(|m| withdrawal_span(m, checks.job, tag)),
+        );
     }
 }
 
@@ -2059,7 +2085,7 @@ impl State {
             self.spans.extend(
                 withdrawal
                     .into_iter()
-                    .map(|m| motion_span(m, checks.job, &tag)),
+                    .map(|m| withdrawal_span(m, checks.job, &tag)),
             );
         }
         Ok(())

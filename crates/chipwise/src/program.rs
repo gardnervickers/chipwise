@@ -189,6 +189,7 @@ fn playback_preserves_dwell_gaps_and_times_achieved_feed_per_move() {
 }
 
 pub(crate) struct LoweringEvidence {
+    pub(crate) published: Option<[u8; 32]>,
     /// The content of every input of the lowered motion, which names it.
     /// `None` when reuse is off or an input cannot be keyed.
     pub(crate) motion: Option<[u8; 32]>,
@@ -375,8 +376,7 @@ impl LoweredSetup {
         let env = &prepared.env;
         let machine = inputs.machine;
         let body_stock = prepared.body_stock;
-        let trace = body_stock.is_none()
-            && (memo.is_some() || (post.is_some() && chipwise_cam::traces::reuse_enabled()));
+        let trace = memo.is_some() || (post.is_some() && chipwise_cam::traces::reuse_enabled());
         // Binding is independent of trace reuse. Validate before considering
         // a previous lowering, even when no cache can be used.
         let request = inputs.request(trace || selected.is_some());
@@ -446,6 +446,7 @@ impl LoweredSetup {
             }
         }
         let evidence = LoweringEvidence {
+            published: keys.map(|keys| keys.published),
             motion: key,
             operations: keys
                 .as_ref()
@@ -624,7 +625,9 @@ impl<'a> Prepared<'a> {
                     .ok_or("Missing setup entry material for the selected stock body")?,
             )
         } else {
-            None
+            // A later setup starts on the actual committed prefix. Replacing
+            // it with the untouched analytic blank would lose every cut.
+            program.entry_stock.as_deref()
         };
 
         Ok(Self {

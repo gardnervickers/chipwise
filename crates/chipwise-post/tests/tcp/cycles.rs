@@ -484,3 +484,57 @@ fn iso_g84_replays_and_unsupported_tap_or_fine_bore_has_a_typed_item() {
         );
     }
 }
+
+#[test]
+fn oblique_drilling_retraces_the_actual_words_in_both_directions() {
+    for kind in [
+        CycleKind::Drill,
+        CycleKind::Dwell,
+        CycleKind::Peck,
+        CycleKind::ChipBreak,
+    ] {
+        let job = program(kind, -41.5, 1.731, 4.283, 1.232);
+        let kin = job.machine.kinematics(&Setup::default()).unwrap();
+        for dialect in DIALECTS {
+            let post = job.post(dialect, &Options::default());
+            check_decode(&job, &post, None);
+            let decoded = interpret_with_kinematics(
+                &post.text,
+                &post.machine_config,
+                kin.as_ref(),
+                &post.gauge_lengths,
+            );
+            let mut cuts = Vec::new();
+            let mut r = None;
+            let mut lifts = 0;
+            let mut entries = 0;
+            let mut holes = 0;
+            for m in decoded.segments.iter().filter(|s| !s.is_dwell()) {
+                let (a, b) = (m.start_work, m.end_work);
+                if a[0] != b[0] {
+                    // The transfer between the two holes is along X.
+                    assert!(r.is_none());
+                } else if !m.is_rapid() {
+                    cuts.push((a, b));
+                } else if r.is_none() {
+                    r = Some(b);
+                } else if r == Some(a) && b[2] > a[2] {
+                    // The leg above R is free travel. The original high
+                    // pose need not lie on the controller word grid.
+                    holes += 1;
+                    r = None;
+                    cuts.clear();
+                } else if b[2] > a[2] {
+                    assert!(cuts.contains(&(b, a)), "{kind:?}\n{}", post.text);
+                    lifts += 1;
+                } else {
+                    assert!(cuts.contains(&(a, b)), "{kind:?}\n{}", post.text);
+                    entries += 1;
+                }
+            }
+            assert_eq!(holes, 2);
+            assert!(lifts >= 2);
+            assert_eq!(entries > 0, kind == CycleKind::Peck);
+        }
+    }
+}

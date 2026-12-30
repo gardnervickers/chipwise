@@ -72,8 +72,8 @@ impl OrientedBox {
 }
 
 impl PlanningStock {
-    /// Certify that the box has no material. A false result leaves it
-    /// unproved.
+    /// Test whether the box is empty in the ray-vote model. Use
+    /// [Self::proof] for clearance over continuous stock.
     ///
     /// A point's material is voted by the three rays at the centre of its
     /// cell, each up to half a cell diagonal away from it. Each ray is

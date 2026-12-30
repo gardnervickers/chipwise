@@ -27,6 +27,7 @@ use chipwise_stockview::{
     ProbeResult, Profile, Region, RoundFootprint, SampledRest, SourceLog, StockBlank,
     StockDistance, StockError, StockHandoff, StockReadTiles, StockScenes, StockSnapshot, StockView,
     SweptAnswer, SweptQuery, ToolTable, Toolpath,
+    motion::{FrozenMotionLog, MotionBudget, MotionLog, MotionSource},
 };
 
 mod inputs;
@@ -55,6 +56,9 @@ enum Evidence {
         verify: Check,
     },
     Replay(Check),
+    /// The candidate must re-answer all continuous decisions on its own
+    /// chronology, even when every sampled ray agrees.
+    Motion(Box<FrozenMotionLog>),
     /// A trial commit, and the record of its successor's questions among
     /// the log's records. A planner can commit thousands of trials each on
     /// the result of the last, so records are a flat list walked in a loop,
@@ -285,6 +289,7 @@ pub(crate) struct Reads {
 /// content key answers the same.
 #[derive(Default)]
 struct Seen {
+    motion: OnceLock<MotionBudget>,
     cutting: AtomicBool,
     history: AtomicBool,
 }
@@ -299,6 +304,7 @@ pub(crate) struct Observed {
 
 #[derive(Default)]
 struct Recording {
+    motion: Option<MotionLog>,
     checks: Vec<PendingCheck>,
     /// Verdicts of the material, then of the cutting history.
     decisions: [Decisions; 2],
@@ -364,6 +370,15 @@ impl Reads {
     /// The planner read stock in a way that cannot be replayed.
     pub(crate) fn opaque(&self) {
         *self.recording.lock().expect("stock read log") = None;
+    }
+
+    /// Some inputs escape the decorator entirely, e.g. a restored operation
+    /// or a trial successor whose arguments could not be captured. A later
+    /// read on such a view cannot set the corresponding observed flag.
+    pub(crate) fn unrecorded(&self) {
+        self.seen.history.store(true, Ordering::Relaxed);
+        self.seen.cutting.store(true, Ordering::Relaxed);
+        self.opaque();
     }
 
     fn recording(&self) -> bool {
@@ -549,6 +564,16 @@ impl Reads {
                     history,
                 });
             }
+            if let Some(motion) = recording.motion.take() {
+                let log = motion.freeze()?;
+                bytes = bytes
+                    .saturating_add(size_of::<Evidence>())
+                    .saturating_add(log.retained_bytes());
+                if bytes > MAX_EVIDENCE_BYTES {
+                    return None;
+                }
+                checks.push(Evidence::Motion(Box::new(log)));
+            }
             records[index] = checks.into();
         }
         if let Some(tiles) = &tiles {
@@ -632,6 +657,7 @@ impl ReadLog {
                                 || verify(stock)
                         }
                         Evidence::Replay(check) => check(stock),
+                        Evidence::Motion(log) => log.holds(stock, &|| cancel.is_cancelled()),
                         Evidence::Decided { decisions, history } => {
                             (same_material && !history) || decisions.hold(stock, *history, cancel)
                         }
@@ -765,8 +791,9 @@ impl<'a> Recorder<'a> {
     pub(crate) fn new(inner: &'a dyn StockSnapshot, reads: &'a Reads) -> Self {
         if let Some(recording) = reads.recording.lock().expect("stock read log").as_mut() {
             recording.unread = StockReadTiles::for_snapshot(inner);
-            let unasked =
-                recording.checks.is_empty() && recording.decisions.iter().all(Decisions::is_empty);
+            let unasked = recording.motion.is_none()
+                && recording.checks.is_empty()
+                && recording.decisions.iter().all(Decisions::is_empty);
             recording.tiles = unasked.then(|| recording.unread.clone()).flatten();
         }
         Self {
@@ -802,16 +829,21 @@ impl Recorder<'_> {
         options: CommitOptions,
         prepared: bool,
     ) -> Answer<Arc<dyn StockView>> {
+        // A trial can itself fail a continuous shoulder check before
+        // anyone reads the successor. Its outcome needs the same prefix
+        // or a fresh commit, even if the sampled material still matches.
+        self.reads().seen.history.store(true, Ordering::Relaxed);
         let result = if prepared {
             self.inner().commit_prepared(path, tools, options)
         } else {
             self.inner().commit(path, tools, options)
         };
         if !self.reads().recording() {
+            self.reads().unrecorded();
             return result;
         }
         let Some(inputs) = TrialInputs::new(path, tools) else {
-            self.reads().opaque();
+            self.reads().unrecorded();
             return result;
         };
         let after = Arc::new(self.reads().successor());
@@ -937,6 +969,54 @@ impl<T: Copy> InlineAnswer for Answer<T> {
 }
 
 impl StockView for Recorder<'_> {
+    fn motion_source(&self) -> MotionSource {
+        // A direct key hit always requires the full history. A miss can
+        // replay just the decisions, including rejected forks, for callers
+        // that opt in. Unrestricted reads go through continuous_stock.
+        let reads = self.reads();
+        reads.seen.history.store(true, Ordering::Relaxed);
+        let log = reads
+            .recording
+            .lock()
+            .expect("stock read log")
+            .as_mut()
+            .map(|recording| {
+                recording.tiles = None;
+                recording
+                    .motion
+                    .get_or_insert_with(|| {
+                        reads
+                            .seen
+                            .motion
+                            .get_or_init(|| MotionBudget::new(MAX_EVIDENCE_BYTES))
+                            .begin()
+                    })
+                    .clone()
+            });
+        match log {
+            Some(log) => log.source(self.inner()),
+            None => MotionSource::from_stock(self.inner()),
+        }
+    }
+
+    fn continuous_stock(&self) -> Option<chipwise_stockview::proof::Prefix> {
+        // Neither equal material nor matching local ray tiles imply equal
+        // removed volumes. The history key binds the original blank, every
+        // preceding path, assembly and builder. A trial inherits this read.
+        self.reads().seen.history.store(true, Ordering::Relaxed);
+        let prefix = self.inner().continuous_stock();
+        match prefix.as_ref().and_then(|prefix| prefix.fingerprint()) {
+            Some(key) => self.reads().push_replay(
+                Box::new(move |stock| {
+                    stock.continuous_stock().and_then(|p| p.fingerprint()) == Some(key)
+                }),
+                0,
+            ),
+            None => self.reads().opaque(),
+        }
+        prefix
+    }
+
     fn occupied(&self, point: Point3) -> Answer<Occupancy> {
         self.ask_local(
             move |stock| stock.occupied(point),

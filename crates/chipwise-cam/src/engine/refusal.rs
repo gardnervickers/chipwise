@@ -1,5 +1,7 @@
 use chipwise_camcore::link::LeadObstacle;
-use chipwise_camcore::pipeline::{EntryBlock, LinkRefusal, PlanErrorKind, PoseHitKind};
+use chipwise_camcore::pipeline::{
+    EntryBlock, LinkRefusal, PlanErrorKind, PoseHitKind, StockMotionFailure,
+};
 use chipwise_contact::ObstacleKind;
 use chipwise_cutter::ComponentKind;
 use chipwise_ops_rotary::indexed::IndexError;
@@ -185,7 +187,14 @@ impl NextPlanError {
                                 };
                                 ("tool_clearance", detail)
                             }
-                            None if source.link_refusal == Some(LinkRefusal::CutStockClearance) => {
+                            None if matches!(
+                                source.link_refusal,
+                                Some(
+                                    LinkRefusal::CutStockClearance
+                                        | LinkRefusal::StockMotion { .. }
+                                )
+                            ) =>
+                            {
                                 ("stock_clearance", message.to_owned())
                             }
                             _ => ("unspecified", String::new()),
@@ -349,6 +358,36 @@ impl NextPlanError {
                     }
                     if let Some(height) = stock_above_tip_mm {
                         diagnostic["stockAboveTipMm"] = json!(height);
+                    }
+                }
+                Some(LinkRefusal::StockMotion { leg, failure }) => {
+                    if let Some((span, item)) = leg {
+                        diagnostic["stockSpan"] = json!(span);
+                        diagnostic["stockItem"] = json!(item);
+                    }
+                    let component = match failure {
+                        StockMotionFailure::Contact { component, .. } => {
+                            diagnostic["stockOutcome"] = json!("contact");
+                            Some(component)
+                        }
+                        StockMotionFailure::Unresolved { component, reason } => {
+                            use chipwise_stockview::proof::Reason;
+                            diagnostic["stockOutcome"] = json!("unresolved");
+                            diagnostic["stockReason"] = json!(match reason {
+                                Reason::History => "history",
+                                Reason::Unsupported => "unsupported",
+                                Reason::Boundary => "boundary",
+                                Reason::Contact => "contact",
+                                Reason::Numeric => "numeric",
+                                Reason::Precision => "precision",
+                                Reason::Work => "work",
+                                Reason::Memory => "memory",
+                            });
+                            component
+                        }
+                    };
+                    if let Some(part) = component {
+                        diagnostic["stockComponent"] = json!(part);
                     }
                 }
                 Some(

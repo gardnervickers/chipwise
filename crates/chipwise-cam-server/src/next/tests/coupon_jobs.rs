@@ -296,13 +296,22 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
     );
     let step = named.as_bytes();
     assert_ne!(step, HOLES);
-    let threading =
-        |op: &Value| matches!(op["kind"].as_str(), Some("tap" | "thread" | "threadMill"));
     let mut draft = draft_running("holes.step", step, |op| !threading(op)).await;
-    // A controller with a set corner tolerance: this test is about the hole.
     draft["settings"]["machine"]["cornerBlendMm"] = json!(0.05);
+    check_unthreaded_hole(step, &draft, false).await;
+    // Hold the job, stock and machine constant. Explicit G61 removes
+    // the rounding uncertainty without changing the unfinished feature.
+    draft["engine"]["post_options"]["pathMode"] = json!("exact");
+    check_unthreaded_hole(step, &draft, true).await;
+}
+
+fn threading(op: &Value) -> bool {
+    matches!(op["kind"].as_str(), Some("tap" | "thread" | "threadMill"))
+}
+
+async fn check_unthreaded_hole(step: &[u8], draft: &Value, exact: bool) {
     let app = router_for(App::open_with_registry(None, None).unwrap());
-    let (job, snapshot) = upload(&app, "holes.step", step, Some(&draft)).await;
+    let (job, snapshot) = upload(&app, "holes.step", step, Some(draft)).await;
     let threads: Vec<_> = ops(&snapshot).filter(|op| threading(op)).collect();
     assert!(
         !threads.is_empty() && threads.iter().all(|op| op["enabled"] == false),
@@ -314,7 +323,36 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
     let readiness = &snapshot["readiness"];
     // Only the switched-off thread toolpath leaves the job unfinished.
     assert_eq!(readiness["state"], "incomplete", "{readiness}");
-    assert_eq!(readiness["warnings"], 1, "{readiness}");
+    let warnings = if exact { 1 } else { 2 };
+    assert_eq!(readiness["warnings"], warnings, "{readiness}");
+    assert_eq!(readiness["blockers"], json!([]), "{readiness}");
+    let off: Vec<_> = readiness["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "switchedOff" && note["severity"] == "warning")
+        .collect();
+    assert_eq!(off.len(), 1, "{readiness}");
+    assert!(threads.iter().any(|op| op["id"] == off[0]["target"]["op"]));
+    // At present the controller gives a displacement limit only. Its
+    // feed link can round into the nominally coplanar roughing floor.
+    // The same-height commands alone cannot certify that corner. The
+    // approach to each drilled hole, above the faced stock, must clear.
+    let blends: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["code"] == "post.blend_unchecked")
+        .collect();
+    assert_eq!(blends.len(), usize::from(!exact), "{report}");
+    if !exact {
+        let roughing = ops(&snapshot)
+            .find(|op| op["name"] == "Rough stock")
+            .unwrap();
+        assert_eq!(blends[0]["op"], roughing["id"]);
+        assert_eq!(blends[0]["severity"], "warning");
+        assert!(blends[0]["xyz"].is_array());
+    }
     let issues = call(
         &app,
         "GET",

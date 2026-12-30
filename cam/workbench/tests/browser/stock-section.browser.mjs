@@ -139,168 +139,374 @@ test('inspection follows paused playback without changing job accuracy or retain
   });
 });
 
-test('a picked surface follows the same spot through a facing pass and back to section view', options, async () => {
+const inspectionRoute = '**/sim/inspect';
+const inspectionRequest = r => r.url().endsWith('/sim/inspect');
+
+async function check(page, button) {
+  const [response] = await Promise.all([page.waitForResponse(inspectionRequest), button.click()]);
+  assert.equal(response.status(), 200, await response.text());
+  return response.json();
+}
+
+async function screenshot(page, name) {
+  const folder = process.env.CHIPWISE_STOCK_EVIDENCE;
+  if (folder) await page.screenshot({path:`${folder}/${name}.png`});
+}
+
+test('a fixed surface pick measures a whole trim, outward attachment and the decoded end', options, async () => {
   await withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, edit, job}) => {
     await edit([{action:'add', body:{kind:'facing', setup:'top', toolId:'em6'}}]);
     await page.reload();
-    await page.waitForFunction(() => window.__workbench.S.sims.get('top')?.timeline.verified);
+    await page.waitForFunction(() => {
+      const {S,viewport} = window.__workbench;
+      return S.sims.get('top')?.timeline.decodedStockProgram && viewport.setups.get('top')?.part;
+    });
     const original = await (await page.request.get(job)).json();
     const slider = page.getByRole('slider', {name:'Position in the job'});
     await slider.press('Home');
     await page.getByRole('button', {name:'Inspect stock', exact:true}).click();
     const inspector = page.getByRole('region', {name:'Stock inspection'});
-    await inspector.getByText('Surface', {exact:true}).click();
-    await inspector.getByText(/Click a floor, wall or end/).waitFor();
-    assert.equal(await inspector.locator('canvas').count(), 0);
+    const q = name => inspector.getByRole('button', {name, exact:true});
+    await q('Surface').click();
+    await inspector.getByText(/Pick a floor or wall/).waitFor();
+    assert.equal(await q('Check picked point').isDisabled(), true);
+    assert.ok(await q('Face').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
 
-    // Aim at the middle of the model's top face, behind the uncut stock.
+    // A target coordinate known from the cube, even beneath the visible blank.
     const [x,y] = await page.evaluate(() => {
       const {S,viewport} = window.__workbench;
-      const points = S.features.get(viewport.active).filter(f => f.id.startsWith('edge-')).flatMap(f => f.points ?? []);
-      const mid = [0,1,2].map(i => {
-        const values = points.map(p => p[i]);
-        return i === 2 ? Math.max(...values) : (Math.min(...values) + Math.max(...values)) / 2;
-      });
-      const p = viewport.project(mid), r = viewport.canvas.getBoundingClientRect();
+      const {min,max} = S.job.setups[0].partBounds;
+      const top = [(min[0]+max[0])/2, (min[1]+max[1])/2, max[2]];
+      const p = viewport.project(top), r = viewport.canvas.getBoundingClientRect();
       return [r.left + p.x, r.top + p.y];
     });
-    const sample = async action => {
-      const [response] = await Promise.all([
-        page.waitForResponse(r => r.url().includes('/sim/surface?')), action(),
-      ]);
-      assert.equal(response.status(), 200);
-      await inspector.getByText(/Local grid/).waitFor();
-      return response.json();
-    };
-    const stock = await sample(() => page.mouse.click(x,y));
-    const faced = await sample(() => slider.press('End'));
-    assert.equal(stock.clock, 0);
-    assert.ok(faced.clock > stock.clock);
-    // The blank has 1 mm above the cube. This is also the default probe reach.
-    assert.ok(stock.state === 'at_limit' || (stock.state === 'estimated' &&
-      Math.abs(stock.thicknessMm - 1) <= Math.max(...stock.pitchMm)));
-    assert.equal(faced.state, 'none_detected');
-    await inspector.getByText('No attached excess detected').waitFor();
-    assert.deepEqual(faced.point, stock.point);
-    assert.deepEqual(faced.normal, stock.normal);
-    assert.ok(stock.normal[2] > .99);
-    assert.equal(faced.rev, original.rev);
-    assert.equal(faced.setup, 'top');
-    await inspector.getByText('Section', {exact:true}).click();
-    await inspector.locator('canvas').waitFor();
-    assert.equal(await inspector.getByLabel('Local stock remaining').count(), 0);
+    await page.mouse.click(x,y);
+    const output = inspector.getByLabel('Surface stock result');
+    const picked = inspector.getByText(/^Picked /);
+    const pointText = await picked.textContent();
+    assert.match(pointText, /^Picked X .* Y .* Z .* mm$/);
+    const point = await check(page, q('Check picked point'));
+    await output.getByText('Modeled material present').waitFor();
+    assert.equal(point.result.presence, 'material');
+    assert.deepEqual(point.cursor, {source:'planned', index:0, progress:0});
+    assert.equal(point.rev, original.rev);
+    assert.equal(point.setup, 'top');
+
+    // Move the camera, then measure on the same saved point.
+    await page.locator('#cube').getByRole('button', {name:'FRONT',exact:true}).click();
+    assert.equal(await picked.textContent(), pointText);
+    const fixed = await check(page, q('Check picked point'));
+    assert.deepEqual(fixed.result.witness, point.result.witness);
+
+    await q('Thickness').click();
+    await inspector.getByRole('spinbutton', {name:'Reach (mm)'}).fill('0.25');
+    const normal = await check(page, q('Check thickness'));
+    await output.getByText('Open-ended attachment check').waitFor();
+    assert.ok(normal.result.censored && normal.result.interval.low > .249);
+    assert.ok(normal.result.normal.every((v,i) => Math.abs(v - (i === 2 ? 1 : 0)) < 1e-12));
+    assert.match(await output.textContent(), /within 0\.250 mm/);
+
+    await q('Face').click();
+    await inspector.getByRole('spinbutton', {name:'Peak limit (mm)'}).fill('0.25');
+    const peak = await check(page, q('Check selected face'));
+    await output.getByText('Peak above limit').waitFor();
+    assert.ok(peak.result.interval.low > .25 && peak.result.interval.high >= .99);
+    assert.ok(peak.result.witness?.min[2] > point.result.witness.min[2] + .24);
+    await output.getByText(/About 1.000 mm above allowance/).waitFor();
+    await screenshot(page, 'peak-witness');
+    await output.getByText('Details', {exact:true}).click();
+    await output.getByText(/Imported triangle trim/).waitFor();
+    await output.getByText(/A stock witness settles/).waitFor();
+    await screenshot(page, 'peak-details');
+    await output.getByText('Details', {exact:true}).click();
+
+    await inspector.getByRole('spinbutton', {name:'Allowance (mm)'}).fill('1');
+    await check(page, q('Check selected face'));
+    await output.getByText('Peak within limit').waitFor();
+
+    await slider.press('End');
+    const plannedEnd = await check(page, q('Check selected face'));
+    assert.equal(plannedEnd.cursor.source, 'planned');
+    assert.ok(plannedEnd.cursor.index > 0 && plannedEnd.cursor.progress === 1);
+    await slider.press('Home');
+
+    // The decoded end has its own clock even with the planned playhead at Home.
+    await inspector.getByRole('combobox', {name:'Stock measurement source'}).selectOption('decodedEnd');
+    assert.equal(await output.textContent(), '');
+    assert.equal(await picked.textContent(), pointText);
+    await inspector.getByRole('spinbutton', {name:'Allowance (mm)'}).fill('0');
+    const decoded = await check(page, q('Check selected face'));
+    assert.equal(decoded.cursor.source, 'decodedEnd');
+    assert.equal(typeof decoded.cursor.program, 'string');
+    assert.equal('index' in decoded.cursor, false);
+    assert.match(await output.textContent(), /Decoded program at the end/);
+
+    await page.getByRole('button', {name:'Play the job',exact:true}).click();
+    await inspector.getByText('Pause playback to measure.').waitFor();
+    assert.equal(await q('Check selected face').isDisabled(), true);
+    assert.equal(await output.textContent(), '');
+    await page.keyboard.press('Escape');
+    await inspector.waitFor({state:'hidden'});
     assert.equal((await (await page.request.get(job)).json()).rev, original.rev);
+    console.log('stock trim measurement', JSON.stringify({planned:peak.result, decoded:decoded.result}));
   });
 });
 
-test('region checks are explicit, follow the section axes, and discard a pending result after a plane change', options, async () => {
-  await withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, edit, requests}) => {
+test('section point and region distinguish clear and material, and obsolete requests cannot publish', options, async () => {
+  await withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, edit, job}) => {
     page.setDefaultTimeout(12000);
     await edit([{action:'add', body:{kind:'facing', setup:'top', toolId:'em6'}}]);
     await page.reload();
-    await page.waitForFunction(() => window.__workbench.S.sims.get('top')?.timeline.verified);
+    await page.waitForFunction(() => window.__workbench.S.sims.get('top')?.timeline.decodedStockProgram);
     const slider = page.getByRole('slider', {name:'Position in the job'});
-    await slider.press('End');
+    await slider.press('Home');
     await page.getByRole('button', {name:'Inspect stock', exact:true}).click();
     const inspector = page.getByRole('region', {name:'Stock inspection'});
     const button = name => inspector.getByRole('button', {name, exact:true});
-    const check = button('Check selected region');
     const canvas = inspector.locator('canvas');
-    const result = inspector.getByLabel('Stock region result');
-    const section = () => new URL(requests.filter(u => u.includes('/sim/section?')).at(-1)).searchParams;
-    const regions = () => requests.filter(u => u.includes('/sim/region?')).map(u => new URL(u).searchParams);
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    let finish;
-    const attempted = new Promise(resolve => { finish = resolve; });
-    await page.route('**/sim/region?**', async route => {
-      const q = new URL(route.request().url()).searchParams;
-      const reply = {
-        rev:+q.get('rev'), setup:q.get('setup'), clock:+q.get('clock'), source:'planned',
-        min:[...'XYZ'].map(axis => +q.get('min' + axis)),
-        max:[...'XYZ'].map(axis => +q.get('max' + axis)),
-        status:'clear', reason:'covered', witness:null,
-      };
-      if (reply.min[1] === reply.max[1]) {
-        await held;
-        // This request may have been aborted by the time the server replies.
-        try {
-          await route.fulfill({json:{...reply, status:'material', reason:'interiorPoint', witness:reply.min}});
-        } catch { /* aborted request */ }
-        finally { finish(); }
-      } else {
-        await route.fulfill({json:reply});
-      }
-    });
-    try {
-      await canvas.waitFor();
-      const xz = section();
-      assert.equal(xz.get('plane'), 'XZ');
-      await button('Check region').click();
-      assert.ok(await check.isDisabled());
-      await canvas.scrollIntoViewIfNeeded();
-      const box = await canvas.boundingBox();
-      await page.mouse.move(box.x + box.width / 4, box.y + box.height / 4);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * .75, box.y + box.height * .75, {steps:3});
-      await page.mouse.up();
-      assert.equal(regions().length, 0);
-      const untouched = inspector.getByRole('textbox', {name:'Z max (mm)'});
-      const exactZ = Number((await untouched.getAttribute('title')).split(' ')[0]);
-      assert.equal(await untouched.inputValue(), String(Number(exactZ.toFixed(4))));
-      const manualX = String(+xz.get('x') - .175123456789);
-      const edited = inspector.getByRole('textbox', {name:'X min (mm)'});
-      await edited.fill(manualX);
-      assert.equal(await edited.inputValue(), manualX);
-      await Promise.all([page.waitForRequest(r => r.url().includes('/sim/region?')), check.click()]);
-      await button('Cancel check').waitFor();
-      const first = regions().at(-1);
-      assert.equal(first.get('minY'), xz.get('y'));
-      assert.equal(first.get('maxY'), xz.get('y'));
-      assert.equal(first.get('clock'), xz.get('clock'));
-      assert.equal(first.get('minX'), manualX);
-      assert.equal(first.get('maxZ'), String(exactZ));
-      assert.ok(+first.get('minX') < +xz.get('x') && +first.get('maxX') > +xz.get('x'));
-      assert.ok(+first.get('minZ') < +xz.get('z') && +first.get('maxZ') > +xz.get('z'));
+    const {partBounds:part, stockBounds:blank} = await page.evaluate(() => window.__workbench.S.job.setups[0]);
+    const mid = part.min.map((lo,i) => (part.max[i] + lo) / 2);
+    const atHeight = async (axis, value) => {
+      const input = inspector.getByRole('textbox', {name:`Section ${axis} in mm`});
+      await input.fill(String(value));
+      await input.press('Enter');
+    };
+    await atHeight('X', mid[0]);
+    await atHeight('Y', mid[1]);
+    const excess = (part.max[2] + blank.max[2]) / 2;
+    await atHeight('Z', excess);
+    await canvas.waitFor();
+    await button('Point').click();
+    const point = await check(page, button('Check center point'));
+    const pointResult = inspector.getByLabel('Stock point result');
+    await pointResult.getByText('Modeled material present').waitFor();
+    assert.deepEqual(point.result.witness.local, [mid[0],mid[1],excess]);
+    assert.ok(point.result.witness.local.every((v,i) => point.result.witness.min[i] <= v && point.result.witness.max[i] >= v));
+    const source = inspector.getByRole('combobox', {name:'Stock measurement source'});
+    await source.selectOption('decodedEnd');
+    const end = await check(page, button('Check center point'));
+    await pointResult.getByText('Modeled clear').waitFor();
+    assert.equal(end.result.presence, 'clear');
+    assert.match(await pointResult.textContent(), /Decoded program at the end/);
 
+    await source.selectOption('planned');
+    await atHeight('Z', blank.max[2]);
+    const boundary = await check(page, button('Check center point'));
+    await pointResult.getByText('Point unresolved').waitFor();
+    assert.equal(boundary.result.presence, 'unknown');
+    assert.equal(boundary.result.interval, null);
+    assert.match(await pointResult.textContent(), /stock boundary/);
+    await page.setViewportSize({width:680,height:740});
+    await pointResult.scrollIntoViewIfNeeded();
+    const dismiss = inspector.getByRole('button', {name:'Close stock inspection (Esc)'});
+    assert.ok(await dismiss.evaluate(el => {
+      const {x,y,width,height} = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }), 'the close button remains reachable when a mobile result scrolls into view');
+    await screenshot(page, 'unresolved-point-mobile');
+    await page.setViewportSize({width:1400,height:850});
+    await atHeight('Z', excess);
+
+    // The preview starts with the same revision number and pose, but a
+    // sibling job must reject a request carrying the original run ID.
+    const snapshot = await (await page.request.get(job)).json();
+    const made = await page.request.post(job + '/preview', {headers:{'If-Match':String(snapshot.rev)}, data:{}});
+    assert.ok(made.ok(), await made.text());
+    const child = await made.json();
+    assert.equal(child.rev, snapshot.rev);
+    const childPath = new URL(child.jobId, job.replace(/[^/]+$/, '')).href;
+    const manifest = await (await page.request.get(childPath + '/sim?setup=top')).json();
+    assert.notEqual(manifest.stockState, point.state);
+    const siblingQuery = {rev:point.rev, state:point.state, setup:point.setup, generation:point.generation + 1,
+      cursor:point.cursor, query:{kind:'point', point:point.result.witness.local}};
+    const rejected = await page.request.post(childPath + '/sim/inspect', {data:siblingQuery});
+    assert.equal(rejected.status(), 409);
+    const sibling = await page.request.post(childPath + '/sim/inspect', {data:{...siblingQuery, state:manifest.stockState}});
+    assert.ok(sibling.ok(), await sibling.text());
+    assert.equal((await sibling.json()).result.presence, 'material');
+    await page.request.delete(childPath + '/preview');
+
+    await button('XY').click();
+    await button('Check region').click();
+    const region = button('Check selected region');
+    assert.equal(await region.isDisabled(), true);
+    await canvas.scrollIntoViewIfNeeded();
+    const box = await canvas.boundingBox();
+    await page.mouse.move(box.x + box.width * .4, box.y + box.height * .4);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .6, box.y + box.height * .6, {steps:3});
+    await page.mouse.up();
+    await region.waitFor();
+    const exactY = Number((await inspector.getByRole('textbox', {name:'Y max (mm)'}).getAttribute('title')).split(' ')[0]);
+    const manualX = mid[0] - .175123456789;
+    await inspector.getByRole('textbox', {name:'X min (mm)'}).fill(String(manualX));
+
+    let deliver;
+    const held = new Promise(resolve => { deliver = resolve; });
+    let outstanding, finished;
+    const started = new Promise(resolve => { outstanding = resolve; });
+    const returned = new Promise(resolve => { finished = resolve; });
+    await page.route(inspectionRoute, async route => {
+      try {
+        const answer = await route.fetch();
+        outstanding(route.request().postDataJSON());
+        await held;
+        const reply = await answer.json();
+        await route.fulfill({response:answer, json:{...reply, result:{unsupported:'Retired reply'}}});
+      } catch { /* the page canceled the request */ }
+      finally { finished(); }
+    }, {times:1});
+    try {
+      await region.click();
+      const request = await started;
+      const current = inspector.getByLabel('Stock region result');
+      assert.equal(request.query.kind, 'region');
+      assert.equal(request.query.min[2], excess);
+      assert.equal(request.query.max[2], excess);
+      assert.equal(request.query.min[0], manualX);
+      assert.equal(request.query.max[1], exactY);
+      assert.ok(request.query.min[0] < mid[0] && request.query.max[0] > mid[0]);
+
+      // Cancel an active check, then retry the same region before the old
+      // response returns. A canceled result cannot replace the newer one.
+      const canceled = page.waitForEvent('requestfailed', {predicate:inspectionRequest});
+      await button('Cancel check').click();
+      await canceled;
+      await current.getByText('Check canceled.').waitFor();
+      const again = await check(page, region);
+      assert.ok(again.generation > request.generation);
+      await current.getByText('Modeled material present').waitFor();
+      deliver();
+      await returned;
+      assert.match(await current.textContent(), /Modeled material present/);
+      assert.doesNotMatch(await current.textContent(), /Retired reply/);
       await button('YZ').click();
       await canvas.waitFor();
-      const yz = section();
-      assert.equal(yz.get('plane'), 'YZ');
-      assert.ok(await check.isDisabled());
-      assert.equal(await result.textContent(), '');
-      await page.setViewportSize({width:740,height:720});
-      const coords = {};
-      for (const axis of ['Y','Z']) {
-        const c = +yz.get(axis.toLowerCase());
-        for (const [direction, bound] of [['min', c - 1], ['max', c + 1]]) {
-          coords[direction + axis] = String(bound);
-          await inspector.getByRole('textbox', {name:`${axis} ${direction} (mm)`}).fill(String(bound));
+      assert.equal(await current.textContent(), '');
+      assert.equal(await region.isDisabled(), true);
+    } finally {
+      deliver();
+    }
+
+    // The edited YZ rectangle can be entered by keyboard at mobile width.
+    // The decoded end settles the entire selected region above the faced part.
+    await source.selectOption('decodedEnd');
+    await page.setViewportSize({width:740,height:720});
+    const bounds = {'Y min':mid[1] - .2, 'Y max':mid[1] + .2, 'Z min':excess - .1, 'Z max':excess + .1};
+    for (const [axis, value] of Object.entries(bounds)) {
+      await inspector.getByRole('textbox', {name:`${axis} (mm)`}).fill(String(value));
+    }
+    const decodedRegion = page.waitForResponse(inspectionRequest);
+    await region.focus();
+    await region.press('Enter');
+    const clearRegion = await (await decodedRegion).json();
+    assert.equal(clearRegion.result.presence, 'clear');
+    const regionResult = inspector.getByLabel('Stock region result');
+    await regionResult.getByText('Modeled clear').waitFor();
+    assert.equal(await region.evaluate(el => document.activeElement === el), true);
+    assert.equal(await regionResult.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      const panel = el.closest('.stock-section').getBoundingClientRect();
+      return bounds.top >= panel.top - 1 && bounds.bottom <= panel.bottom + 1 && bounds.bottom <= innerHeight + 1;
+    }), true);
+    await page.setViewportSize({width:1400,height:850});
+
+    // A real operation edit forks a preview. The inspector follows the
+    // receiving job's source, and Discard cannot leave a result on the base.
+    await page.locator('.orow').first().dblclick();
+    const spindle = page.getByLabel('Spindle', {exact:true});
+    const priorRpm = snapshot.setups[0].ops[0].params.rpm.value;
+    assert.ok(priorRpm > 0);
+    await spindle.fill(String(Math.round(priorRpm * .9)));
+    await spindle.press('Enter');
+    await inspector.waitFor({state:'hidden'});
+    await page.waitForFunction(base => {
+      const {S} = window.__workbench;
+      return S.preview?.jobId && S.jobId === S.preview.jobId && S.jobId !== base &&
+        S.preview.steps > 0 && S.job.stockState && S.sims.get('top')?.timeline.stockState === S.job.stockState;
+    }, snapshot.jobId);
+    await slider.press('Home');
+    await page.getByRole('button', {name:'Inspect stock',exact:true}).click();
+    await atHeight('X', mid[0]);
+    await atHeight('Y', mid[1]);
+    await atHeight('Z', excess);
+    await button('Point').click();
+    const branch = await check(page, button('Check center point'));
+    assert.notEqual(branch.job, snapshot.jobId);
+    assert.notEqual(branch.state, snapshot.stockState);
+    assert.equal(branch.result.presence, 'material');
+    await page.getByRole('button', {name:'Discard',exact:true}).click();
+    await inspector.waitFor({state:'hidden'});
+    await page.waitForFunction(base => {
+      const {S} = window.__workbench;
+      return S.jobId === base && !S.preview && S.job.stockState === S.sims.get('top')?.timeline.stockState;
+    }, snapshot.jobId);
+
+    // A model edit and undo require entirely new source runs.
+    const beforeEdit = await (await page.request.get(job)).json();
+    await page.getByRole('button', {name:'Inspect stock',exact:true}).click();
+    await inspector.waitFor();
+    await page.locator('.stock-accuracy').getByRole('button', {name:'Fine',exact:true}).click();
+    await inspector.waitFor({state:'hidden'});
+    await page.waitForFunction(rev => window.__workbench.S.job.rev > rev, beforeEdit.rev);
+    const stale = await page.request.post(job + '/sim/inspect', {data:siblingQuery});
+    assert.equal(stale.status(), 409);
+    await page.getByRole('button', {name:/^Undo /}).click();
+    await page.waitForFunction(state => {
+      const {S} = window.__workbench;
+      return S.job.stockState && S.job.rev > state.rev && S.job.stockState !== state.stockState &&
+        S.sims.get('top')?.timeline.stockState === S.job.stockState;
+    }, beforeEdit);
+    console.log('stock point controls', JSON.stringify({planned:point.result, decoded:end.result, boundary:boundary.result}));
+  });
+});
+
+test('a cylindrical hole wall refuses a whole-face height check in the Workbench', options, async () => {
+  await withBlankJob('../../../fixtures/coupons/holes.step', async ({page, edit}) => {
+    await edit([{action:'add', body:{kind:'facing', setup:'top', toolId:'em6'}}]);
+    await page.reload();
+    await page.waitForFunction(() => {
+      const {S,viewport} = window.__workbench;
+      return S.sims.get('top')?.timeline.stockState && viewport.setups.get('top')?.part;
+    });
+    await page.getByRole('slider', {name:'Position in the job'}).press('Home');
+    await page.getByRole('button', {name:'Inspect stock',exact:true}).click();
+    const inspector = page.getByRole('region', {name:'Stock inspection'});
+    await inspector.getByRole('button', {name:'Surface',exact:true}).click();
+    await inspector.getByRole('button', {name:'Face',exact:true}).click();
+
+    // Find a visible interior triangle on the cylinder of an imported bore.
+    // Use the rendering mesh for the click just as the operator does.
+    const pick = await page.evaluate(() => {
+      const {S,viewport} = window.__workbench;
+      const scene = viewport.setups.get(viewport.active);
+      const curved = new Set(S.features.get(viewport.active).filter(f => f.shape === 'cylinder').map(f => f.id));
+      const rect = viewport.canvas.getBoundingClientRect();
+      const inspector = document.querySelector('.stock-section').getBoundingClientRect();
+      for (const mesh of scene.part.children) {
+        if (!mesh.geometry?.index) continue;
+        const {index, attributes:{position}} = mesh.geometry;
+        const ids = mesh.userData.faceIds ?? [];
+        for (const [i,face] of ids.entries()) {
+          if (!curved.has(face)) continue;
+          const corners = [0,1,2].map(j => index.getX(i*3 + j));
+          const point = ['getX','getY','getZ'].map(axis => corners.reduce((n,j) => n + position[axis](j)/3, 0));
+          const p = viewport.project(point);
+          const x = rect.left + p.x, y = rect.top + p.y;
+          if (x >= inspector.left && x <= inspector.right && y >= inspector.top && y <= inspector.bottom) continue;
+          if (!p.behind && viewport.pick(x,y)?.face === face) return [x,y];
         }
       }
-      await check.focus();
-      await check.press('Enter');
-      await result.getByText('Modeled clear').waitFor();
-      assert.equal(await check.evaluate(el => document.activeElement === el), true);
-      assert.equal(await result.evaluate(el => {
-        const bounds = el.getBoundingClientRect();
-        const panel = el.closest('.stock-section').getBoundingClientRect();
-        return bounds.top >= panel.top - 1 && bounds.bottom <= panel.bottom + 1 && bounds.bottom <= innerHeight + 1;
-      }), true);
-      const second = regions().at(-1);
-      assert.equal(second.get('minX'), yz.get('x'));
-      assert.equal(second.get('maxX'), yz.get('x'));
-      for (const [name,value] of Object.entries(coords)) assert.equal(second.get(name), value);
-      release();
-      await attempted;
-      assert.match(await result.textContent(), /Modeled clear/);
-
-      await slider.press('Home');
-      await canvas.waitFor();
-      assert.equal(+section().get('clock'), 0);
-      assert.equal(await result.textContent(), '');
-      assert.ok(await check.isDisabled());
-      assert.equal(regions().length, 2);
-    } finally { release(); }
+      return null;
+    });
+    assert.ok(pick, 'the part view exposes a curved hole wall');
+    await page.mouse.click(...pick);
+    const reading = await check(page, inspector.getByRole('button', {name:'Check selected face',exact:true}));
+    assert.match(reading.result.unsupported, /Choose a flat face/);
+    const output = inspector.getByLabel('Surface stock result');
+    await output.getByText('Measurement unavailable').waitFor();
+    assert.match(await output.textContent(), /Curved or overhanging faces/);
+    assert.doesNotMatch(await output.textContent(), /Peak within limit|0–0/);
+    await screenshot(page, 'curved-face-refusal');
   });
 });

@@ -133,6 +133,8 @@ pub(crate) struct LevelGap {
 pub struct LevelPlan {
     /// The ordered cutting passes, as chart points.
     pub(crate) passes: Polylines,
+    /// Optional short first cutting strokes, keyed by the original pass.
+    pub(crate) lead_ins: Polylines,
     pub(crate) entries: Vec<HelixEntry>,
     /// For each pass, the floor route the planner proposes to its start.
     pub(crate) proposed: Vec<Option<Vec<Point>>>,

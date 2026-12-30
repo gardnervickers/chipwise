@@ -137,6 +137,7 @@ fn run(
     }
     let fixed = ClearanceChecker::new(&scene, &assembly, SweepOptions::default()).unwrap();
     let checks = Checks {
+        proof: None,
         job: &job,
         env: &env,
         options: &LinkOptions::default(),

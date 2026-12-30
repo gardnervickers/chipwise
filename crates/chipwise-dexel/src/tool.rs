@@ -28,7 +28,7 @@ pub struct Tool {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct RevolvedTool {
     profile: Profile,
-    components: Vec<ComponentKind>,
+    pub(crate) components: Vec<ComponentKind>,
 }
 
 /// Geometry a revolved simulator tool cannot sweep.

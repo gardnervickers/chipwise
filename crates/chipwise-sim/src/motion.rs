@@ -30,7 +30,7 @@ static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
 /// Workspace of the commanded XYZ coordinates. Rotaries are linear in
 /// unwrapped work angles in either mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[repr(u8)]
 pub enum Interpolation {
     #[default]
@@ -51,7 +51,7 @@ pub enum MoveKind {
     Spline(Cubic),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub enum Feed {
     /// In mm/min for a move with XYZ travel, or degrees/min for pure rotary motion.
     PerMin(f64),
@@ -72,7 +72,7 @@ pub enum Timing {
     Controller,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct JointMove {
     pub kind: MoveKind,
     pub interp: Interpolation,
@@ -90,12 +90,38 @@ pub struct JointMove {
     pub op: Option<usize>,
     pub source: Option<MoveSource>,
     pub semantic: Option<MoveSemantic>,
+    /// True on a G41/G42 run including the transition onto and off it,
+    /// or on motion marked for compensation by the producer.
+    /// The coordinates already include the modeled correction. This flag
+    /// prevents a zero-gap return from assuming identical compensation.
+    pub controller_compensated: bool,
+    /// Declared chip-clearing peck sequence. This selects the rapid
+    /// re-entry policy only. The complete return must still be proved.
+    pub chip_clearance: bool,
     /// Cartesian displacement from nominal motion allowed by path blending.
     pub blend_mm: f64,
     pub line: usize,
     pub t0: f64,
     pub t1: f64,
+    #[serde(serialize_with = "serialize_clock")]
     profile: Profile,
+}
+
+// The private progress law participates in exact motion identities. Equal
+// durations do not imply equal positions between the command endpoints.
+fn serialize_clock<S: serde::Serializer>(
+    profile: &Profile,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match *profile {
+        Profile::Linear { duration } => (0u8, duration).serialize(serializer),
+        Profile::Trapezoid {
+            acceleration,
+            ramp_fraction,
+            peak_speed,
+            duration,
+        } => (1u8, acceleration, ramp_fraction, peak_speed, duration).serialize(serializer),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -585,6 +611,9 @@ fn decode_segments(
     let mut found_motion = false;
     let mut broke = false;
     let mut next_event = 0;
+    // Decoding falls back to a whole-program stretch when a compensated
+    // run crosses a stretch boundary.
+    let mut compensated = false;
     let mut exceeded_feed_by_op = BTreeSet::new();
     let mut tripped_limits = BTreeSet::new();
     let mut tool_numbers = Vec::with_capacity(program.segments.len());
@@ -635,6 +664,10 @@ fn decode_segments(
         };
         let line = segment.line;
         let operation = operation_at(&lines, line);
+        let controller_compensated = compensated || segment.compensation.is_some();
+        if let Some(change) = segment.compensation {
+            compensated = change != chipwise_gcode::contract::CutterCompensation::Off;
+        }
         let mut motion = JointMove {
             kind,
             interp: match segment.interpolation {
@@ -662,6 +695,8 @@ fn decode_segments(
             op: operation.map(|operation| operation.op),
             source: None,
             semantic: segment.semantic,
+            controller_compensated,
+            chip_clearance: matches!(segment.cycle.as_deref(), Some("G73" | "G83")),
             blend_mm: bound,
             line,
             t0: output.total,
@@ -956,6 +991,8 @@ impl JointMove {
             op: None,
             source: None,
             semantic: None,
+            controller_compensated: false,
+            chip_clearance: false,
             blend_mm: 0.0,
             line: 0,
             t0,
@@ -1035,6 +1072,26 @@ impl JointMove {
 
     pub fn has_rotary_motion(&self) -> bool {
         self.from[3..] != self.to[3..]
+    }
+
+    /// True axial rise established in the joint frame before transformation.
+    /// The same fixed table and mount rotate both the spindle and the
+    /// displacement. A head, TCP interpolation or any lateral change needs
+    /// an independent proof. This result carries no travel permission.
+    pub fn axial_machine_rise(&self, machine: &dyn Kinematics) -> Option<f64> {
+        let rise = self.to[2] - self.from[2];
+        (self.kind == MoveKind::Linear
+            && self.interp == Interpolation::Joint
+            && self.from[..2] == self.to[..2]
+            && !self.has_rotary_motion()
+            && rise.is_finite()
+            && rise > 0.
+            && self.supports_continuous_inspection(machine)
+            && machine
+                .rotary()
+                .iter()
+                .all(|axis| axis.moves == RotarySide::Table))
+        .then_some(rise)
     }
 
     /// Explicit non-cutting semantics also apply to feed-rate links and retracts.
@@ -1179,6 +1236,36 @@ impl JointMove {
         )
     }
 
+    /// Whether the declared path can be bounded by the nominal rigid
+    /// model. Check once per move, before subdividing the trajectory.
+    pub fn supports_continuous_inspection(&self, machine: &dyn Kinematics) -> bool {
+        machine.follows_rigid_chain()
+            && self.unsupported_rotary(machine).is_none()
+            && self.from.into_iter().chain(self.to).all(f64::is_finite)
+            && self.gauge_length.is_finite()
+            && self.gauge_length >= 0.
+            && self.t0.is_finite()
+            && self.t1.is_finite()
+            && self.t0 <= self.t1
+            && match self.kind {
+                MoveKind::Rapid | MoveKind::Linear => true,
+                MoveKind::Arc {
+                    center,
+                    normal,
+                    sweep,
+                } => {
+                    center.into_iter().chain(normal).all(f64::is_finite)
+                        && (norm(normal) - 1.).abs() < 1e-12
+                        && sweep.is_finite()
+                }
+                MoveKind::Spline(curve) => curve
+                    .controls_work
+                    .into_iter()
+                    .flatten()
+                    .all(f64::is_finite),
+            }
+    }
+
     /// Bound the displacement of every point of a tool of this reach
     /// from a tip chord with its axis frozen at the start of the interval.
     /// A curved tip contributes its second derivative remainder and any
@@ -1208,6 +1295,34 @@ impl JointMove {
             + if start == 0. { pad[0] } else { 0. }
             + if end == 1. { pad[1] } else { 0. };
         (angular.is_finite() && error.is_finite() && error >= 0.).then_some(error)
+    }
+
+    /// Upper bound in radians on the change of orientation through this
+    /// parameter range. Sum absolute unwrapped joint travel. A complete
+    /// turn may have identical endpoint axes and still reach a fixture.
+    pub fn inspection_rotation(
+        &self,
+        machine: &dyn Kinematics,
+        [start, end]: [f64; 2],
+    ) -> Option<f64> {
+        if !machine.follows_rigid_chain() || !(0. <= start && start <= end && end <= 1.) {
+            return None;
+        }
+        if start == end || !self.has_rotary_motion() {
+            return Some(0.);
+        }
+        // Accumulate outward, including degree-to-radian conversion.
+        let mut bound = 0.0;
+        for axis in machine.rotary() {
+            let i = JointName::parse(&axis.name)?.index();
+            let distance = (self.to[i] - self.from[i]).abs().next_up();
+            let radians = ((distance * axis.sign.abs()).next_up()
+                * (std::f64::consts::PI / 180.).next_up())
+            .next_up();
+            bound = (bound + radians).next_up();
+        }
+        let result = (bound * (end - start).next_up()).next_up();
+        result.is_finite().then_some(result)
     }
 
     /// Carry the rigid chain's interpolant error through the per-ray
@@ -1919,6 +2034,7 @@ fn lerp(from: f64, to: f64, f: f64) -> f64 {
 #[cfg(test)]
 mod tests;
 
+mod identity;
 mod stretch;
 pub use stretch::{
     ControllerState, DecodedStretch, MotionStretch, Stretch, StretchInput, StretchStore,

@@ -30,7 +30,7 @@ pub use env::{
 };
 pub use error::{
     EntryAttempt, EntryBlock, FinishStockEvidence, FinishStockLimit, LinkRefusal, PlanError,
-    PlanErrorKind, Stage, plan_code, point_text,
+    PlanErrorKind, Stage, StockMotionFailure, plan_code, point_text,
 };
 pub use evidence::CheckedPasses;
 pub use fingerprint::{
@@ -264,9 +264,20 @@ fn finish_plan<'e>(
 ) -> Result<Linked<Toolpath>, PlanError> {
     env.progress(0.85, Stage::Linking);
     env.cancellation.check(&job.op, Stage::Linking)?;
+    // Bind the decision to the supplied environment before entering any
+    // extension. A custom linker can borrow the environment mutably.
+    let stock = env.stock;
+    let assembly = env.assembly;
+    let budget = env.tolerance;
+    let cancellation = env.cancellation.clone();
+    let limits = validation_options(env);
+    let needs_stock = env
+        .scene
+        .obstacles()
+        .any(|body| body.kind == chipwise_contact::ObstacleKind::Stock);
     let linked = measure_stage(&mut stats, |times| &mut times.linking_ms, || link(env))?;
     env.progress(0.95, Stage::Validation);
-    env.cancellation.check(&job.op, Stage::Validation)?;
+    cancellation.check(&job.op, Stage::Validation)?;
     let linked = linked.map(|spans| Toolpath {
         op: job.op.clone(),
         tool: job.tool.clone(),
@@ -277,7 +288,7 @@ fn finish_plan<'e>(
     let validation = measure_stage(
         &mut stats,
         |times| &mut times.validation_ms,
-        || path.validate(&validation_options(env)),
+        || path.validate(&limits),
     );
     validation.map_err(|errors| {
         let first = errors.first();
@@ -292,6 +303,17 @@ fn finish_plan<'e>(
             ),
         )
     })?;
+    if let Some(stock) = stock {
+        crate::link::certify_stock_path(stock, assembly, path, budget, &cancellation)?;
+    } else if needs_stock {
+        return Err(PlanError::new(
+            &job.op,
+            Stage::Linking,
+            None,
+            PlanErrorKind::CollisionUnresolved,
+            "A stock obstacle needs its incoming stock view.",
+        ));
+    }
     env.progress(1.0, Stage::Validation);
     Ok(linked)
 }

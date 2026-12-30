@@ -273,6 +273,43 @@ impl Planner {
         })
     }
 
+    /// A nominally clear first point may graze a vertical wall. Give
+    /// the host a short approach at cutting feed. Use the same domain
+    /// and engagement model as the pass itself, and require no change to
+    /// the scheduled cells so later engagement calculations still apply.
+    fn lead_ins(&self, stock: &Bitmap, motion: &mut Motion) {
+        let [a, b, ..] = motion.points.as_slice() else {
+            return;
+        };
+        let back = unit(sub(*a, *b));
+        let side = [back[1], -back[0]];
+        let radius = self.r / self.c;
+        let end = self.fine(*a);
+        let station = self.r / STATIONS_PER_RADIUS;
+        for distance in [
+            station,
+            self.wall_clearance.min(self.r),
+            (2. * self.wall_clearance).min(self.r),
+        ] {
+            if distance <= 0. {
+                continue;
+            }
+            // Reverse tangent first, then turn towards either side of
+            // it. Every direction still progresses along the first cut.
+            for slope in [0., 1., -1., 2., -2.] {
+                let direction = unit(offset(back, side, slope));
+                let site = offset(*a, direction, distance);
+                if site != *a
+                    && !motion.lead_ins.contains(&site)
+                    && self.legal(site, *a)
+                    && stock.contact(self.fine(site), end, radius).cells == 0
+                {
+                    motion.lead_ins.push(site);
+                }
+            }
+        }
+    }
+
     fn approach_clear(&self, site: P, first: P) -> bool {
         // Air in a pilot can be outside the stock-constrained cut domain.
         self.material
@@ -436,8 +473,14 @@ impl Planner {
                 return Err("The approach to the first cut crosses material.".into());
             }
             let motions = self.connect(&run, control, &dm, free, &mut trial)?;
-            for motion in motions {
+            for mut motion in motions {
                 if motion.kind == Kind::Cut {
+                    let fresh_start = self.out.motions.last().map_or(opening.is_none(), |last| {
+                        matches!(last.kind, Kind::Link | Kind::Lift)
+                    });
+                    if fresh_start {
+                        self.lead_ins(&trial.stock, &mut motion);
+                    }
                     self.touch(&mut dirty, &motion.points, self.r);
                     for (i, ab) in motion.points.windows(2).enumerate() {
                         if i % 128 == 0 {
@@ -582,4 +625,31 @@ fn an_entry_reaching_only_the_reserved_fringe_can_still_open_with_chords() {
         .unwrap();
     assert_eq!(planner.material.count(), 0);
     assert!(planner.out.motions[0].circle.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn lead_ins_respect_the_live_pass_and_the_centre_domain() {
+    let input = Input {
+        radius: 1.,
+        width_of_cut: 0.3,
+        domain: vec![vec![[0., 0.], [9., 0.], [9., 7.], [0., 7.]]],
+        material: vec![vec![[6.5, 1.], [8., 1.], [8., 4.], [6.5, 4.]]],
+        cell: Some(0.05),
+        min_clearing_width: None,
+        link_clearance: Some(0.2),
+    };
+    let planner = prepare(&input, window(&input).unwrap(), 0.);
+    let candidates = |a: P| {
+        let b = [a[0] + 0.5, a[1]];
+        let mut cut = motion(Kind::Cut, vec![a, b]);
+        planner.lead_ins(&planner.material, &mut cut);
+        assert_eq!(cut.points, [a, b]);
+        cut.lead_ins
+    };
+    let open = candidates([5., 3.]);
+    assert!(!open.is_empty());
+    assert!(open.iter().all(|p| p[0] < 5.));
+    assert!(candidates([6., 3.]).is_empty());
+    assert!(candidates([0., 3.]).is_empty());
 }

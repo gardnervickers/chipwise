@@ -8,7 +8,8 @@
 //!
 //! - [motion_findings] reports what the controller decoder found: limits,
 //!   unsupported blocks, motion the replay cannot bound.
-//! - [stock_findings] reports what the stock sweep found: rapids and
+//! - [continuous] verifies incoming stock from ordered, tool-bound motion.
+//! - [stock_findings] reports what the sampled stock sweep found: rapids and
 //!   non-cutting contact with stock, and gouges into the part.
 //! - [axis_findings] reports cutting moves the program holds off their
 //!   planned tool axis.
@@ -35,6 +36,7 @@ use chipwise_sim::{
 
 mod axis;
 pub mod clearance;
+pub mod continuous;
 pub mod threads;
 
 pub use axis::{PlannedAxis, axis_findings};
@@ -76,7 +78,9 @@ impl Context<'_> {
 /// part, or contact with a fixture or the machine, is the motion's own doing
 /// whatever was cut before it.
 pub fn reads_stock(finding: &Finding) -> bool {
-    finding.body == Some(Body::Stock) && matches!(finding.class, Class::Collision | Class::Excess)
+    finding.body == Some(Body::Stock)
+        && (matches!(finding.class, Class::Collision | Class::Excess)
+            || finding.code == code::STOCK_UNCERTAIN)
 }
 
 /// Mark the findings that follow from toolpaths a replay went on without.

@@ -3,6 +3,8 @@
 //! The host supplies scene identity and execution services to the same
 //! kernel used by the acceptance gate.
 
+mod blend_stock;
+
 #[doc(hidden)]
 pub mod motion;
 
@@ -69,8 +71,8 @@ pub(crate) fn clearance_scene_with_backend<'scene>(
 /// the fixtures and the stock, all at zero clearance. The stock is what the
 /// setup starts from when earlier setups have cut it (#186), else the
 /// original blank; either encloses all the stock the setup leaves. Each is
-/// grown by its own error so it still encloses the true material: a round
-/// blank's tessellation (#154), a carried stock's sampling.
+/// grown by its own error. A carried stock's smaller measured extents
+/// replace original faces only after proving the discarded slabs empty.
 pub fn machine_scene<'scene>(
     part: &'scene TriMesh,
     fixtures: &[FixtureMesh<'scene>],
@@ -78,10 +80,16 @@ pub fn machine_scene<'scene>(
     entry: Option<&'scene dyn StockSnapshot>,
 ) -> Result<ClearanceScene<'scene>, String> {
     let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
-    let carried = entry.and_then(|stock| {
-        let source = stock.distance_source().ok()?;
-        Some((source, stock.sampling_error()))
-    });
+    let carried = entry
+        .map(|stock| -> Result<_, String> {
+            let outer = chipwise_stockview::motion::machine_enclosure(stock)
+                .ok_or("Cannot verify the entry stock enclosure.")?;
+            let source = AnalyticStock::new(outer, blank.tolerance())
+                .and_then(|stock| stock.owned_distance())
+                .map_err(|error| error.to_string())?;
+            Ok((source, stock.sampling_error()))
+        })
+        .transpose()?;
     match carried {
         Some((source, margin)) => {
             scene.add_source("entry stock", ObstacleKind::Stock, source, margin, 0.0)
@@ -642,8 +650,16 @@ impl BlendScene<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BlendCheck {
+    Clear,
+    Blocked(usize),
+    Stock(usize),
+}
+
 /// Whether an operation's moves were swept clear for blending, kept by what
-/// was asked.
+/// was asked of the original blank. A blocked stock interval can only
+/// improve with a fresh proof against the actual clipped prefix.
 ///
 /// That answer depends only on the scene, the tool assembly, the
 /// operation's blend-candidate moves, each by its tips and the tool axis its
@@ -654,7 +670,7 @@ impl BlendScene<'_> {
 /// a process.
 #[derive(Default)]
 pub struct BlendMemo {
-    answers: std::sync::Mutex<std::collections::HashMap<Digest, Option<usize>>>,
+    answers: std::sync::Mutex<std::collections::HashMap<Digest, BlendCheck>>,
     reused: std::sync::atomic::AtomicUsize,
     certified: std::sync::atomic::AtomicUsize,
 }
@@ -673,8 +689,8 @@ impl BlendMemo {
         )
     }
 
-    /// The first move swept blocked, or `None` when all are clear.
-    fn answer(&self, key: Digest, sweep: impl FnOnce() -> Option<usize>) -> Option<usize> {
+    /// The first blocked interval, before considering earlier cuts.
+    fn answer(&self, key: Digest, sweep: impl FnOnce() -> BlendCheck) -> BlendCheck {
         use std::sync::atomic::Ordering;
         if let Some(&known) = self.answers.lock().expect("blend memo").get(&key) {
             self.reused.fetch_add(1, Ordering::Relaxed);
@@ -693,7 +709,8 @@ impl BlendMemo {
 
 /// [certify_blending] against a scene built here from `scene`'s values.
 /// With a `memo`, an operation whose moves, tool and scene it has already
-/// answered for is not swept again; the caps come out the same either way.
+/// answered clear is not swept again. A bounded corner that needs
+/// preceding cuts is rechecked in its current history on every call.
 pub fn certify_blending_in(
     lowering: &LowerOutput,
     paths: &[Toolpath],
@@ -828,18 +845,45 @@ fn certify<'scene>(
     let rounding_mm = budget.share(ToleranceStage::Post) * 0.5;
     let cap = options.blend_tolerance_mm.unwrap_or(0.01);
     let mut runs = vec![Vec::new(); lowering.lowered.ops.len()];
+    let mut ordered = true;
+    let mut previous_op = 0;
     for motion in lowering.lowered.moves() {
-        let line = if controller {
-            matches!(motion.motion, TcpMotion::Linear | TcpMotion::Rapid)
-                && motion.from[..3] != motion.to[..3]
+        // The grouping below must never turn a later cut into a predecessor.
+        ordered &= motion.op >= previous_op;
+        previous_op = motion.op;
+        // Keep intervening arcs and other blocks as boundaries.
+        let candidate = if controller {
+            matches!(motion.motion, TcpMotion::Arc { .. }) || motion.from[..3] != motion.to[..3]
         } else {
             tcp::blend_candidate(motion)
         };
-        if line {
+        if candidate {
             runs[motion.op].push(motion);
         }
     }
-    for (path, moves) in paths.iter().zip(runs) {
+    let bounded = controller && controller_mm.is_finite() && ordered;
+    let top = bounded
+        .then(|| stock.continuous_stock())
+        .flatten()
+        .map_or(f64::INFINITY, |prefix| prefix.bounds().max[2]);
+    let eligible = if bounded {
+        blend_stock::eligible(&lowering.lowered, paths)
+    } else {
+        vec![false; paths.len()]
+    };
+    let assemblies: Vec<_> = paths
+        .iter()
+        .zip(eligible)
+        .map(|(p, allow)| (tools[&p.tool.0].assembly, allow))
+        .collect();
+    let mut history = blend_stock::History::new(
+        stock,
+        &runs,
+        &assemblies,
+        controller_mm,
+        budget.share(ToleranceStage::Post),
+    );
+    for (op, (path, moves)) in paths.iter().zip(&runs).enumerate() {
         // The controller rounds an operation that needs exact path too, since
         // the post no longer sets G61 for it.
         if (!controller && options.exact_operations.contains(&path.op.0)) || moves.is_empty() {
@@ -897,6 +941,26 @@ fn certify<'scene>(
             })
         };
         let contact_tolerance = budget.share(ToleranceStage::Contact).min(0.003);
+        // Only the two cutting blocks or an entirely contained fed
+        // transition can authorize new cutter contact. Never a rapid.
+        let cutting = |i: usize| match corners.get(i) {
+            Some(&first) => {
+                let (a, b) = (moves[first], moves[first + 1]);
+                let fed_cut = |m: &TcpMove| {
+                    m.semantic.is_cutting()
+                        && m.motion == TcpMotion::Linear
+                        && m.tip_feed_mm_min()
+                            .is_some_and(|feed| feed.is_finite() && feed > 0.)
+                };
+                (fed_cut(a) && fed_cut(b))
+                    || (bounded
+                        && assemblies[op].1
+                        && axis(a.to).is_some_and(|axis| {
+                            blend_stock::cut_transition(a, b, assembly, axis, top)
+                        }))
+            }
+            None => moves[i].semantic.is_cutting(),
+        };
         // Everything the sweeps below read, and nothing else: each pose by
         // its tip and the axis it is swept at.
         let key = memo.and_then(|(_, scene)| {
@@ -927,6 +991,9 @@ fn certify<'scene>(
                 for joints in [moves[first].from, moves[first].to, moves[first + 1].to] {
                     point(&joints);
                 }
+            }
+            for i in 0..swept.len() {
+                hash.update([cutting(i) as u8]);
             }
             Some(digest(hash))
         });
@@ -977,30 +1044,82 @@ fn certify<'scene>(
             sweep(&legs).is_some_and(|clear| clear.iter().all(|&clear| clear))
         };
         // The first swept segment that could reach the part or stock.
-        let first_blocked = || {
-            swept
+        let first_stock = |start: usize, mut prior: Option<&mut blend_stock::History<'_>>| {
+            use chipwise_stockview::{
+                motion::StockMotion,
+                proof::{Budget, Clearance},
+            };
+            let Ok(blank) = StockMotion::new(stock, assembly) else {
+                return Some(start);
+            };
+            let mut proof = Budget::new(32_000_000, 32 * 1024 * 1024, &|| false);
+            for (i, &[from, to]) in swept.iter().enumerate().skip(start) {
+                let Some((a, b)) = pose(from).zip(pose(to)) else {
+                    return Some(i);
+                };
+                if a.axis != b.axis {
+                    return Some(i);
+                }
+                let mut clear = |stock: &StockMotion| {
+                    matches!(
+                        stock.fixed(a.tip, b.tip, a.axis, cutting(i), margin, &mut proof),
+                        Ok(Clearance::Clear)
+                    )
+                };
+                if !clear(&blank)
+                    && !prior
+                        .as_deref_mut()
+                        .and_then(|history| {
+                            history.before((op, *corners.get(i)?), a.axis, speed_radius)
+                        })
+                        .is_some_and(clear)
+                {
+                    // An unresolved stock sweep cannot be attributed to
+                    // the programmed legs to waive the rounding check.
+                    return Some(i);
+                }
+            }
+            None
+        };
+        // An earlier fixture or part failure takes precedence over a
+        // later stock witness. A retry starts at the first stock hit.
+        let test = |start: usize, prior: Option<&mut blend_stock::History<'_>>| {
+            let stock_hit = first_stock(start, prior);
+            let obstacle = swept[start..stock_hit.unwrap_or(swept.len())]
                 .chunks(256)
                 .enumerate()
                 .find_map(|(chunk_index, chunk)| {
                     let Some(clear) = sweep(chunk) else {
-                        return Some(chunk_index * 256);
+                        return Some(start + chunk_index * 256);
                     };
                     clear
                         .iter()
                         .enumerate()
-                        .map(|(index, &clear)| (chunk_index * 256 + index, clear))
+                        .map(|(index, &clear)| (start + chunk_index * 256 + index, clear))
                         .find(|&(index, clear)| !clear && (!controller || rounding_blocks(index)))
                         .map(|(index, _)| index)
-                })
+                });
+            match (obstacle, stock_hit) {
+                (Some(i), _) => BlendCheck::Blocked(i),
+                (None, Some(i)) => BlendCheck::Stock(i),
+                (None, None) => BlendCheck::Clear,
+            }
         };
         let checked = blend_mm > 0.0 && mesh_tolerance > margin;
-        let blocked = if checked {
+        let mut check = if checked {
             match memo.zip(key) {
-                Some(((memo, _), key)) => memo.answer(key, first_blocked),
-                None => first_blocked(),
+                Some(((memo, _), key)) => memo.answer(key, || test(0, None)),
+                None => test(0, None),
             }
         } else {
-            Some(0)
+            BlendCheck::Blocked(0)
+        };
+        if bounded && let BlendCheck::Stock(i) = check {
+            check = test(i, Some(&mut history));
+        }
+        let blocked = match check {
+            BlendCheck::Blocked(i) | BlendCheck::Stock(i) => Some(i),
+            BlendCheck::Clear => None,
         };
         if controller {
             if let Some(index) = blocked {
@@ -1045,7 +1164,12 @@ fn corner_chord(
     deviation_mm: f64,
     speed_radius: impl Fn(&TcpMove) -> f64,
 ) -> Option<[Joints; 2]> {
-    if before.to != after.from {
+    if before.to != after.from
+        || matches!(before.motion, TcpMotion::Arc { .. })
+        || matches!(after.motion, TcpMotion::Arc { .. })
+        || before.from[..3] == before.to[..3]
+        || after.from[..3] == after.to[..3]
+    {
         return None;
     }
     let point = |joints: Joints| Vec3::new(joints[0], joints[1], joints[2]);

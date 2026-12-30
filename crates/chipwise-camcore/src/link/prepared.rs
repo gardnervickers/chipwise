@@ -28,6 +28,9 @@ pub enum PreparedIntent {
     Remove,
     /// The move must remove no stock.
     Travel,
+    /// Rise along the spindle then join the rounded high station.
+    /// Every part of the join must clear the incoming stock.
+    AxialRise,
 }
 
 /// Circular or helical sweep of a cutting leg about an axis parallel to the
@@ -397,6 +400,31 @@ impl PreparedStream {
                     feed: leg.feed,
                     tag: MoveTag {
                         pass: Some(leg.source.pass),
+                        axial_rise: if leg.intent == PreparedIntent::AxialRise {
+                            if kind != MoveKind::Retract {
+                                return Err(leg.error(
+                                    op,
+                                    index,
+                                    leg.from,
+                                    PlanErrorKind::InvalidInput,
+                                    "Expected a fed withdrawal.",
+                                ));
+                            }
+                            Some(Box::new(
+                                chipwise_toolpath::AxialRise::new(leg.from, leg.to, self.axis)
+                                    .ok_or_else(|| {
+                                        leg.error(
+                                            op,
+                                            index,
+                                            leg.from,
+                                            PlanErrorKind::InvalidInput,
+                                            "Invalid axial command.",
+                                        )
+                                    })?,
+                            ))
+                        } else {
+                            None
+                        },
                         ..MoveTag::default()
                     },
                 }],

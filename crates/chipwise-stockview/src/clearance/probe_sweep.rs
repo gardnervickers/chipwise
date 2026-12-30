@@ -27,7 +27,9 @@ pub(super) const PROBE_TOLERANCE_MM: f64 = 1e-6;
 /// [swept_stock_clear]: every band is widened by `margin` in all directions,
 /// and with `cutting` only the non-cutting bands have to clear.
 ///
-/// The three answers are kept apart. [Presence::Clear] is a proof.
+/// On a dexel view all three answers apply to the sampled representation.
+/// [Presence::Clear] can miss material between rays. For approval of the
+/// selected motion use [crate::motion::StockMotion].
 /// [Presence::Material] is stock the model found inside a band's widened
 /// cylinder; it is only reported for a band that is a cylinder, where the
 /// test is the tool's own shape. [Presence::Unknown] proves nothing either

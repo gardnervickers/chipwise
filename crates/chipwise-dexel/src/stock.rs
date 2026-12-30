@@ -205,9 +205,12 @@ pub struct SweptStock {
     // lattice can test both the blank and the cuts at the same position.
     // Transfers and mesh seeds retain their original ray support instead.
     initial_shape: Option<StockShape>,
-    // The names of the replay's tiles, when a replay named them. A remount
-    // reads only these final rays and the immutable grid, so the name of the
-    // whole replay also names the material it hands on.
+    // Independently bound continuous material. A sampled continuation
+    // never substitutes a mesh, vote or surviving-ray box for this.
+    proof: Option<proof::Prefix>,
+    // The names of the replay's tiles, when a replay named them. These
+    // name only the sampled remount. Continuous evidence has a separate
+    // immutable source and must never be restored from a tile key.
     replay_geometry: Option<Arc<ReplayNames>>,
     grid: Grid,
     rays: [ReplayVec<Ray>; 3],
@@ -261,7 +264,7 @@ pub enum ReplayInput<'a> {
 }
 
 /// A move between two part-frame tool poses, without any controller state.
-/// Tip interpolation is linear and the tool axis follows the shortest arc.
+/// Tip interpolation is linear and the tool axis turns uniformly on the shortest arc.
 #[derive(Clone, Copy, Debug)]
 pub struct PoseMove {
     pub from: Pose,
@@ -339,8 +342,9 @@ impl<'a> StockTransfer<'a> {
         Some(self.axes?.map(|(axis, _)| self.previous.grid.dims[axis]))
     }
 
-    /// Bounds of the surviving material expressed in the new setup's frame.
-    /// The envelope comes from the live intervals of the three dexel grids.
+    /// Bounds of sampled material expressed in the new setup's frame.
+    /// The live intervals can miss thin remnants. Use [StockSource::proof]
+    /// to bind the continuous solid instead.
     pub fn material_bounds(&self) -> Option<(Point, Point)> {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
@@ -1351,6 +1355,10 @@ fn sweep_on_grid(
     store: Option<&dyn ReplayTileStore>,
 ) -> Result<(SweptStock, Vec<Collision>), SweepError> {
     let compile_started = std::time::Instant::now();
+    let posed = match &input {
+        ReplayInput::Poses(motions, tools) => Some((*motions, *tools)),
+        ReplayInput::Machine(..) => None,
+    };
     let (sweeps, moves) = match input {
         ReplayInput::Machine(program, tools) => {
             let layers = tools
@@ -1412,6 +1420,16 @@ fn sweep_on_grid(
         StockSource::Shape(shape) => Some(*shape),
         StockSource::Transferred(_) | StockSource::Mesh(_) => None,
     };
+    // Explicit poses have a known motion law. Never reconstruct machine
+    // history from sampled sweeps or borrow a prefix with cached rays.
+    let proof = match posed {
+        Some((motions, tools)) => seed::posed(&stock, motions, tools, canceled),
+        None if sweeps.is_empty() && moves.is_empty() => {
+            seed::posed(&stock, &[], &BTreeMap::new(), canceled)
+        }
+        None => None,
+    };
+    check_canceled(canceled)?;
     if let Some((store, key)) = live {
         profile_phase("assembled proof", at);
         check_canceled(canceled)?;
@@ -1421,6 +1439,7 @@ fn sweep_on_grid(
             return Ok((
                 SweptStock {
                     initial_shape,
+                    proof,
                     replay_geometry: Some(names),
                     grid,
                     rays,
@@ -1529,6 +1548,7 @@ fn sweep_on_grid(
     let live = live.filter(|_| collisions.is_empty() && replay_geometry.is_some());
     let result = SweptStock {
         initial_shape,
+        proof,
         replay_geometry,
         grid,
         rays: if live.is_some() {
@@ -2621,13 +2641,15 @@ mod tiles;
 use tiles::TileName;
 pub use tiles::{Checkpoint, CheckpointStore, LiveSweep, ReplayNames, ReplayTile, ReplayTileStore};
 mod engagement;
+pub mod inspect;
 mod machine;
 pub mod mesh;
 pub mod planning;
 mod pose;
+pub mod proof;
 mod query;
-pub mod region;
 mod replay_vec;
+pub mod seed;
 pub use engagement::EngagementIndex;
 pub use machine::{
     CompiledPath, CompiledStore, MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler,

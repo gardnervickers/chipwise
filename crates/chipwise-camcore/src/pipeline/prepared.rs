@@ -525,12 +525,34 @@ enum AuditMode {
     Preview,
 }
 
+// Restrict early termination to an identified geometric failure before
+// any removal. Keep the full audit for invalid input, missing evidence,
+// resource limits, and any failure without a matching command station.
+fn refused_arrival(legs: &[PreparedLeg], failed: usize, error: &PlanError) -> bool {
+    use super::{LinkRefusal, StockMotionFailure};
+    use chipwise_stockview::proof::Reason;
+
+    matches!(error.link_refusal, Some(LinkRefusal::StockMotion {
+        leg: Some((span, 0)),
+        failure: StockMotionFailure::Contact { .. } | StockMotionFailure::Unresolved {
+            component: Some(_),
+            reason: Reason::Boundary | Reason::Contact,
+        },
+    }) if span == failed)
+        && legs.get(..=failed).is_some_and(|prefix| {
+            prefix
+                .iter()
+                .all(|leg| leg.intent != PreparedIntent::Remove)
+        })
+}
+
 impl<'a> Judge<'a> {
     fn new(scope: &'a AuditScope<'a>) -> Self {
         Self {
             scope,
             walk: None,
             motion: MotionHead::new(WalkState {
+                proof: None,
                 successor: None,
                 unswept: 0,
                 whole: scope.incoming.handoff().is_some(),
@@ -574,17 +596,66 @@ impl<'a> Judge<'a> {
         let mut trial = self.motion.fork();
         let mut index = self.motion.end();
         let mut report = PreparedAudit::default();
-        let result = walk.audit(
-            scope,
-            axis,
-            &self.accepted,
-            legs,
-            trial.state_mut(),
-            &mut index,
-            &mut self.run,
-            &mut report,
-            mode,
-        );
+        // Every check is against the incoming head. Certify the original
+        // offer, including whole-path validation, before committing a long
+        // speculative cut behind an approach that may already be refused.
+        let certify = |state: &mut WalkState, failed: &mut Option<usize>| {
+            let path = PreparedStream {
+                op: scope.op.clone(),
+                tool: scope.tool.clone(),
+                axis,
+                legs: legs.to_vec(),
+            }
+            .assemble(scope.op, scope.tool)?;
+            crate::link::certify_offer(
+                &mut state.proof,
+                scope.incoming,
+                scope.assembly,
+                &path,
+                *scope.tolerance,
+                scope.cancellation,
+                failed.insert(0),
+            )
+        };
+        // An assembly failure has no command index. Keep the audit index in that case.
+        let mut failed = None;
+        let early = (mode == AuditMode::Offer && legs[0].intent != PreparedIntent::Remove)
+            .then(|| certify(trial.state_mut(), &mut failed));
+        // A geometric travel refusal stops this trial. Keep scene, machine
+        // and ray checks through that leg, including their same-leg priority.
+        // No truncated trial can publish, even if all those checks succeed.
+        let audit = match (&early, failed) {
+            (Some(Err(error)), Some(k)) if refused_arrival(legs, k, error) => &legs[..=k],
+            _ => legs,
+        };
+        let result = walk
+            .audit(
+                scope,
+                axis,
+                &self.accepted,
+                audit,
+                trial.state_mut(),
+                &mut index,
+                &mut self.run,
+                &mut report,
+                mode,
+            )
+            .and_then(|()| {
+                scope.cancellation.check(scope.op, Stage::Linking)?;
+                let verdict = match early {
+                    Some(result) => result,
+                    None if self.run.collisions.is_empty() => {
+                        certify(trial.state_mut(), &mut failed)
+                    }
+                    None => return Ok(()),
+                };
+                if verdict.is_err()
+                    && let Some(k) = failed
+                {
+                    index = self.motion.end() + k + 1;
+                }
+                verdict
+            });
         self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
         let published = match result {
             Ok(()) => {
@@ -831,6 +902,7 @@ struct Walk<'a> {
 
 #[derive(Clone)]
 struct WalkState {
+    proof: Option<chipwise_stockview::motion::StockMotion>,
     successor: Option<Arc<dyn StockView>>,
     /// Length of the trailing air motion to include in the next commit.
     /// These legs are already stored in the caller's path.
@@ -1255,7 +1327,7 @@ impl Walk<'_> {
                     scope.cancellation,
                 ))?;
             }
-            let travel = leg.intent == PreparedIntent::Travel;
+            let travel = leg.intent != PreparedIntent::Remove;
             if travel {
                 // Assembly refuses circular travel; the column audit is straight.
                 if leg.turn.is_some() {

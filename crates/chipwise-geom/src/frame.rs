@@ -16,6 +16,99 @@ fn normalize_rotation(rotation: DQuat) -> DQuat {
     }
 }
 
+// A signed column records the destination axis (±1 through ±3) of
+// one source axis. No approximate quaternion accompanies these columns.
+// Only literal cardinal inputs can enter this representation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum Rotation {
+    #[serde(rename = "signed_axes")]
+    Cardinal([i8; 3]),
+    #[serde(untagged)]
+    Quaternion(DQuat),
+}
+
+#[inline]
+fn cardinal(v: Vec3) -> Option<i8> {
+    match v.to_array() {
+        [1., 0., 0.] => Some(1),
+        [-1., 0., 0.] => Some(-1),
+        [0., 1., 0.] => Some(2),
+        [0., -1., 0.] => Some(-2),
+        [0., 0., 1.] => Some(3),
+        [0., 0., -1.] => Some(-3),
+        _ => None,
+    }
+}
+
+fn index(axis: i8) -> usize {
+    usize::from(axis.unsigned_abs()) - 1
+}
+
+fn basis(axis: i8) -> Vec3 {
+    let mut v = Vec3::ZERO;
+    v[index(axis)] = f64::from(axis.signum());
+    v
+}
+
+impl Rotation {
+    // Keep the identity's existing representation, including for a product
+    // of signed permutations that returns to the original orientation.
+    fn cardinal(signed_axes: [i8; 3]) -> Self {
+        if signed_axes == [1, 2, 3] {
+            Self::Quaternion(DQuat::IDENTITY)
+        } else {
+            Self::Cardinal(signed_axes)
+        }
+    }
+
+    fn apply(self, v: Vec3) -> Vec3 {
+        match self {
+            Self::Quaternion(q) => q * v,
+            Self::Cardinal(signed_axes) => {
+                let mut result = Vec3::ZERO;
+                for (axis, value) in signed_axes.into_iter().zip(v.to_array()) {
+                    result[index(axis)] = if axis < 0 { -value } else { value };
+                }
+                result
+            }
+        }
+    }
+
+    fn inverse(self) -> Self {
+        match self {
+            Self::Quaternion(q) => Self::Quaternion(q.conjugate()),
+            Self::Cardinal(signed_axes) => {
+                let mut inverse = [0; 3];
+                for (axis, column) in signed_axes.into_iter().zip(1..=3) {
+                    inverse[index(axis)] = column * axis.signum();
+                }
+                Self::Cardinal(inverse)
+            }
+        }
+    }
+
+    fn quaternion(self) -> DQuat {
+        match self {
+            Self::Quaternion(q) => q,
+            Self::Cardinal(signed_axes) => {
+                let [x, y, z] = signed_axes.map(basis);
+                DQuat::from_rotation_axes(x, y, z)
+            }
+        }
+    }
+
+    fn then(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Cardinal(a), Self::Cardinal(b)) => {
+                Self::cardinal(a.map(|axis| axis.signum() * b[index(axis)]))
+            }
+            (Self::Cardinal(_), Self::Quaternion(q)) if q == DQuat::IDENTITY => self,
+            (Self::Quaternion(q), Self::Cardinal(_)) if q == DQuat::IDENTITY => next,
+            _ => Self::Quaternion(normalize_rotation(next.quaternion() * self.quaternion())),
+        }
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -92,6 +185,12 @@ pub type UnitIn<F> = InFrame<F, Unit3>;
 /// source and destination types prevent accidental application in the wrong
 /// frame.
 ///
+/// Literal signed basis frames from [Self::from_axes] retain their exact
+/// permutation under inversion and composition. On the wire, `rotation`
+/// is either a quaternion array or a `signed_axes` object giving the three
+/// signed columns as ±1 (X), ±2 (Y), ±3 (Z). Identity uses the quaternion
+/// form. Composition with a general rotation uses quaternion arithmetic.
+///
 /// ```compile_fail
 /// use chipwise_geom::{Part, Point3, PointIn, Rigid, Vec3, Work, glam::DQuat};
 /// let map = Rigid::<Part, Work>::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap();
@@ -107,7 +206,7 @@ pub type UnitIn<F> = InFrame<F, Unit3>;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Rigid<From: Frame, To: Frame> {
-    rotation: DQuat,
+    rotation: Rotation,
     translation: Vec3,
     #[serde(skip)]
     frames: PhantomData<(From, To)>,
@@ -117,7 +216,7 @@ impl<F: Frame> Rigid<F, F> {
     /// Returns the identity in frame `F`.
     pub const fn identity() -> Self {
         Self {
-            rotation: DQuat::IDENTITY,
+            rotation: Rotation::Quaternion(DQuat::IDENTITY),
             translation: Vec3::ZERO,
             frames: PhantomData,
         }
@@ -151,7 +250,7 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
             });
         }
         Ok(Self {
-            rotation: normalize_rotation(rotation),
+            rotation: Rotation::Quaternion(normalize_rotation(rotation)),
             translation,
             frames: PhantomData,
         })
@@ -177,6 +276,14 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
                 max: f64::MAX,
             });
         }
+        // Test the original inputs, before normalization or projection.
+        // An arbitrarily small off-axis component must miss this branch.
+        if let Some(i) = cardinal(x.get())
+            && let Some(j) = cardinal(y.get())
+            && let Some(k) = cardinal(x.get().cross(y.get()))
+        {
+            return Self::from_cardinal([i, j, k], origin);
+        }
         let x = x.get().normalize();
         let y = y.get().normalize();
         let z = Unit3::new(x.cross(y))
@@ -195,27 +302,51 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
         Self::from_rotation_translation(DQuat::from_rotation_axes(x, y, z), origin)
     }
 
+    fn from_cardinal(axes: [i8; 3], translation: Vec3) -> Result<Self, GeomError> {
+        if !translation.is_finite() {
+            return Err(GeomError::NonFinite {
+                what: "translation",
+            });
+        }
+        Ok(Self {
+            rotation: Rotation::cardinal(axes),
+            translation,
+            frames: PhantomData,
+        })
+    }
+
     /// Rotates a point and translates it into the destination frame.
     pub fn apply_point(&self, point: PointIn<From>) -> PointIn<To> {
-        InFrame::new(self.rotation * point.into_inner() + self.translation)
+        InFrame::new(self.rotation.apply(point.into_inner()) + self.translation)
     }
 
     /// Rotates a vector into the destination frame.
     pub fn apply_vec(&self, vector: VecIn<From>) -> VecIn<To> {
-        InFrame::new(self.rotation * vector.into_inner())
+        InFrame::new(self.rotation.apply(vector.into_inner()))
     }
 
     /// Rotates a unit direction into the destination frame.
     pub fn apply_unit(&self, unit: UnitIn<From>) -> UnitIn<To> {
-        InFrame::new(unit.into_inner().rotated(self.rotation))
+        let unit = unit.into_inner();
+        InFrame::new(match self.rotation {
+            Rotation::Quaternion(q) => unit.rotated(q),
+            Rotation::Cardinal(_) => {
+                let v = self.rotation.apply(unit.get());
+                // An input on the length guard may just cross it when
+                // permutation changes the order of the three additions.
+                Unit3::from_unit(v)
+                    .or_else(|| Unit3::new(v))
+                    .expect("permuted unit")
+            }
+        })
     }
 
     /// Returns the transform in the reverse direction.
     pub fn inverse(&self) -> Rigid<To, From> {
-        let rotation = self.rotation.conjugate();
+        let rotation = self.rotation.inverse();
         Rigid {
             rotation,
-            translation: rotation * -self.translation,
+            translation: rotation.apply(-self.translation),
             frames: PhantomData,
         }
     }
@@ -224,15 +355,39 @@ impl<From: Frame, To: Frame> Rigid<From, To> {
     /// `a` first and `b` second.
     pub fn then<Next: Frame>(self, next: Rigid<To, Next>) -> Rigid<From, Next> {
         Rigid {
-            rotation: normalize_rotation(next.rotation * self.rotation),
-            translation: next.rotation * self.translation + next.translation,
+            rotation: self.rotation.then(next.rotation),
+            translation: next.rotation.apply(self.translation) + next.translation,
             frames: PhantomData,
+        }
+    }
+
+    /// Exact identity of the arithmetic used by this transform within a
+    /// fixed pair of frames. Signed permutations and quaternion rotations
+    /// may produce identical matrices yet round differently on a point.
+    /// This key is for in-memory caches and includes signed zeros.
+    pub fn representation_bits(&self) -> [u64; 8] {
+        let [x, y, z] = self.translation.to_array().map(f64::to_bits);
+        match self.rotation {
+            Rotation::Quaternion(q) => {
+                let [a, b, c, d] = q.to_array().map(f64::to_bits);
+                [0, a, b, c, d, x, y, z]
+            }
+            Rotation::Cardinal(axes) => {
+                let [a, b, c] = axes.map(|axis| u64::from(axis as u8));
+                [1, a, b, c, 0, x, y, z]
+            }
         }
     }
 
     /// Returns the column-major affine matrix for this transform.
     pub fn to_matrix(&self) -> DMat4 {
-        DMat4::from_rotation_translation(self.rotation, self.translation)
+        match self.rotation {
+            Rotation::Quaternion(q) => DMat4::from_rotation_translation(q, self.translation),
+            Rotation::Cardinal(signed_axes) => {
+                let [x, y, z] = signed_axes.map(|axis| basis(axis).extend(0.));
+                DMat4::from_cols(x, y, z, self.translation.extend(1.))
+            }
+        }
     }
 }
 
@@ -241,10 +396,23 @@ impl<'de, From: Frame, To: Frame> Deserialize<'de> for Rigid<From, To> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct TransformData {
-            rotation: DQuat,
+            rotation: Rotation,
             translation: Vec3,
         }
         let data = TransformData::deserialize(deserializer)?;
-        Self::from_rotation_translation(data.rotation, data.translation).map_err(de::Error::custom)
+        match data.rotation {
+            Rotation::Quaternion(q) => Self::from_rotation_translation(q, data.translation),
+            Rotation::Cardinal([i, j, k]) => {
+                if ![i, j, k]
+                    .into_iter()
+                    .all(|axis| (1..=3).contains(&axis.unsigned_abs()))
+                    || basis(i).cross(basis(j)) != basis(k)
+                {
+                    return Err(de::Error::custom("expected a proper signed permutation"));
+                }
+                Self::from_cardinal([i, j, k], data.translation)
+            }
+        }
+        .map_err(de::Error::custom)
     }
 }

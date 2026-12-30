@@ -215,6 +215,7 @@ pub fn sweep_with_cutting_inset(
         cutting_inset_mm,
         None,
         None,
+        None,
     )
 }
 
@@ -237,6 +238,7 @@ pub fn sweep_prepared_with_cutting_inset(
         Some(previous),
         cutting_inset_mm,
         Some(None),
+        None,
         None,
     )
 }
@@ -262,6 +264,7 @@ pub fn sweep_prepared_reusing(
         Some(previous),
         cutting_inset_mm,
         Some(Some(tiles)),
+        None,
         None,
     )
 }
@@ -298,6 +301,50 @@ pub fn sweep_prepared_from(
         cutting_inset_mm,
         Some(tiles),
         Some(audited),
+        None,
+    )
+}
+
+/// Continue a single-assembly path. The ray solver uses its ordinary
+/// approximated layers, while continuous evidence keeps the original
+/// meridian and roles. All moves use T1, including noncutting retraces
+/// whose duplicate ray solve the caller omitted with a missing tool.
+///
+/// `motion_error_mm` gives the [chord, post] displacement bounds in mm,
+/// independent of the meridian approximation. An unbounded error prevents
+/// continuous evidence from being published for this successor.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_assembly(
+    moves: &[PoseMove],
+    shape: StockShape,
+    assembly: &chipwise_cutter::Assembly,
+    settings: Settings,
+    previous: &PlanningStock,
+    motion_error_mm: Option<[f64; 2]>,
+    prepared: bool,
+    tiles: Option<&CutTiles>,
+    audited: Option<&PlanningStock>,
+) -> Result<PlanningSweep, String> {
+    if motion_error_mm
+        .into_iter()
+        .flatten()
+        .any(|error| !error.is_finite() || error < 0.)
+    {
+        return Err("Planning motion error must be finite and nonnegative".into());
+    }
+    let tool = crate::tool::RevolvedTool::from(assembly);
+    let (slabs, bound) = tool.slabs_with_bound().map_err(|e| e.to_string())?;
+    sweep_continuation(
+        moves,
+        shape,
+        None,
+        &BTreeMap::from([(1, slabs)]),
+        settings,
+        Some(previous),
+        motion_error_mm.map(|[chord, post]| chord + bound + post),
+        (prepared || tiles.is_some() || audited.is_some()).then_some(tiles),
+        audited,
+        motion_error_mm.map(|[chord, post]| (&tool, chord + post)),
     )
 }
 
@@ -312,6 +359,7 @@ pub fn mesh_blank(mesh: &PartMesh, settings: Settings) -> Result<PlanningStock, 
         Some(mesh),
         &BTreeMap::new(),
         settings,
+        None,
         None,
         None,
         None,
@@ -333,6 +381,7 @@ fn sweep_continuation(
     prepared: Option<Option<&CutTiles>>,
     // A stock a sparse continuation may take its rays from.
     audited: Option<&PlanningStock>,
+    exact: Option<(&crate::tool::RevolvedTool, f64)>,
 ) -> Result<PlanningSweep, String> {
     if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
         return Err("Planning cutting inset must be finite and nonnegative".into());
@@ -554,6 +603,9 @@ fn sweep_continuation(
         }
     }
     let stock = SweptStock {
+        // Audit adoption changes only rays. Always bind evidence to this
+        // commit's own predecessor, active tools, moves and error bound.
+        proof: super::seed::planning(previous, shape, mesh, moves, slabs, cutting_inset_mm, exact),
         initial_shape: previous
             .map_or_else(|| mesh.is_none().then_some(shape), |old| old.initial_shape),
         replay_geometry: None,
@@ -845,6 +897,12 @@ impl PlanningStock {
             .finish(sim, hash)
     }
 
+    /// Continuous evidence for the original material and full committed
+    /// path, when supplied. Neither grid motion nor an empty grid proves it.
+    pub fn proof(&self) -> Option<&super::proof::Prefix> {
+        self.stock.proof()
+    }
+
     /// Use this snapshot's final material to start an independent replay.
     pub fn simulation_transfer(&self, new_to_previous: Transform) -> Option<StockTransfer<'_>> {
         StockTransfer::new(&self.stock, new_to_previous)
@@ -873,6 +931,9 @@ impl PlanningStock {
     /// return skips the allocation's children, which are already accounted
     /// for by another owner.
     pub fn visit_shared_allocations(&self, visit: &mut impl FnMut(usize, usize) -> bool) {
+        if let Some(proof) = self.proof() {
+            proof.visit_shared_allocations(visit);
+        }
         self.stock.sweeps.visit_shared(visit, |_, _| {});
         self.stock.moves.visit_shared(visit, |_, _| {});
         for grid in &self.stock.rays {
@@ -925,20 +986,21 @@ impl PlanningStock {
             })
     }
 
+    /// No sampled material remains. Sub-cell features can still be present.
     pub fn is_empty(&self) -> bool {
         self.sparse_remaining
             .as_ref()
             .map_or_else(|| self.remaining_mm3() == 0.0, |summary| summary.is_empty())
     }
 
-    /// The least and greatest `direction · p` over the material, or `None`
-    /// when none is left, read from the rays without contouring them.
+    /// The least and greatest `direction · p` over sampled material, or
+    /// `None` when no rays survive. Use [Self::proof] for continuous stock.
     ///
     /// A point's vote needs an uncut interval on at least one of its rays,
     /// and each ray speaks for its cell's cross-section. So every point of
-    /// material lies in a box spanned by a cell's cross-section and the
+    /// voted material lies in a box spanned by a cell's cross-section and the
     /// envelope of its ray's uncut intervals. The answer covers all those
-    /// boxes: it is never narrower than the material. It is wider than the
+    /// boxes. It is never narrower than the voted model. It is wider than the
     /// contoured boundary by up to a cell's cross-section, and wherever one
     /// ray keeps material that the votes of its cell remove.
     pub fn material_extent(&self, direction: Point) -> Option<[f64; 2]> {
@@ -1045,6 +1107,7 @@ impl PlanningStock {
         Some((min, max))
     }
 
+    /// Sampled material vote. It can miss stock between rays.
     #[inline]
     pub fn contains(&self, point: Point, time: f64) -> bool {
         if time != f64::INFINITY {
@@ -1307,7 +1370,8 @@ impl PlanningStock {
         })
     }
 
-    /// Certify that the open box has no material. For a rectangular blank,
+    /// Test whether the open box is empty in the ray-vote model. This
+    /// cannot certify continuous clearance. For a rectangular blank,
     /// two projections without an uncut interval prove two removed votes
     /// everywhere in the query. For other blanks, where absent votes can
     /// coexist with removed votes, check all three projections.

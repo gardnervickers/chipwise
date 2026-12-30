@@ -238,21 +238,26 @@ fn controller_blend_reuse_follows_the_rounding_chord_across_feed_edits() {
     let machine = bare_xyz();
     let memo = product::BlendMemo::default();
     let check = |feed| rounded_link(&machine, Some(&memo), -3.5, feed);
-    // At 1000 mm/s² the 90° setback grows from 0.729 to 0.9 mm.
-    // The cutter reaches the corner when (1.4 - setback) / sqrt(2) <= 0.4.
-    assert!(check(1620.).is_empty());
+    // At 1000 mm/s² the 90° setback grows from 0.336 to 0.729
+    // and 0.9 mm. The cutter reaches the raw corner at (2,1.58)
+    // when (0.92 - setback) / sqrt(2) <= 0.4. The middle case
+    // clears the part at (1.8,1.3) but enters the original stock.
+    assert!(check(1100.).is_empty());
+    let stock_only = check(1620.);
+    assert_eq!(stock_only.len(), 1);
+    assert_eq!(stock_only, rounded_link(&machine, None, -3.5, 1620.));
     let blocked = check(1800.);
     assert_eq!(blocked.len(), 1);
     assert_eq!(blocked, rounded_link(&machine, None, -3.5, 1800.));
-    assert_eq!(memo.counts(), (0, 2));
-    assert!(check(1620.).is_empty());
-    assert_eq!(memo.counts(), (1, 2));
+    assert_eq!(memo.counts(), (0, 3));
+    assert!(check(1100.).is_empty());
+    assert_eq!(memo.counts(), (1, 3));
 
     // Both higher feeds reach the same half-leg limit of 3 mm.
     let fast = check(6000.);
     assert_eq!(fast.len(), 1);
     assert_eq!(check(5400.), fast);
-    assert_eq!(memo.counts(), (2, 3));
+    assert_eq!(memo.counts(), (2, 4));
 }
 
 #[test]
@@ -461,4 +466,114 @@ fn controller_rounding_with_machine_bodies_reports_the_missing_sweep() {
         warning.reason,
         "corner sweeps do not include the configured machine bodies"
     );
+}
+
+#[test]
+fn bounded_corner_clearance_follows_the_lowered_prefix_even_on_a_memo_hit() {
+    use chipwise_kinematics::TcpMotion;
+    use chipwise_toolpath::Feed;
+    let mut machine = bare_xyz();
+    machine.set_controller_blend(chipwise_tools::ControllerBlend::Tolerance(0.31));
+    let memo = product::BlendMemo::default();
+    let check = |memo: Option<&product::BlendMemo>, z: f64, after: bool| {
+        certify_moves(
+            &machine,
+            None,
+            |opts| opts.path_mode = None,
+            memo,
+            |lowered| {
+                let template = lowered.moves().next().unwrap().clone();
+                let line = |kind, from, to| {
+                    let mut m = template.clone();
+                    m.motion = TcpMotion::Linear;
+                    m.feed = Feed::PerMinute(1620.);
+                    m.semantic = kind;
+                    m.from = from;
+                    m.to = to;
+                    m.tag = None;
+                    LoweredItem::Move(m)
+                };
+                // Three straight cuts have no corner, hence do not change
+                // the original-blank memo key. The middle one crosses above
+                // the part, covering 0.97 <= Y <= 1.77 at and above its floor.
+                let pass = |x| [x, 1.37, z, 0., 0., 0.];
+                let sweep = [(-4., -3.), (-3., 3.), (3., 4.)]
+                    .map(|(a, b)| line(MoveKind::Cut, pass(a), pass(b)));
+                // The diagonal from (1.771,2) to (2.5,1.271) at Z1.45.
+                // Every point of its 0.4 mm sweep inside the blank has
+                // Y >= 3.771 - 2 - sqrt(2)*0.4 > 1.20 and Y <= 1.58.
+                let bend = |x, y| [x, y, 1.45, 0., 0., 0.];
+                let corner = [
+                    line(MoveKind::Link, bend(-3.5, 2.), bend(2.5, 2.)),
+                    line(MoveKind::Link, bend(2.5, 2.), bend(2.5, -4.)),
+                ];
+                lowered.items = if after {
+                    corner.into_iter().chain(sweep).collect()
+                } else {
+                    sweep.into_iter().chain(corner).collect()
+                };
+            },
+        )
+        .unchecked_blends
+    };
+    for (z, after, blocked) in [
+        (1.34, false, false),
+        (1.34, true, true),
+        // Nominally coplanar. A controller displacement into the
+        // floor is still possible, even though the XY footprint fits.
+        (1.45, false, true),
+        (1.50, false, true),
+        (1.34, false, false),
+    ] {
+        let warm = check(Some(&memo), z, after);
+        assert_eq!(warm, check(None, z, after));
+        assert_eq!(warm.len(), usize::from(blocked), "z={z} after={after}");
+    }
+    assert_eq!(memo.counts(), (4, 1));
+}
+
+#[test]
+fn a_bounded_fed_flat_exit_must_stay_in_the_cutting_envelope() {
+    use chipwise_kinematics::TcpMotion;
+    use chipwise_toolpath::Feed;
+    let mut machine = bare_xyz();
+    machine.set_controller_blend(chipwise_tools::ControllerBlend::Tolerance(0.05));
+    let memo = product::BlendMemo::default();
+    let check = |rapid: bool, lateral: f64, z: f64, kind: MoveKind| {
+        certify_moves(
+            &machine,
+            None,
+            |opts| opts.path_mode = None,
+            Some(&memo),
+            |lowered| {
+                let mut approach = lowered.moves().next().unwrap().clone();
+                approach.tag = None;
+                approach.motion = TcpMotion::Linear;
+                approach.from = [2.3, 3., z, 0., 0., 0.];
+                approach.to = [2.3, 0., z, 0., 0., 0.];
+                approach.semantic = MoveKind::Cut;
+                approach.feed = Feed::PerMinute(1200.);
+                let mut lift = approach.clone();
+                lift.from = approach.to;
+                lift.to = [2.3 + lateral, 0., 4., 0., 0., 0.];
+                lift.semantic = kind;
+                if rapid {
+                    lift.motion = TcpMotion::Rapid;
+                    lift.feed = Feed::Rapid;
+                }
+                lowered.items = vec![LoweredItem::Move(approach), LoweredItem::Move(lift)];
+            },
+        )
+        .unchecked_blends
+    };
+    // X2.3 minus radius 0.4 reaches the allowance at X2, clear
+    // of the target at X1.8. A raised cylinder still moving along
+    // the original cut stays in that volume.
+    assert!(check(false, 0., 1., MoveKind::Retract).is_empty());
+    assert_eq!(check(true, 0., 1., MoveKind::Retract).len(), 1);
+    assert_eq!(check(false, -0.05, 1., MoveKind::Retract).len(), 1);
+    assert_eq!(check(false, 0., 1., MoveKind::Link).len(), 1);
+    // With the flutes below the top of the blank the body can reach it.
+    assert_eq!(check(false, 0., -1.2, MoveKind::Retract).len(), 1);
+    assert!(check(false, 0., 1., MoveKind::Retract).is_empty());
 }

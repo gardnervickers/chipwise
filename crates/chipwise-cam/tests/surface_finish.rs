@@ -67,6 +67,49 @@ fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
             serde_json::from_value(json!({"stepover_mm": 4.0})).unwrap(),
         )
         .unwrap();
+    // The stock top is at Z26. The 18 mm flute reaches within 0.001 mm
+    // of that surface at the bracket edge, less than the path's chord
+    // tolerance. Keep this as a blocked setup. The silhouette itself
+    // can be exercised with the same ball diameter and longer flutes.
+    assert_eq!(job.stock.bounds(part.bbox).unwrap().max[2], 26.);
+    let short = Planner::default().plan_preview(&part, job.clone()).unwrap();
+    let blocked = short
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(blocked["status"], "refused", "{blocked:?}");
+    assert_eq!(
+        blocked["diagnostic"]["stockComponent"], "shank",
+        "{blocked:?}"
+    );
+    assert_eq!(
+        blocked["diagnostic"]["code"], "stock_clearance",
+        "{blocked:?}"
+    );
+
+    assert_eq!(
+        blocked["diagnostic"]["stockOutcome"], "unresolved",
+        "{blocked:?}"
+    );
+    assert_eq!(
+        blocked["diagnostic"]["stockReason"], "precision",
+        "{blocked:?}"
+    );
+
+    job.tool_library.tools.push(json!({
+        "id":"long-ball6", "name":"6 mm long-reach ball end mill", "number":64,
+        "type":"ball_mill", "diameter":6.0, "flute_length":30.0, "shank_diameter":6.0,
+        "overall_length":75.0, "stickout":35.0, "flutes":2, "tool_material":"carbide",
+        "holder_length":35.0, "holder_diameter":20.0,
+    }));
+    job.operations
+        .iter_mut()
+        .find(|op| op.id == id.as_str())
+        .unwrap()
+        .overrides
+        .insert("tool".into(), json!("long-ball6"));
+
     // On this wide-row finish, continuing the picked faces over the bores
     // lets the cutter reach every row. Keep testing the interrupted case too.
     let continuous = Planner::default().plan_preview(&part, job.clone()).unwrap();

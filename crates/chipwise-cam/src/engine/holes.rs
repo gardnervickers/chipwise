@@ -930,6 +930,13 @@ fn short_through_hole_readouts(short: &[(Hole, f64)], setup: &Value) -> Vec<Valu
 pub(crate) fn hole_notes(notes: &[HoleNote]) -> Value {
     Value::Array(notes.iter().map(|note| match note {
         HoleNote::AxisMismatch { mouth } => json!({"kind":"axis_mismatch", "location":mouth.to_array(), "message":"Hole axis requires a different setup."}),
+        HoleNote::WithinTolerance { mouth, tolerance_mm, edge_mm } => {
+            let mut message = format!("No further machining is required at the requested {tolerance_mm} mm tolerance.");
+            if *edge_mm > 0. {
+                message.push_str(&format!(" The wall allowance for this check is {edge_mm} mm."));
+            }
+            json!({"kind":"within_tolerance", "location":mouth.to_array(), "tolerance_mm":tolerance_mm, "edge_mm":edge_mm, "message":message})
+        }
         HoleNote::AlreadyCleared { mouth } => json!({"kind":"already_cleared", "location":mouth.to_array(), "message":"Incoming stock is already clear at this hole."}),
     }).collect())
 }

@@ -320,9 +320,9 @@ fn entity_kinds() -> Value {
         },
         "job": {
             "label": "Job",
-            "summary": "Stock accuracy {stockAccuracy}",
+            "summary": "Stock grid {stockAccuracy}",
             "fields": [
-                with(field("stockAccuracy","Stock accuracy","choice","simulation.accuracy",settings("simulation.accuracy")), json!({"scope":"job",
+                with(field("stockAccuracy","Stock grid","choice","simulation.accuracy",settings("simulation.accuracy")), json!({"scope":"job",
                     "default":"normal",
                     "choices":choices(&[("normal","Normal"),("fine","Fine"),("finest","Finest"),("custom","Custom")])})),
             ],

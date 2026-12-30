@@ -87,6 +87,7 @@ pub(crate) fn plan_from(
     let out =
         chipwise_adaptive::plan_from_opening(&input, entry_error, opening, cancelled, seconds)?;
     let mut passes = Vec::new();
+    let mut lead_ins = Vec::new();
     let mut links = Vec::new();
     let mut pending = None;
     let mut entries = Vec::new();
@@ -101,6 +102,7 @@ pub(crate) fn plan_from(
                 cleared.extend(continuous_sweep(path, radius, cancelled)?);
                 links.push(pending.take());
                 passes.push(motion.points);
+                lead_ins.push(motion.lead_ins);
             }
             chipwise_adaptive::Kind::Helix => {
                 let orbit: Path64 = motion.points.iter().copied().map(scaled).collect();
@@ -185,6 +187,7 @@ pub(crate) fn plan_from(
     }
     Ok(LevelPlan {
         passes,
+        lead_ins,
         entries,
         proposed: links,
         gaps,

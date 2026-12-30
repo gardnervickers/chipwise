@@ -179,10 +179,11 @@ impl Kinematics for RotaryChain {
         let [x, y, z, ..] = joints;
         let mut tip = add([x, y, z], offset);
         for (axis, index) in self.stages().take(self.table_count).rev() {
-            let undo = (-axis.sign * (joints[index] % TURN)).to_radians();
+            let undo = -axis.sign * (joints[index] % TURN);
             if undo != 0.0 {
                 // Use one deterministic rotation for both the point and the vector.
-                let (sin, cos) = chipwise_trig::sin_cos(undo);
+                let (sin, cos) =
+                    quadrant(undo).unwrap_or_else(|| chipwise_trig::sin_cos(undo.to_radians()));
                 let unrotate = |v| math::rotate_with(v, axis.axis, sin, cos);
                 tip = add(axis.center, unrotate(sub(tip, axis.center)));
                 direction = unrotate(direction);
@@ -298,12 +299,27 @@ impl RotaryChain {
     }
 }
 
+/// Sine and cosine of a nonzero exact quarter turn or half turn.
+/// Match the signed remainder in commanded degrees, before conversion to
+/// radians. Adding 360 to a negative remainder can erase a real tilt.
+/// Apply Rodrigues' formula about the actual axis, including oblique ones.
+fn quadrant(remainder: f64) -> Option<(f64, f64)> {
+    match remainder {
+        90.0 | -270.0 => Some((1.0, 0.0)),
+        -90.0 | 270.0 => Some((-1.0, 0.0)),
+        180.0 | -180.0 => Some((0.0, -1.0)),
+        _ => None,
+    }
+}
+
 pub(super) fn orient(vector: Point, axis: &RotaryAxis, degrees: f64) -> Point {
-    let theta = (axis.sign * (degrees % TURN)).to_radians();
-    if theta == 0.0 {
+    let turn = axis.sign * (degrees % TURN);
+    if turn == 0.0 {
         vector
+    } else if let Some((sin, cos)) = quadrant(turn) {
+        math::rotate_with(vector, axis.axis, sin, cos)
     } else {
-        rotate(vector, axis.axis, theta)
+        rotate(vector, axis.axis, turn.to_radians())
     }
 }
 

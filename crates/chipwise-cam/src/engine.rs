@@ -504,6 +504,11 @@ pub struct PlannedOperation {
     /// Contacts and unresolved sweeps on the complete preview path, before lowering.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) collisions: Vec<chipwise_camcore::pipeline::PathCollision>,
+    /// Proven overlap on the fully published motion. This witness is inside
+    /// both bodies, not necessarily at a tip station on the commanded path.
+    /// Publication must establish it again, including for restored paths.
+    #[serde(skip)]
+    pub(crate) publication_contact: Option<Box<chipwise_finding::Finding>>,
     /// The path was kept around collisions the operation would otherwise
     /// refuse. Each trimmed stretch is an error that blocks posting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -585,6 +590,13 @@ impl PlannedOperation {
             readouts: Value::Null,
             notes: Vec::new(),
         })
+    }
+
+    /// Record proposed cuts omitted after trying the available routes.
+    /// Their evidence belongs to the rejected motion, not a retained span.
+    pub fn with_omissions(mut self, omitted: Vec<chipwise_camcore::pipeline::OmittedCut>) -> Self {
+        self.omitted.extend(omitted);
+        self
     }
 
     /// Present a strategy decision on this generated operation.

@@ -162,7 +162,7 @@ pub(crate) fn rect_key(rect: Aabb2) -> impl Iterator<Item = u64> {
 }
 
 pub(crate) fn frame_key(frame: &PlaneFrame) -> Key {
-    bits(frame.to_matrix().to_cols_array()).collect()
+    frame.representation_bits().to_vec()
 }
 
 pub(crate) fn lift(frame: &PlaneFrame, point: Point2) -> Point3 {
@@ -422,6 +422,58 @@ pub(crate) fn geometry(error: impl std::fmt::Display) -> StockError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_matrices_can_sample_different_material() {
+        use crate::{AnalyticStock, StockBlank};
+        use chipwise_geom::{Aabb3, glam::DQuat};
+
+        // The same cyclic permutation, evaluated via two different
+        // formulas. Quaternion rotation cancels the small Z coordinate
+        // between two terms of magnitude 64 mm.
+        let exact = PlaneFrame::from_axes(Point3::ZERO, Unit3::Y, Unit3::Z, 0.).unwrap();
+        let ordinary = PlaneFrame::from_rotation_translation(
+            DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5),
+            Point3::ZERO,
+        )
+        .unwrap();
+        assert_eq!(exact.to_matrix(), ordinary.to_matrix());
+        let h = f64::EPSILON;
+        let grid = Grid2::new(
+            Aabb2 {
+                min: Point2::new(127., 0.),
+                max: Point2::new(129., 2. * h),
+            },
+            [1, 1],
+        )
+        .unwrap();
+        assert_eq!(lift(&exact, grid.at(0)).z, h);
+        assert_eq!(lift(&ordinary, grid.at(0)).z, 0.);
+        let source = || {
+            AnalyticStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::new(-1., 127., h / 2.),
+                    max: Point3::new(1., 129., 1.),
+                }),
+                0.01,
+            )
+            .unwrap()
+        };
+        let a = heightfield(&source(), &exact, grid).unwrap();
+        let b = heightfield(&source(), &ordinary, grid).unwrap();
+        assert_eq!(a.heights_mm, [Some(1.)]);
+        assert_eq!(b.heights_mm, [None]);
+        for order in [[exact, ordinary], [ordinary, exact]] {
+            let stock = source();
+            for frame in order {
+                let result = heightfield(&stock, &frame, grid).unwrap();
+                let expected = if frame == exact { &a } else { &b };
+                assert_eq!(result.heights_mm, expected.heights_mm);
+                let again = heightfield(&stock, &frame, grid).unwrap();
+                assert!(Arc::ptr_eq(&result, &again));
+            }
+        }
+    }
 
     /// A field whose height at a centre is a fixed function of its bits,
     /// with holes, read through windows as a stock would give them.

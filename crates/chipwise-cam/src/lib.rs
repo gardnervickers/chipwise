@@ -433,6 +433,8 @@ fn planning_finding(
     Some(finding)
 }
 
+const STOCK_COLLISION_OMISSION: &str = "Simulation shows this cut. Because it collides with stock, later toolpaths ignore its stock removal.";
+
 /// Merge a batch of contacts in encounter order. A planning check and
 /// the stock replay may report the same station with different wording.
 fn retain_contacts(
@@ -2122,6 +2124,7 @@ fn plan_job(
             let mut adaptive_gaps = Vec::new();
             let mut contacts = Vec::new();
             let mut no_material = false;
+            let mut hole_tolerance = None;
             let mut lengthened_operation = None;
             let planned = match registry.planner_for(operation) {
                 _ if operation.enabled && refused_inputs => {
@@ -2367,21 +2370,31 @@ fn plan_job(
                                 }
                                 // The contacts kept on the path, on the spans
                                 // it is published with.
+                                if result.publication_contact.is_some() {
+                                    outcome["stockOmission"] = json!(STOCK_COLLISION_OMISSION);
+                                }
                                 retain_contacts(
                                     &mut contacts,
-                                    result.collisions.iter().map(|hit| hit.finding()),
+                                    result
+                                        .collisions
+                                        .iter()
+                                        .map(|hit| hit.finding())
+                                        .chain(result.publication_contact.as_deref().cloned()),
                                     &setup_id,
                                     &id,
                                 );
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
+                                use chipwise_ops_prismatic::holes::HoleNote;
                                 no_material = !result.hole_notes.is_empty()
-                                    && result.hole_notes.iter().all(|note| {
-                                        matches!(
-                                            note,
-                                            chipwise_ops_prismatic::holes::HoleNote::AlreadyCleared { .. }
-                                        )
+                                    && result.hole_notes.iter().all(|note| match note {
+                                        HoleNote::AxisMismatch { .. } => false,
+                                        HoleNote::AlreadyCleared { .. } => true,
+                                        HoleNote::WithinTolerance { tolerance_mm, .. } => {
+                                            hole_tolerance = Some(*tolerance_mm);
+                                            true
+                                        }
                                     });
                                 outcome["reason"] = if operation.kind == OpKind::EdgeChamfer {
                                     outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
@@ -2493,8 +2506,15 @@ fn plan_job(
                 job.operations[operation_index] = operation;
             }
             if no_material {
-                outcome["reason"] = json!("No material remaining.");
                 outcome["diagnostic"] = json!({"code":"no_material_remaining","stage":"Stock"});
+                if let Some(tolerance) = hole_tolerance {
+                    outcome["reason"] = json!("Remaining stock is within the requested tolerance.");
+                    outcome["diagnostic"]["detail"] = json!(format!(
+                        "No further machining is required at the requested {tolerance} mm tolerance."
+                    ));
+                } else {
+                    outcome["reason"] = json!("No material remaining.");
+                }
             }
             let operation = &mut job.operations[operation_index];
             // Stock an adaptive leaves is reported once, by verification, as
@@ -2789,9 +2809,7 @@ fn plan_job(
             .expect("stock producer has an outcome");
         let error = match failure {
             engine::stock::SweepFailure::Contacts(contacts) => {
-                outcome.value["stockOmission"] = json!(
-                    "Simulation shows this cut. Because it collides with stock, later toolpaths ignore its stock removal."
-                );
+                outcome.value["stockOmission"] = json!(STOCK_COLLISION_OMISSION);
                 // The replay ran the published path, so each contact names
                 // one of its moves.
                 let path = programs

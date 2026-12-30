@@ -13,6 +13,7 @@ use std::{
 };
 
 use axum::http::StatusCode;
+use chipwise::replay::StockInspector;
 use chipwise_cam::{
     CancellationToken, Part, PlanBuilt, PlanProgress, Planned, Planner, engine::NextRegistry,
 };
@@ -87,6 +88,8 @@ pub(crate) struct App {
     /// Playback work has its own lane, so the view never queues behind a
     /// verification that holds the verifier.
     players: Arc<Semaphore>,
+    inspections: Arc<Semaphore>,
+    retained_inspection: Arc<Mutex<RetainedInspection>>,
     simulations: Arc<Mutex<SimulationCache>>,
     pub(crate) event_log: Option<Arc<EventLog>>,
 }
@@ -164,6 +167,7 @@ enum VerificationStatus {
 
 #[derive(Clone)]
 pub(crate) struct VerificationRun {
+    id: Uuid,
     canceled: Arc<AtomicBool>,
     status: watch::Sender<VerificationStatus>,
 }
@@ -172,13 +176,18 @@ impl Default for VerificationRun {
     fn default() -> Self {
         Self {
             canceled: Arc::default(),
+            id: Uuid::new_v4(),
             status: watch::channel(VerificationStatus::Pending).0,
         }
     }
 }
 
 impl VerificationRun {
-    fn is_current(&self) -> bool {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
         !self.canceled.load(Ordering::Relaxed)
     }
 
@@ -200,6 +209,38 @@ impl VerificationRun {
         let _ = status
             .wait_for(|status| *status != VerificationStatus::Pending)
             .await;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RetainedInspection {
+    scope: Option<(String, u64, Uuid, [u8; 32])>,
+    inspector: StockInspector,
+}
+
+impl RetainedInspection {
+    pub(crate) fn for_cursor(
+        &mut self,
+        job: String,
+        rev: u64,
+        run: Uuid,
+        cursor: [u8; 32],
+    ) -> &mut StockInspector {
+        let scope = (job, rev, run, cursor);
+        if self.scope.as_ref() != Some(&scope) {
+            self.inspector = StockInspector::default();
+            self.scope = Some(scope);
+        }
+        &mut self.inspector
+    }
+}
+
+#[derive(Default)]
+struct InspectionCancel(Arc<AtomicBool>);
+
+impl Drop for InspectionCancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -245,6 +286,44 @@ impl App {
         self.run_lane_work(&self.players, run, work).await
     }
 
+    /// Explicit measurements use their own lane. A disconnected request or
+    /// superseded job stops its worker, which holds the permit until it exits.
+    pub(crate) async fn run_inspection_work<T: Send + 'static>(
+        &self,
+        run: &VerificationRun,
+        work: impl FnOnce(&mut RetainedInspection, &AtomicBool) -> T + Send + 'static,
+    ) -> Result<Option<T>, JoinError> {
+        let Some(permit) = self.simulation_permit(&self.inspections, run).await else {
+            return Ok(None);
+        };
+        let cancel = InspectionCancel::default();
+        let canceled = cancel.0.clone();
+        let retained = self.retained_inspection.clone();
+        let active_run = run.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if canceled.load(Ordering::Relaxed) || !active_run.is_current() {
+                return None;
+            }
+            // The inspection permit owns the slot. Take it out so neither
+            // a plan edit nor request cancellation needs a cache lock.
+            let mut slot = std::mem::take(&mut *retained.lock().expect("inspection slot"));
+            let result = work(&mut slot, &canceled);
+            if canceled.load(Ordering::Relaxed) || !active_run.is_current() {
+                return None;
+            }
+            *retained.lock().expect("inspection slot") = slot;
+            Some(result)
+        });
+        let result = tokio::select! {
+            biased;
+            _ = run.superseded() => Ok(None),
+            result = worker => result,
+        };
+        drop(cancel);
+        result
+    }
+
     /// Keep the permit through an HTTP disconnect and release it immediately
     /// when a newer revision supersedes the blocking work.
     async fn run_lane_work<T: Send + 'static>(
@@ -285,6 +364,7 @@ impl App {
             .active
             .get(&key)
             .and_then(Weak::upgrade)
+            .filter(|simulations| simulations.belongs_to(&run.canceled))
             .unwrap_or_else(|| {
                 let mut simulations =
                     Simulations::new(run.canceled.clone(), self.replay_memo.clone());
@@ -387,6 +467,8 @@ impl App {
             verifiers: Arc::new(Semaphore::new(1)),
             replay_memo: Arc::default(),
             players: Arc::new(Semaphore::new(1)),
+            inspections: Arc::new(Semaphore::new(1)),
+            retained_inspection: Arc::default(),
             simulations: Arc::default(),
             event_log,
         }))
@@ -2141,6 +2223,10 @@ impl JobState {
                 json!(presentation::motion_message(error).unwrap_or(error));
         }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
+        snapshot["stockState"] = json!(
+            self.current_plan()
+                .map(|_| self.verification_run.id().to_string())
+        );
         snapshot["planning"] = json!(self.working);
         // A plan that failed: its error, and the operation and setup it was
         // planning, so the page says what went wrong where.
@@ -4324,6 +4410,210 @@ mod tests {
         finish.send(()).unwrap();
         worker_done.await.unwrap();
         drop(current);
+    }
+
+    #[tokio::test]
+    async fn inspection_reuses_one_exact_cursor_and_retires_it_across_sources() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, Some("off".into())).unwrap();
+        let step = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = chipwise_cam::analyse_step(step).unwrap();
+        let mut draft = crate::authored::draft("inspection-cube.step", &part, false);
+        draft
+            .engine
+            .operations
+            .retain(|op| op.kind == chipwise_cam::spec::OpKind::Facing);
+        let [face] = draft.engine.operations.as_mut_slice() else {
+            panic!("expected one facing operation");
+        };
+        let settings = &mut draft.ops.entry(face.id.clone()).or_default().params;
+        settings.insert("stepover".into(), json!(0.2));
+        settings.insert("pattern".into(), json!("parallel"));
+        settings.insert("cutDirection".into(), json!("climb"));
+        let job = app.reopen(draft, Some(step.to_vec())).unwrap();
+        let run = job.lock().unwrap().verification_run();
+        tokio::time::timeout(Duration::from_secs(30), run.wait_for_report())
+            .await
+            .unwrap();
+
+        let router = crate::api::router_for(app.clone());
+        let request = |method, uri: String, body: Value, expected| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .header("host", "127.0.0.1:8737")
+                            .header("content-type", "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 16 << 20).await.unwrap();
+                assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+        let manifest = |job: &Session| {
+            request(
+                "GET",
+                format!("/api/jobs/{}/sim?resolution=32", job.id),
+                Value::Null,
+                StatusCode::OK,
+            )
+        };
+        let measure = |job: &Session,
+                       manifest: &Value,
+                       cursor: &Value,
+                       generation,
+                       point: [f64; 3],
+                       expected| {
+            request(
+                "POST",
+                format!("/api/jobs/{}/sim/inspect", job.id),
+                json!({
+                    "rev": manifest["rev"], "state": manifest["stockState"], "setup": manifest["setup"],
+                    "cursor": cursor, "generation": generation, "query": {"kind":"point", "point":point},
+                }),
+                expected,
+            )
+        };
+        let observation = || {
+            let retained = app.retained_inspection.lock().unwrap();
+            (
+                retained.inspector.retained_bytes(),
+                retained.inspector.skipped_moves(),
+            )
+        };
+        let initial = manifest(&job).await;
+        let end = initial["segments"]["count"].as_u64().unwrap() - 1;
+        assert!(
+            end >= 128,
+            "need enough real moves to build a range index, got {}",
+            end + 1
+        );
+        let planned = |index| json!({"source":"planned", "index":index, "progress":1});
+        let last = planned(end);
+        let first = [6., 6., -0.5];
+        let second = [60., 60., -0.5];
+        let ok = StatusCode::OK;
+
+        let cold = measure(&job, &initial, &last, 11, first, ok).await;
+        assert_eq!(cold["generation"], 11);
+        let (bytes, skipped) = observation();
+        assert!(bytes > 0);
+        assert_eq!(skipped, 0);
+        let hot = measure(&job, &initial, &last, 12, second, ok).await;
+        assert_eq!(hot["generation"], 12);
+        assert!(
+            observation().1 > 0,
+            "changed point must use spatially disjoint ranges"
+        );
+
+        let preview = app.open_preview(&job, 1).unwrap();
+        let sibling = manifest(&preview).await;
+        assert_eq!(initial["rev"], sibling["rev"]);
+        assert_ne!(initial["stockState"], sibling["stockState"]);
+        measure(&preview, &initial, &last, 13, second, StatusCode::CONFLICT).await;
+        assert!(observation().1 > 0, "rejected scope must not take the slot");
+        let sibling_cold = measure(&preview, &sibling, &last, 14, second, ok).await;
+        assert_eq!(sibling_cold["result"], hot["result"]);
+        assert_eq!(observation().1, 0, "same-plan sibling must start cold");
+
+        let earlier = planned(end - 1);
+        measure(&job, &initial, &earlier, 15, second, ok).await;
+        assert_eq!(observation().1, 0);
+        measure(&job, &initial, &earlier, 16, second, ok).await;
+        assert!(observation().1 > 0);
+        let decoded = json!({"source":"decodedEnd","program":initial["decodedStockProgram"]});
+        assert!(decoded["program"].is_string());
+        measure(&job, &initial, &decoded, 17, second, ok).await;
+        assert_eq!(
+            observation().1,
+            0,
+            "decoded end cannot borrow a planned cursor"
+        );
+        measure(&job, &initial, &decoded, 18, second, ok).await;
+        assert!(observation().1 > 0);
+
+        {
+            let mut state = job.lock().unwrap();
+            let draft = state.draft.clone();
+            job.begin_revision(&mut state, draft, 2);
+        }
+        measure(&job, &initial, &decoded, 19, second, StatusCode::CONFLICT).await;
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_inspection_request_stops_its_worker_and_releases_the_lane() {
+        use std::io::Write;
+        let app = App::open_with_registry(None, None).unwrap();
+        let run = VerificationRun::default();
+        let (started, running) = oneshot::channel();
+        let (stopped, finished) = oneshot::channel();
+        let observers = Arc::new(Mutex::new(Some((started, stopped))));
+        let worker_app = app.clone();
+        let worker_run = run.clone();
+        let routes = axum::Router::new().route(
+            "/inspect",
+            axum::routing::post(move || async move {
+                let (started, stopped) = observers.lock().unwrap().take().unwrap();
+                let id = worker_run.id();
+                worker_app
+                    .run_inspection_work(&worker_run, move |retained, canceled| {
+                        let _ = retained.for_cursor("disconnected".into(), 1, id, [0; 32]);
+                        started.send(()).unwrap();
+                        let deadline = Instant::now() + Duration::from_secs(3);
+                        while !canceled.load(Ordering::Relaxed) {
+                            assert!(Instant::now() < deadline, "inspection token did not cancel");
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        stopped.send(()).unwrap();
+                    })
+                    .await
+                    .unwrap();
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+        client
+            .write_all(b"POST /inspect HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        let wait = Duration::from_secs(5);
+        tokio::time::timeout(wait, running).await.unwrap().unwrap();
+        drop(client);
+        tokio::time::timeout(wait, finished).await.unwrap().unwrap();
+        let retry = tokio::time::timeout(
+            wait,
+            app.run_inspection_work(&run, |retained, canceled| {
+                assert!(
+                    retained.scope.is_none(),
+                    "a canceled request must retire its scope"
+                );
+                assert!(!canceled.load(Ordering::Relaxed));
+                42
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(retry, Some(42));
+        assert!(
+            run.is_current(),
+            "dismissing a check leaves the playback alive"
+        );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 
     #[test]

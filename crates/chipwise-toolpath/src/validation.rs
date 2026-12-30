@@ -400,6 +400,27 @@ impl Validator {
                     self.curve(&motion.curve);
                     self.feed(motion.feed, Some(motion.kind));
                     self.tag(&motion.tag);
+                    if let Some(rise) = motion.tag.axial_rise.as_ref()
+                        && (wear || rise.distance(motion, *axis).is_none())
+                    {
+                        self.error(
+                            ValidationCode::InvalidCurve,
+                            "Invalid fixed-axis withdrawal or inconsistent join.",
+                        );
+                    }
+                    if let Some(rise) = &motion.tag.axial_rise {
+                        let stage = ToleranceStage::Orientation;
+                        let bound = rise.join_bound_mm();
+                        if bound > self.opts.continuity
+                            || (path.tolerance.used(stage) + bound).next_up()
+                                > self.opts.budget.share(stage)
+                        {
+                            self.error(
+                                ValidationCode::ToleranceExceeded,
+                                "Axial join exceeds the available positional allowance.",
+                            );
+                        }
+                    }
                     self.wear_motion(motion, *axis, &mut wear);
                     let end = motion.curve.end();
                     previous = end.is_finite().then_some(end);
@@ -427,6 +448,12 @@ impl Validator {
                 }
                 self.feed(*feed, Some(*kind));
                 self.tag(tag);
+                if tag.axial_rise.is_some() {
+                    self.error(
+                        ValidationCode::InvalidCurve,
+                        "A spindle rise requires a fixed-axis line.",
+                    );
+                }
                 if tag.wear.is_some() {
                     self.error(
                         ValidationCode::InvalidWearCompensation,
@@ -446,6 +473,12 @@ impl Validator {
                     self.point("sample tip", sample.tip);
                     self.feed(sample.feed, Some(sample.kind));
                     self.tag(&sample.tag);
+                    if sample.tag.axial_rise.is_some() {
+                        self.error(
+                            ValidationCode::InvalidCurve,
+                            "A spindle rise requires a fixed-axis line.",
+                        );
+                    }
                     if sample.tag.wear.is_some() {
                         self.error(
                             ValidationCode::InvalidWearCompensation,

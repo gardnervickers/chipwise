@@ -3,7 +3,7 @@
 
 use std::f64::consts::FRAC_PI_4;
 
-use chipwise_toolpath::CycleKind;
+use chipwise_toolpath::{CycleKind, DrillStations, MoveTag};
 
 use super::motion::{Motion, interpolate, tip, with_tip};
 use super::{
@@ -814,6 +814,7 @@ impl CycleTrace {
         hole: HoleTarget,
         axis: Unit3,
     ) -> Result<(), LoweringError> {
+        let direction = axis;
         let axis = axis.get();
         let point = |offset| hole.top + axis * offset;
         let return_tip = point(hole.retract);
@@ -825,39 +826,62 @@ impl CycleTrace {
         self.emit(ctx, plane_to, MoveKind::Link, Feed::Rapid)?;
         self.emit(ctx, hole.top, MoveKind::Rapid, Feed::Rapid)?;
 
-        if let Some(peck) = cycle.peck {
-            let pecks = (hole.depth / peck).ceil();
-            if pecks > MAX_CYCLE_MOVES as f64 {
-                return Err(LoweringError::WorkLimit {
-                    at: self.at.clone(),
-                });
+        let peck = cycle.peck.unwrap_or(hole.depth);
+        let pecks = (hole.depth / peck).ceil();
+        if pecks > MAX_CYCLE_MOVES as f64 {
+            return Err(LoweringError::WorkLimit {
+                at: self.at.clone(),
+            });
+        }
+        let backoff = cycle.reentry.or(cycle.lift).unwrap_or(0.);
+        let steps = (1..pecks as usize)
+            .map(|i| i as f64 * peck)
+            .take_while(|&depth| depth < hole.depth)
+            .map(|depth| (depth, (depth - backoff).max(0.)));
+        let stations = DrillStations::new(
+            direction,
+            ctx.setup.work_from_part,
+            steps.clone().map(|(_, resume)| resume),
+        );
+        // A full peck can traverse all previous stations. Bound the
+        // work even when nearly coincident rapid destinations collapse.
+        let mut remaining = MAX_CYCLE_MOVES;
+        let mut from = 0.;
+        let mut stroke = |this: &mut Self, ctx: &mut Context<'_>, to, kind, feed| {
+            for depth in stations.to(from, to) {
+                if remaining == 0 {
+                    return Err(LoweringError::WorkLimit {
+                        at: this.at.clone(),
+                    });
+                }
+                remaining -= 1;
+                let before = this.poses.len();
+                this.emit(ctx, point(-depth), kind, feed)?;
+                // The post may expand the cycle. Preserve the declared
+                // drill return even when there is no G73/G83 word to decode.
+                if this.poses.len() > before
+                    && (kind == MoveKind::Rapid || stations.returns_in_bore(kind, depth))
+                {
+                    this.poses[before].tag = Some(MoveTag {
+                        chip_clearance: true,
+                        ..Default::default()
+                    });
+                }
             }
-            for index in 1..pecks as usize {
-                let depth = (index as f64 * peck).min(hole.depth);
-                if depth >= hole.depth {
-                    break;
-                }
-                self.emit(ctx, point(-depth), MoveKind::Plunge, cycle.feed)?;
-                if let Some(reentry) = cycle.reentry {
-                    self.emit(ctx, hole.top, MoveKind::Retract, Feed::Rapid)?;
-                    self.emit(
-                        ctx,
-                        point((reentry - depth).min(0.0)),
-                        MoveKind::Rapid,
-                        Feed::Rapid,
-                    )?;
-                } else if let Some(lift) = cycle.lift {
-                    self.emit(
-                        ctx,
-                        point((lift - depth).min(0.0)),
-                        MoveKind::Retract,
-                        Feed::Rapid,
-                    )?;
-                }
+            from = to;
+            Ok::<(), LoweringError>(())
+        };
+        for (depth, resume) in steps {
+            stroke(self, ctx, depth, MoveKind::Plunge, cycle.feed)?;
+            if cycle.reentry.is_some() {
+                stroke(self, ctx, 0., MoveKind::Retract, Feed::Rapid)?;
+                stroke(self, ctx, resume, MoveKind::Rapid, Feed::Rapid)?;
+            } else {
+                stroke(self, ctx, resume, MoveKind::Retract, Feed::Rapid)?;
             }
         }
         let bottom = point(-hole.depth);
-        self.emit(ctx, bottom, MoveKind::Plunge, cycle.feed)?;
+        stroke(self, ctx, hole.depth, MoveKind::Plunge, cycle.feed)?;
         if let Some(dwell) = cycle.dwell_s {
             ctx.result.total_time_s += dwell;
             if !ctx.result.total_time_s.is_finite() {
@@ -870,7 +894,7 @@ impl CycleTrace {
 
         match cycle.kind {
             CycleKind::Bore | CycleKind::BoreDwell | CycleKind::RigidTap => {
-                self.emit(ctx, hole.top, MoveKind::Retract, cycle.feed)?;
+                stroke(self, ctx, 0., MoveKind::Retract, cycle.feed)?;
             }
             CycleKind::FineBore => {
                 let shift = fine_bore_shift(axis, cycle);
@@ -884,11 +908,11 @@ impl CycleTrace {
             }
             CycleKind::BoreStop => {
                 let spindle = ctx.spindle.take();
-                let outcome = self.emit(ctx, hole.top, MoveKind::Retract, Feed::Rapid);
+                let outcome = stroke(self, ctx, 0., MoveKind::Retract, Feed::Rapid);
                 ctx.spindle = spindle;
                 outcome?;
             }
-            _ => {}
+            _ => return stroke(self, ctx, -hole.retract, MoveKind::Retract, Feed::Rapid),
         }
         self.emit(ctx, return_tip, MoveKind::Retract, Feed::Rapid)
     }

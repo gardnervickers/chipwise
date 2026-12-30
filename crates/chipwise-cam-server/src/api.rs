@@ -41,6 +41,8 @@ use crate::{
 mod next;
 #[path = "preview.rs"]
 mod preview;
+#[path = "stock_inspection.rs"]
+mod stock_inspection;
 #[path = "workbench.rs"]
 pub(crate) mod workbench;
 pub(crate) use workbench::{collect_issues, round_numbers};
@@ -114,8 +116,10 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/sim/volume", get(simulation_volume))
         .route("/api/jobs/{id}/sim/loads", get(simulation_loads))
         .route("/api/jobs/{id}/sim/section", get(simulation_section))
-        .route("/api/jobs/{id}/sim/region", get(simulation_region))
-        .route("/api/jobs/{id}/sim/surface", get(simulation_surface))
+        .route(
+            "/api/jobs/{id}/sim/inspect",
+            post(stock_inspection::inspect).layer(DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/api/jobs/{id}/verify/problems/{problem}/accept",
             post(accept),
@@ -1868,7 +1872,7 @@ async fn simulation(
     if wants_partial(&job, &query)? {
         return partial_simulation(&app, &id, job, query).await;
     }
-    {
+    let stock_state = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let planned = state.require_plan()?;
@@ -1879,11 +1883,12 @@ async fn simulation(
             }))
             .into_response());
         }
-    }
+        state.verification_run().id()
+    };
     let requested = query.resolution;
     let bytes = with_playback(
         &app,
-        job,
+        job.clone(),
         query,
         move |rev, setup, playback, planned, checked, labels, _| {
             let resolution = display_resolution(requested, planned, playback);
@@ -1891,21 +1896,27 @@ async fn simulation(
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
             );
-            let bytes = serde_json::to_vec(&playback.manifest(
-                rev,
-                setup,
-                url,
-                resolution,
-                checked.as_ref(),
-                labels,
-            ));
+            let mut manifest =
+                playback.manifest(rev, setup, url, resolution, checked.as_ref(), labels);
+            manifest["stockState"] = json!(stock_state.to_string());
+            let bytes = serde_json::to_vec(&manifest);
             log_timing(rev, "simulation manifest serialization", started);
             bytes.map_err(|error| error.to_string())
         },
         true,
     )
     .await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+    if job.lock()?.verification_run().id() != stock_state {
+        return Err(stock_inspection::superseded());
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// Load estimates are optional. They read the exact playback sweep and
@@ -2048,132 +2059,6 @@ async fn simulation_section(
     )
     .await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(section)).into_response())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RegionQuery {
-    rev: u64,
-    setup: String,
-    min_x: f64,
-    min_y: f64,
-    min_z: f64,
-    max_x: f64,
-    max_y: f64,
-    max_z: f64,
-    clock: f64,
-}
-
-async fn simulation_region(
-    State(app): State<Arc<App>>,
-    Path(id): Path<String>,
-    Query(request): Query<RegionQuery>,
-) -> Result<Response, ApiError> {
-    use chipwise::replay::{RegionUncertainty, StockRegion};
-
-    let job = app.find_job(&id).await?;
-    let query = SimulationQuery {
-        rev: Some(request.rev),
-        setup: Some(request.setup),
-        resolution: None,
-        built: None,
-    };
-    let min = [request.min_x, request.min_y, request.min_z];
-    let max = [request.max_x, request.max_y, request.max_z];
-    let result = with_playback(
-        &app,
-        job,
-        query,
-        move |rev, setup, playback, _, _, _, canceled| {
-            let result = playback
-                .native
-                .inspect_region(min, max, request.clock, canceled)
-                .map_err(|error| crate::simulation::SimulationError::from(error).to_string())?;
-            let (status, reason, witness) = match result {
-                StockRegion::OutsideBlank => ("clear", "outsideBlank", None),
-                StockRegion::Covered => ("clear", "covered", None),
-                StockRegion::InteriorPoint(p) => ("material", "interiorPoint", Some(p)),
-                StockRegion::Unresolved(why) => (
-                    "unresolved",
-                    match why {
-                        RegionUncertainty::History => "history",
-                        RegionUncertainty::Motion => "motion",
-                        RegionUncertainty::Boundary => "boundary",
-                        RegionUncertainty::Budget => "budget",
-                    },
-                    None,
-                ),
-            };
-            Ok(json!({
-                "rev": rev, "setup": setup, "source": "planned",
-                "min": min, "max": max, "clock": request.clock,
-                "status": status, "reason": reason, "witness": witness,
-            }))
-        },
-        false,
-    )
-    .await?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SurfaceQuery {
-    rev: u64,
-    setup: String,
-    x: f64,
-    y: f64,
-    z: f64,
-    nx: f64,
-    ny: f64,
-    nz: f64,
-    reach: f64,
-    clock: f64,
-}
-
-async fn simulation_surface(
-    State(app): State<Arc<App>>,
-    Path(id): Path<String>,
-    Query(request): Query<SurfaceQuery>,
-) -> Result<Response, ApiError> {
-    use chipwise::replay::SurfaceStock;
-
-    let job = app.find_job(&id).await?;
-    let query = SimulationQuery {
-        rev: Some(request.rev),
-        setup: Some(request.setup),
-        resolution: None,
-        built: None,
-    };
-    let point = [request.x, request.y, request.z];
-    let normal = [request.nx, request.ny, request.nz];
-    let result = with_playback(
-        &app,
-        job,
-        query,
-        move |rev, setup, playback, _, _, _, canceled| {
-            let result = playback
-                .native
-                .inspect_surface(point, normal, request.reach, request.clock, canceled)
-                .map_err(|error| crate::simulation::SimulationError::from(error).to_string())?;
-            let (state, thickness) = match result.stock {
-                SurfaceStock::Estimated(mm) => ("estimated", Some(mm)),
-                SurfaceStock::NoneDetected => ("none_detected", None),
-                SurfaceStock::AtLimit => ("at_limit", None),
-                SurfaceStock::TargetBoundary => ("target_boundary", None),
-                SurfaceStock::UnresolvedSurface => ("unresolved_surface", None),
-            };
-            Ok(json!({
-                "rev": rev, "setup": setup, "source": "planned",
-                "point": point, "normal": normal, "reach": request.reach, "clock": request.clock,
-                "state": state, "thicknessMm": thickness, "pitchMm": result.pitch_mm,
-                "sampleMm": result.sample_mm, "meshDeflectionMm": result.mesh_deflection_mm,
-            }))
-        },
-        false,
-    )
-    .await?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
 async fn simulation_volume(

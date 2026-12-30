@@ -5,7 +5,7 @@ use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
 use chipwise_camcore::{
     link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream, PreparedTurn},
     pattern::PreparedJudge,
-    pipeline::MoveFeeds,
+    pipeline::{LinkRefusal, MoveFeeds, OmissionTrace, OmittedCut, PlanError},
 };
 use chipwise_geom::{Aabb2, Point3, PointIn, Unit3};
 use chipwise_stockview::CuttingBand;
@@ -71,6 +71,7 @@ struct Branch {
 pub(super) struct Schedule {
     pub(super) stream: PreparedStream,
     pub(super) gaps: Vec<AdaptiveGap>,
+    pub(super) blocked: Vec<PlanError>,
     /// Running chord id for motion offered to the judge.
     chord: u32,
     branch: Option<Branch>,
@@ -86,6 +87,7 @@ impl Schedule {
                 legs: Vec::new(),
             },
             gaps: Vec::new(),
+            blocked: Vec::new(),
             chord: 0,
             branch: None,
         }
@@ -114,6 +116,7 @@ impl Schedule {
         }
         self.stream.legs.extend(branch.stream.legs);
         self.gaps.extend(branch.gaps);
+        self.blocked.extend(branch.blocked);
         self.chord = branch.chord;
     }
 
@@ -247,6 +250,22 @@ impl Schedule {
         model: PostedModel,
         axial_scope: Option<Aabb2>,
     ) -> Result<(), usize> {
+        self.attempt(judge, from, path, level, pass, frame, model, axial_scope)
+            .map_err(|failure| failure.point)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn attempt(
+        &mut self,
+        judge: &mut dyn PreparedJudge,
+        from: Option<PathPoint>,
+        path: &[PathPoint],
+        level: usize,
+        pass: usize,
+        frame: &OperationFrame,
+        model: PostedModel,
+        axial_scope: Option<Aabb2>,
+    ) -> Result<(), super::drive::Declined> {
         let start = self.stream.legs.len();
         let chord = self.chord;
         let mut ends = Vec::with_capacity(path.len());
@@ -298,9 +317,10 @@ impl Schedule {
             })
         }) {
             self.chord = chord;
-            return Err(ends[leg]);
+            return Err(ends[leg].into());
         }
-        match judge.offer(self.stream.axis, &legs) {
+        let result = judge.offer(self.stream.axis, &legs);
+        match result {
             Ok(()) => {
                 self.stream.legs.extend(legs);
                 if let Some(branch) = &mut self.branch {
@@ -318,7 +338,34 @@ impl Schedule {
                         refusal.error
                     );
                 }
-                Err(ends.get(refusal.leg).copied().unwrap_or(0))
+                let stock = matches!(
+                    refusal.error.link_refusal,
+                    Some(LinkRefusal::StockMotion { .. })
+                )
+                .then(|| {
+                    let mut error = refusal.error;
+                    let mut skipped = OmittedCut::piece(&error);
+                    // This rejected offer has no source span in the program.
+                    // Keep its own part-frame trace for the omitted cut.
+                    let tips: Vec<_> = legs
+                        .iter()
+                        .filter(|p| p.intent == PreparedIntent::Remove)
+                        .take(24)
+                        .flat_map(|p| [p.from.to_array(), p.to.to_array()])
+                        .collect();
+                    if !tips.is_empty() {
+                        skipped.traces.push(OmissionTrace {
+                            code: skipped.finding.code.clone(),
+                            tips,
+                        });
+                    }
+                    error.omitted = Some(Box::new(skipped));
+                    Box::new(error)
+                });
+                Err(super::drive::Declined {
+                    point: ends.get(refusal.leg).copied().unwrap_or(0),
+                    stock,
+                })
             }
         }
     }
@@ -363,7 +410,23 @@ impl Schedule {
         let Some((a, b)) = segment(frame, from, to) else {
             return;
         };
-        let (kind, feed, intent) = motion(model.feeds, to.kind);
+        let (kind, feed, mut intent) = motion(model.feeds, to.kind);
+        if to.kind == MoveKind::Retract
+            && from.xy() == to.xy()
+            && to.z_chart_depth > from.z_chart_depth
+            && to.centre.is_none()
+            && self
+                .stream
+                .axis
+                .get()
+                .to_array()
+                .into_iter()
+                .filter(|&v| v != 0.)
+                .count()
+                > 1
+        {
+            intent = PreparedIntent::AxialRise;
+        }
         self.stream.legs.push(PreparedLeg {
             from: a,
             to: b,

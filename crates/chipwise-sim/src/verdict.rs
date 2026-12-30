@@ -3,7 +3,9 @@
 //!
 //! Everything here reads the stock through [SweptStock]'s read-only
 //! interface: the grid, the material at a cell, the runs along a ray and the
-//! removal behind each cut run.
+//! removal behind each cut run. The results are sampled. An empty collision
+//! list cannot establish clearance against continuous stock. Verification
+//! checks the original seed and ordered command stream separately.
 
 use std::{
     collections::{BTreeMap, VecDeque},

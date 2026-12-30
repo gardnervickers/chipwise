@@ -1,10 +1,12 @@
 //! Shared part-frame linking, entry and ordering for CAM strategies.
 
+mod approval;
 mod attachment;
 mod check;
 pub(crate) use check::SplinePoseCurve;
 mod clearance;
 mod cleared_plane;
+mod commands;
 mod conformance;
 mod cycles;
 mod delivery;
@@ -28,8 +30,11 @@ mod stock;
 mod timing;
 mod trim;
 
+pub(crate) use approval::certify_offer;
+pub use approval::{certify_stock_before_expansion, certify_stock_path, stock_clock_valid};
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
+pub use commands::{StockCommandKey, stock_command_key};
 pub use options::{
     Between, ClearanceChoice, ClearanceOptions, EntryOptions, EntryProbe, EntryStyle,
     FinishStockLimits, LeadLog, LeadOptions, LeadShape, LeadSide, LeadStyle, LiftProfile,
@@ -77,13 +82,29 @@ use self::{
 mod mutations;
 
 #[cfg(test)]
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum TestFault {
     #[default]
     None,
     IgnoreStock,
     SkipStockCommits,
     IgnoreStockMargin,
+    IgnoreLinkStock(TestLink),
+    IgnoreLinkStockMargin(TestLink),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq)]
+struct TestLink {
+    from: Point3,
+    to: Point3,
+}
+
+#[cfg(test)]
+impl TestLink {
+    fn has_endpoints(self, from: Point3, to: Point3) -> bool {
+        (self.from == from && self.to == to) || (self.from == to && self.to == from)
+    }
 }
 
 /// Accepted connection into a resolved piece.
@@ -419,6 +440,37 @@ impl<'a> StandardLinker<'a> {
         self
     }
 
+    /// Planning and linking must use the same incoming material. An
+    /// independently wrapped snapshot may stand in for the environment
+    /// only when both providers can name the same continuous history.
+    fn check_stock(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<(), PlanError> {
+        let reason = match (env.stock, self.stock) {
+            (Some(input), Some(own)) if !std::ptr::eq(input, own) => {
+                let key = |view: &dyn StockView| view.continuous_stock()?.fingerprint();
+                if key(input).is_some_and(|id| key(own) == Some(id)) {
+                    return Ok(());
+                }
+                "The linker's incoming stock differs from the planning environment."
+            }
+            (None, None)
+                if env
+                    .scene
+                    .obstacles()
+                    .any(|body| body.kind == chipwise_contact::ObstacleKind::Stock) =>
+            {
+                "A stock obstacle needs its incoming stock view."
+            }
+            _ => return Ok(()),
+        };
+        Err(PlanError::new(
+            &job.op,
+            Stage::Linking,
+            None,
+            PlanErrorKind::CollisionUnresolved,
+            reason,
+        ))
+    }
+
     /// Link checked pieces and report the ordering and accepted fallback choices.
     pub fn link_with_report(
         &self,
@@ -450,6 +502,10 @@ impl<'a> StandardLinker<'a> {
         env: &PlanEnv<'_>,
         cuts: CutClearance<'_>,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
+        self.check_stock(job, env)?;
+        // Without a mutable linker stock, retain the conservative solid
+        // search enclosure. The exact incoming state still comes from the
+        // environment for every candidate and final approval.
         job_check(passes, job, env, &self.options)?;
         let (mut schedule, mut regions) = order::scheduled(passes, job, env, &self.options)?;
         if self.options.schedule.allow_reseam && !self.options.transfers.prefer_local_link {
@@ -866,7 +922,16 @@ impl<'a> StandardLinker<'a> {
                 let local = local_view.map(|stock| {
                     LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
                 });
+                let proof = successor
+                    .or(self.stock)
+                    .or(env.stock)
+                    .map(|stock| {
+                        chipwise_stockview::motion::StockMotion::for_path(stock, env.assembly)
+                            .map_err(|why| approval::stopped(&job.op, None, witness, why))
+                    })
+                    .transpose()?;
                 let mut checks = Checks {
+                    proof,
                     job,
                     env,
                     options: &self.options,
@@ -1188,6 +1253,17 @@ impl<'a> StandardLinker<'a> {
                 first.map_or_else(|| "Invalid linked motion.".into(), ToString::to_string),
             )
         })?;
+        // Every strategy-specific shortcut ends here. Search certificates
+        // rank proposals. This proof follows the final path in order on a
+        // private branch of the original stock, even after a local retry.
+        if let Some(stock) = env.stock.or(self.stock)
+            && findings.is_empty()
+        {
+            let proof = approval::Approval::new(stock, env.assembly, &job.op, &env.cancellation)?;
+            #[cfg(test)]
+            let proof = proof.with_test_fault(self.test_fault);
+            proof.path(&path, env.assembly, env.tolerance, 0., 0.)?;
+        }
         Ok((
             path.spans,
             LinkReport {
@@ -1229,6 +1305,16 @@ impl Linker for StandardLinker<'_> {
         }
         h.write_value(&self.options);
         h.write_value(&stock);
+        if let Some(view) = self.stock {
+            if let Some(key) = view
+                .continuous_stock()
+                .and_then(|state| state.fingerprint())
+            {
+                h.write_bytes(&key);
+            } else {
+                h.mark_uncacheable();
+            }
+        }
     }
 
     fn link(

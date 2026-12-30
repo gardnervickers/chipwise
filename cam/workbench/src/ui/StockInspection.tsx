@@ -3,9 +3,11 @@ import { atTime } from '../../sim.js';
 import { clockTiming, timingTitle } from '../../contracts/feedback.js';
 import { api } from '../api.ts';
 import { S, clockSig, toast, version, viewport } from '../app/state.ts';
-import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSection } from '../app/stockInspection.ts';
-import { axes, displayRegionCoordinate, displayRegionEdges, gridMm, gridPitch, moveWindow, raster, regionBounds, regionEdges, regionReading, regionUnresolvedText, sectionPosition, stockSectionError, surfaceReading, type Inspection, type Plane, type Raster, type RegionReading, type Section, type SurfaceQuery } from '../lib/stockSection.ts';
+import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSection, stockWitness } from '../app/stockInspection.ts';
+import { axes, displayRegionCoordinate, displayRegionEdges, gridMm, gridPitch, moveWindow, raster, regionBounds, regionEdges, sectionPosition, stockSectionError, type Inspection, type Plane, type Raster, type Section } from '../lib/stockSection.ts';
 import { clock } from '../lib/format.ts';
+import { witnessPoint, type Point3, type StockCursor, type StockMeasure, type StockScope } from '../lib/stockCheck.ts';
+import { CheckButtons, CheckOutput, SurfaceCheck, useStockCheck } from './StockCheck.tsx';
 import { Icon, IconButton, NumberBox, Seg, Select } from './kit.tsx';
 import '../styles/stockInspection.css';
 
@@ -41,37 +43,6 @@ function useSample<Q extends {clock: number}, T>(q: Q | null,
 
 const loadSection = async (q: Section, signal: AbortSignal) => raster(q,
   await api.stockSection(q.job, q.rev, q.setup, q.plane, q.center, q.span, q.clock, q.op, signal));
-
-const loadSurface = async (q: SurfaceQuery, signal: AbortSignal) => surfaceReading(q, await api.stockSurface(q, signal));
-
-function SurfaceSample({w, at}: {w: Inspection, at: number | null}) {
-  const {job, rev, setup, surface, reach} = w;
-  const result = useSample(at !== null && surface ? {job, rev, setup, ...surface, reach, clock:at} : null,
-    loadSurface, (message, q) => stockSectionError(message, {span:q.reach, clock:q.clock}, true));
-  const reading = result?.data;
-  return <div class="surface-sample">
-    <output role="status" aria-label="Local stock remaining">
-      <strong>{reading?.text ?? result?.error ?? (!surface ? 'Click a floor, wall or end on the model' :
-        at === null ? 'Pause to sample stock' : 'Sampling stock…')}</strong>
-      {reading?.nearGrid && <small>Thickness unresolved at this sampling scale.</small>}
-      {reading?.grid && reading.step && <small title={`Samples along the local surface normal at ${gridMm(reading.step)} intervals.`}>
-        Local grid {gridMm(reading.grid)}<br />
-        {reading.mesh === null ? 'Mesh scale unavailable' : `Mesh deflection ${gridMm(reading.mesh)}`}
-      </small>}
-      {reading?.grid && <small>Planned playback. Thin stock and nearby peaks can be missed.</small>}
-    </output>
-    {surface && <div class="surface-coordinate num" aria-label="Picked point in setup coordinates">
-      {surface.point.map((value, i) => <span key={i}>{'XYZ'[i]} {coord(value)}</span>)}
-    </div>}
-    <label class="section-bar surface-reach" title="A shorter reach samples a finer local grid.">Sample reach
-      <NumberBox label="Surface sample reach in mm" unit="mm" value={coord(reach)} onCommit={text => {
-        const value = Number(text);
-        if (!(value >= 0.1 && value <= 100)) { toast('Enter a sample reach from 0.1 to 100 mm.'); return; }
-        setSection({reach:value});
-      }} />
-    </label>
-  </div>;
-}
 
 type Point = [number, number];
 type Ruler = {from: Point, to: Point};
@@ -160,21 +131,14 @@ function SectionImage({image, w, region}: {image: Raster, w: Inspection, region?
   </>;
 }
 
-function SectionView({w, image, region, at, fallback}: {
-  w: Inspection; image?: Raster; region: boolean; at: number | null; fallback: string;
+type SectionCheck = 'point' | 'region' | null;
+
+function SectionView({w, image, mode, scope, fallback}: {
+  w: Inspection; image?: Raster; mode: SectionCheck; scope: StockScope | null; fallback: string;
 }) {
   const [fields, setFields] = useState<{text: string, exact?: number}[]>(
     () => Array.from({length:4}, () => ({text:''})));
-  const [reading, setReading] = useState<RegionReading | null>(null);
-  const [status, setStatus] = useState('');
-  const pending = useRef<AbortController | null>(null);
-  const output = useRef<HTMLOutputElement>(null);
-  const form = useRef<HTMLFormElement>(null);
-  useLayoutEffect(() => () => pending.current?.abort(), []);
-  useLayoutEffect(() => {
-    if ((reading || status && !pending.current) && form.current?.contains(document.activeElement))
-      output.current?.scrollIntoView({block:'nearest', inline:'nearest'});
-  }, [reading, status]);
+  const region = mode === 'region';
 
   // Edits apply to one field. Neighbouring drawn bounds keep their full precision.
   const bounds = regionBounds(w, fields.map(field => field.exact === undefined ? field.text : String(field.exact)));
@@ -189,35 +153,14 @@ function SectionView({w, image, region, at, fallback}: {
   }
   const roundedBounds = fields.some((field,i) => field.exact !== undefined && Number(displayedBounds[i]) !== field.exact);
   const labels = [u,u,v,v].map((axis,i) => 'XYZ'[axis] + (i % 2 ? ' max' : ' min'));
-  const clearReading = (message = '') => {
-    pending.current?.abort();
-    pending.current = null;
-    setReading(null);
-    setStatus(message);
-  };
-  const update = (next: typeof fields) => { clearReading(); setFields(next); };
-  const check = async () => {
-    if (!bounds || at === null || pending.current) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setReading(null);
-    setStatus('Checking selected region…');
-    const q = {job:w.job, rev:w.rev, setup:w.setup, clock:at, ...bounds};
-    try {
-      const result = regionReading(q, await api.stockRegion(q, controller.signal));
-      if (!controller.signal.aborted) {
-        setReading(result);
-        setStatus('');
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) setStatus(error instanceof Error ? error.message : 'Region check unavailable.');
-    } finally {
-      if (pending.current === controller) pending.current = null;
-    }
-  };
+  const query: StockMeasure | null = mode === 'point' ?
+    {kind:'point', point:w.center as Point3} : region && bounds ? {kind:'region', ...bounds} : null;
+  const check = useStockCheck(scope, query);
+  const update = (next: typeof fields) => { check.clear(); setFields(next); };
+  const witness = witnessPoint(check.answer?.witness);
   const selection: RegionSelection | undefined = region ? {
     rectangle:bounds && {from:sectionPosition(w,bounds.min), to:sectionPosition(w,bounds.max)},
-    witness:reading?.witness ? sectionPosition(w, reading.witness) : null,
+    witness:witness ? sectionPosition(w, witness) : null,
     start:() => update(fields.map(() => ({text:''}))),
     pick:edges => update(displayRegionEdges(edges).map((text,i) => ({text, exact:edges[i]}))),
   } : undefined;
@@ -226,9 +169,10 @@ function SectionView({w, image, region, at, fallback}: {
     <div class="section-image">
       {image ? <SectionImage w={w} image={image} region={selection} /> : <span role="status">{fallback}</span>}
     </div>
-    {region && <form ref={form} class="section-region" aria-label="Check stock region" onSubmit={e => { e.preventDefault(); void check(); }}>
-      <small class="section-region-scope" title={`${'XYZ'[n]} ${datum} mm`}>Planned playback · {w.plane} at {'XYZ'[n]} {Number(displayedDatum) === datum ? '' : '≈'}{displayedDatum} mm</small>
-      {at === null ? <small>Pause to select a region.</small> : <>
+    {mode && <form class="section-region" aria-label={region ? 'Check stock region' : 'Check section point'}
+      onSubmit={e => { e.preventDefault(); if (check.pending) check.clear('Check canceled.'); else void check.check(); }}>
+      <small class="section-region-scope" title={`${'XYZ'[n]} ${datum} mm`}>{w.plane} at {'XYZ'[n]} {Number(displayedDatum) === datum ? '' : '≈'}{displayedDatum} mm</small>
+      {!scope ? <small>Pause playback to measure.</small> : region ? <>
         <small id="section-region-help">{roundedBounds ? 'Drawn bounds are rounded for display.' :
           'Drag inside the section or enter rectangle bounds in setup mm.'}</small>
         <div class="section-region-bounds">
@@ -244,17 +188,9 @@ function SectionView({w, image, region, at, fallback}: {
           </label>)}
         </div>
         {invalid && <small role="status">Enter increasing bounds within the section on both axes.</small>}
-        <button class={pending.current ? 'btn small' : 'btn primary small'} type={pending.current ? 'button' : 'submit'}
-          onClick={pending.current ? () => clearReading('Check canceled.') : undefined} disabled={!bounds}>
-          {pending.current ? 'Cancel check' : 'Check selected region'}
-        </button>
-      </>}
-      <output ref={output} class={reading || status ? 'section-region-result' : ''} aria-label="Stock region result" role="status">
-        {reading?.status === 'clear' && <><strong>Modeled clear</strong><small>The full rectangle is clear in planned playback at this playhead.</small></>}
-        {reading?.status === 'material' && <><strong>Modeled material present</strong><small>The marked point in the rectangle contains modeled stock.</small></>}
-        {reading?.status === 'unresolved' && <><strong>Region unresolved</strong><small>{regionUnresolvedText[reading.reason]}</small></>}
-        {status && <small>{status}</small>}
-      </output>
+      </> : <small>Measures the center crosshair. Click the section or edit X, Y and Z to move it.</small>}
+      <CheckButtons check={check} label={region ? 'Check selected region' : 'Check center point'} />
+      <CheckOutput check={check} query={query} scope={scope} label={region ? 'Stock region result' : 'Stock point result'} />
     </form>}
   </>;
 }
@@ -262,15 +198,22 @@ function SectionView({w, image, region, at, fallback}: {
 function Inspector({w}: {w: Inspection}) {
   const [right, dock] = useState(false);
   const [highlight, select] = useState('');
-  const [region, setRegion] = useState(false);
+  const [mode, setCheckMode] = useState<SectionCheck>(null);
+  const [checkSource, setSource] = useState<StockCursor['source']>('planned');
   const {playing,t} = clockSig.value;
   const source = sectionSource();
   const at = source && atTime(source.timeline, source.time);
   const choices = (source?.timeline.ops ?? []).map((op: {id: string; name: string}, i: number) =>
     ({value:op.id, label:(i + 1) + ' · ' + op.name}));
   const sampleClock = !playing && at ? at.index + at.fraction : null;
+  const program: string | null = source?.timeline.decodedStockProgram ?? null;
+  const cursor: StockCursor | null = playing ? null : checkSource === 'decodedEnd' ?
+    (program ? {source:'decodedEnd', program} : null) :
+    (at ? {source:'planned', index:at.index, progress:at.fraction} : null);
+  const scope: StockScope | null = cursor ? {job:w.job, rev:w.rev, state:w.state, setup:w.setup, cursor} : null;
   const {job, rev, setup, center, span, plane} = w;
-  const result = useSample(w.mode === 'section' && sampleClock !== null ?
+  const canSample = source?.timeline.stockInspection;
+  const result = useSample(w.mode === 'section' && sampleClock !== null && canSample ?
     {job, rev, setup, center, span, plane, clock:sampleClock, op:highlight || undefined} : null,
     loadSection, stockSectionError);
   const image = result?.data;
@@ -301,24 +244,33 @@ function Inspector({w}: {w: Inspection}) {
         {value:'section', label:'Section'}, {value:'surface', label:'Surface'},
       ]} onPick={mode => setSection({mode})} />
     </div>
-    {w.mode === 'surface' ? <SurfaceSample w={w} at={sampleClock} /> : <>
+    <label class="section-bar check-source">
+      Measure at
+      <Select label="Stock measurement source" value={checkSource} choices={[
+        {value:'planned', label:'Planned playhead'},
+        {value:'decodedEnd', label:program ? 'Decoded program end' : 'Decoded end unavailable', disabled:!program},
+      ]} onPick={setSource} />
+    </label>
+    {playing && w.mode === 'surface' && <small class="check-pause">Pause playback to measure.</small>}
+    {w.mode === 'surface' ? <SurfaceCheck w={w} scope={scope} /> : <>
     <div class="section-bar">
       <Seg label="Section plane" value={w.plane} choices={planes.map(value => ({value, label:value}))}
         onPick={plane => setSection({plane})} />
       <button class="at-tool" onClick={inspectAtTool} title="Recenter on the tool tip at the playhead"><Icon name="target" />At tool</button>
     </div>
     <div class="section-bar section-tools">
-      <span>Sampled section</span>
-      <button class="btn small" type="button" aria-pressed={region} onClick={() => setRegion(!region)}>Check region</button>
+      <span>Planned grid estimate</span>
+      <button class="btn small" type="button" aria-pressed={mode === 'point'} onClick={() => setCheckMode(mode === 'point' ? null : 'point')}>Point</button>
+      <button class="btn small" type="button" aria-pressed={mode === 'region'} onClick={() => setCheckMode(mode === 'region' ? null : 'region')}>Check region</button>
     </div>
-    <SectionView key={region ? JSON.stringify([job, rev, setup, plane, center, span, sampleClock]) : 'samples'}
-      w={w} image={image} region={region} at={sampleClock}
-      fallback={playing ? 'Pause to inspect stock' : result?.error || 'Sampling stock…'} />
+    <SectionView key={mode ? JSON.stringify([job, rev, w.state, setup, plane, center, span, scope]) : 'samples'}
+      w={w} image={image} mode={mode} scope={scope}
+      fallback={playing ? 'Pause to inspect stock' : result?.error || (canSample ? 'Sampling stock…' : 'A sampled section is unavailable for this stock.') } />
     <div class="section-legend">
       <span><i />Stock</span><span title="Stock sampled outside the model"><i />Excess</span><span><i />Model edge</span>
       {image?.uncertain && <span title="The model boundary is unresolved at these samples."><i />Unknown</span>}
     </div>
-    {choices.length > 0 && <div class="section-bar section-removal"
+    {canSample && choices.length > 0 && <div class="section-bar section-removal"
       title="Highlight the material this toolpath removed in the section up to the playhead. Total includes the entire toolpath.">
       <span><i class={highlight ? 'on' : ''} />Removed by</span>
       <Select label="Highlight stock removed by" value={highlight}
@@ -357,14 +309,12 @@ export function InspectionControl({display, showThickness, toggleDisplay}: {disp
   const source = sectionSource();
   const w = inspectionHere();
   useLayoutEffect(() => { if (S.inspection && !w) closeInspection(); }, [w]);
-  const enabled = source?.timeline.stockInspection;
+  const enabled = !!source;
   return <>
     <div class="section-switches">
       <button class="vchip" aria-expanded={display} onClick={() => { if (w) closeInspection(); toggleDisplay(); }}><Icon name="eye" />Display</button>
       {S.timeline.total > 0 && <button class={showThickness && enabled ? 'vchip section-inspect' : 'vchip'} disabled={!enabled} aria-expanded={!!w}
-        title={!source ? 'Available with a completed setup playback' : enabled
-          ? 'Pause and inspect the local stock with a section or a surface sample.'
-          : 'Requires round or axis-aligned box stock, aligned setup changes and playback of each preceding setup.'}
+        title={enabled ? 'Pause to see a section or measure modeled stock.' : 'Available with a completed setup playback'}
         onClick={() => { if (display) toggleDisplay(); if (w) closeInspection(); else inspectAtTool(); }}>
         <Icon name="search" />Inspect stock
       </button>}
@@ -378,10 +328,15 @@ export function SectionMarker() {
   version.value;
   const w = inspectionHere();
   const outline = useRef<SVGPathElement>(null);
+  const material = useRef<SVGPathElement>(null);
   useLayoutEffect(() => {
     if (!w) return;
     const draw = () => {
       if (!outline.current) return;
+      const stock = stockWitness.peek();
+      const proof = stock && viewport.project(stock);
+      material.current?.setAttribute('d', !proof || proof.behind ? '' :
+        `M${proof.x-5} ${proof.y}l5 -5 5 5 -5 5z`);
       if (w.mode === 'surface') {
         const picked = w.surface && viewport.project(w.surface.point);
         outline.current.setAttribute('d', !picked || picked.behind ? '' :
@@ -395,7 +350,8 @@ export function SectionMarker() {
     };
     draw();
     viewport.addEventListener('render',draw);
-    return () => viewport.removeEventListener('render',draw);
+    const unsubscribe = stockWitness.subscribe(draw);
+    return () => { viewport.removeEventListener('render',draw); unsubscribe(); };
   }, [w]);
-  return w && <svg class="section-marker" aria-hidden="true"><path ref={outline} /></svg>;
+  return w && <svg class="section-marker" aria-hidden="true"><path ref={outline} /><path class="stock-witness" ref={material} /></svg>;
 }

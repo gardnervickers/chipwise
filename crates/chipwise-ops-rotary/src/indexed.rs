@@ -138,7 +138,10 @@ pub fn resolve(
                     if !value.is_finite() {
                         return Err(IndexError::InvalidDirection);
                     }
-                    angles[slot] = value.rem_euclid(360.0);
+                    // Ask FK for the signed command. Mapping a negative
+                    // angle into [0, 360) can round a genuine tilt to the
+                    // neighbouring quadrant. IK chooses a legal winding.
+                    angles[slot] = value;
                 }
             }
             kinematics.forward(angles).axis
@@ -454,6 +457,121 @@ mod tests {
                 .abs()
                 < 1e-9
         );
+    }
+
+    #[test]
+    fn the_indexed_chart_keeps_real_lifts_axial_without_snapping_a_small_tilt() {
+        use chipwise_camcore::{link::certify_stock_path, pipeline::CancellationToken};
+        use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+        use chipwise_geom::{Curve3, PointIn, tolerance::ToleranceBudget};
+        use chipwise_stockview::{AnalyticStock, StockBlank};
+        use chipwise_toolpath::{Feed, Move, MoveKind, OpId, ToolId};
+        let machine = profiles::named("xyza-table").unwrap();
+        let at = |angle| {
+            resolve(
+                &machine,
+                &Setup::default(),
+                Some(Orientation::Rotary {
+                    a: Some(angle),
+                    b: None,
+                    c: None,
+                }),
+                [0.; 6],
+            )
+            .unwrap()
+        };
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::splat(-2.),
+                max: Point3::splat(2.),
+            }),
+            0.005,
+        )
+        .unwrap();
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 1.5 }, 3.).unwrap(),
+            AssemblyGeometry {
+                stickout: 5.,
+                shank_diameter: 1.5,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let check = |axis, start, legs: &[(MoveKind, Point3)]| {
+            let mut from = start;
+            let moves = legs
+                .iter()
+                .map(|&(kind, to)| {
+                    let curve = Curve3::line(from, to).unwrap();
+                    from = to;
+                    Move {
+                        kind,
+                        curve,
+                        feed: Feed::PerMinute(300.),
+                        tag: Default::default(),
+                    }
+                })
+                .collect();
+            let path = Toolpath {
+                op: OpId("indexed".into()),
+                tool: ToolId("flat".into()),
+                spans: vec![Span::ConstantAxis { axis, moves }],
+                tolerance: Default::default(),
+            };
+            certify_stock_path(
+                &stock,
+                &assembly,
+                &path,
+                ToleranceBudget::finishing(),
+                &CancellationToken::default(),
+            )
+        };
+        for (angle, normal) in [(-450., -Unit3::Y), (450., Unit3::Y), (540., -Unit3::Z)] {
+            let index = at(angle);
+            assert_eq!(index.axis, normal);
+            assert_eq!(index.frame.to_matrix().z_axis.truncate(), normal.get());
+            let point = |x, h| {
+                index
+                    .frame
+                    .apply_point(PointIn::new(Point3::new(x, 0.125, h)))
+                    .into_inner()
+            };
+            let run = |drift| {
+                check(
+                    index.axis,
+                    point(-3., 1.),
+                    &[
+                        (MoveKind::Cut, point(0., 1.)),
+                        (MoveKind::Retract, point(drift, 4.)),
+                    ],
+                )
+            };
+            run(0.).unwrap();
+            // This would remove a crescent on the uncut side of the endpoint.
+            assert!(run(0.1).is_err());
+        }
+        for angle in [
+            (-90_f64).next_up(),
+            (-90_f64).next_down(),
+            90_f64.next_up(),
+            90_f64.next_down(),
+        ] {
+            assert_ne!(at(angle).axis.get().z, 0., "{angle}");
+        }
+        // A centred flat tip clears by 0.4 micrometres. A real 0.1
+        // degree tilt lowers the rim by over 1.3 micrometres into the box.
+        let skim = |angle| {
+            check(
+                at(angle).axis,
+                Point3::new(-1., 2.0004, 0.),
+                &[(MoveKind::Link, Point3::new(1., 2.0004, 0.))],
+            )
+        };
+        skim(90.).unwrap();
+        assert!(skim(90.1).is_err());
     }
 
     #[test]

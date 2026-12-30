@@ -22,6 +22,8 @@ function statusPill() {
   const plan = planning();
   const p = pill(S.job, {offline:S.offline, planning:Boolean(plan || S.edits.size), blocking:listed, preview:Boolean(S.preview), draft:S.preview ? draftStatus() : null});
   let text = p.text;
+  const stockUnresolved = listed && S.issues.issues?.some((i: any) => i.code === 'replay.stock_uncertain' && i.status === 'unresolved');
+  if (stockUnresolved && p.post && p.tone === '') text = 'Stock clearance unresolved';
   if (p.tone === 'busy' && S.edits.size) text = 'Updating…';
   else if (p.tone === 'busy' && plan) text = planText(plan, S.phase?.rev === S.job?.rev ? S.phase : null, (id: string) => S.doc.ops.get(id)?.name);
   S.pill = p;

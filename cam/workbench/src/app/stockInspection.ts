@@ -1,7 +1,10 @@
 import { atTime, jointsAt, poseAt } from '../../sim.js';
+import { signal } from '@preact/signals';
 import { axes, gridPitch, openingSpan, type Inspection } from '../lib/stockSection.ts';
 import { S, lensSig, redraw, viewport } from './state.ts';
 import { pauseForEdit } from './plan.ts';
+
+export const stockWitness = signal<number[] | undefined>(undefined);
 
 export function overlayGridPitch() {
   const volume = viewport?.setups.get(viewport.active)?.volume;
@@ -14,11 +17,12 @@ export function sectionSource() {
   const job = S.jobId, rev = S.job?.rev;
   const [setup, time] = viewport?.playhead ?? [];
   if (!job || rev == null || !setup || viewport.active !== setup || S.gen ||
-      viewport.picking || S.valuePick || S.armed || S.orientPick || S.zeroPick) return null;
+      S.edits.size > 0 || viewport.picking || S.valuePick || S.armed || S.orientPick || S.zeroPick) return null;
   const sim = S.sims.get(setup);
   const scene = viewport.setups.get(setup);
   if (!sim || sim.rev !== rev || sim.partial || !sim.timeline?.count ||
-      sim.timeline !== scene?.timeline || !Number.isFinite(time)) return null;
+      sim.timeline !== scene?.timeline || !sim.timeline.stockState ||
+      sim.timeline.stockState !== S.job?.stockState || !Number.isFinite(time)) return null;
   return {job, rev, setup, time, timeline:sim.timeline, volume:scene.volume};
 }
 
@@ -26,17 +30,18 @@ export function inspectionHere() {
   const w = S.inspection;
   if (!w) return null;
   const source = sectionSource();
-  return source?.timeline.stockInspection && w.setup === source.setup &&
+  return source && w.state === source.timeline.stockState && w.setup === source.setup &&
     w.job === source.job && w.rev === source.rev ? w : null;
 }
 
 export function closeInspection() {
   S.inspection = null;
+  stockWitness.value = undefined;
   if (viewport) viewport.canvas.style.cursor = 'grab';
   redraw();
 }
 
-export function setSection(changes: Partial<Omit<Inspection, 'job' | 'rev' | 'setup'>>) {
+export function setSection(changes: Partial<Omit<Inspection, 'job' | 'rev' | 'setup' | 'state'>>) {
   const w = inspectionHere();
   if (!w) return;
   pauseForEdit();
@@ -46,7 +51,7 @@ export function setSection(changes: Partial<Omit<Inspection, 'job' | 'rev' | 'se
 
 export function inspectAtTool() {
   const source = sectionSource();
-  if (!source?.timeline.stockInspection) return;
+  if (!source) return;
   pauseForEdit();
   const {job, rev, setup, time, timeline, volume} = source;
   const at = atTime(timeline, time);
@@ -56,8 +61,8 @@ export function inspectAtTool() {
   const center = tip.map((x: number, i: number) => volume ? Math.max(volume.min[i], Math.min(volume.max[i], x)) : x);
   const old = inspectionHere();
   const span = old?.span ?? openingSpan(timeline.tools[timeline.tool[at.index]]?.diameter);
-  S.inspection = {job, rev, setup, center, plane:old?.plane ?? 'XZ', span,
-    mode:'section', surface:old?.surface ?? null, reach:old?.reach ?? 1};
+  S.inspection = {job, rev, setup, state:timeline.stockState, center, plane:old?.plane ?? 'XZ', span,
+    mode:'section', surface:old?.surface ?? null};
   lensSig.value = null;
   viewport.setModelOnly?.(false);
   viewport.reveal();
@@ -73,7 +78,8 @@ export function inspectionPoint(x: number, y: number) {
   if (hit) {
     const center = hit.point.toArray();
     if (w.mode === 'section') return {center};
-    return hit.normal ? {center, surface:{point:center, normal:hit.normal.toArray()}} : null;
+    const face = typeof hit.face === 'string' && /^face-\d+$/.test(hit.face) ? Number(hit.face.slice(5)) : null;
+    return {center, surface:{point:center, face, triangle:hit.triangle}};
   }
   if (w.mode === 'surface') return null;
   const ray = viewport.viewRay(x,y);

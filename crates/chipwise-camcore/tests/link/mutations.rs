@@ -24,7 +24,7 @@ use crate::{
 
 use super::{
     Between, EntrySelection, EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind,
-    LinkOptions, LinkReport, StandardLinker, StockLinking, TestFault,
+    LinkOptions, LinkReport, StandardLinker, StockLinking, TestFault, TestLink,
 };
 
 struct Rows(Vec<Pass>);
@@ -770,11 +770,22 @@ fn real_linker_ignoring_stock_emits_a_link_rejected_by_replay() {
     assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
     audit::audit(&baseline, &scene, &coupon.assembly, &stock).unwrap();
 
-    // AnalyticStock has the same blank but no internal replay. This exposes
-    // the faulty connector to the independent dexel audit instead of letting
-    // the production linker's replay reject it before delivery.
+    // The same blank, without chronological local dexel commits. Disabling
+    // the old swept probe still leaves the continuous stock proof in charge.
     let analytic = AnalyticStock::new(coupon.blank, 0.005).unwrap();
-    let (mutant, report) = coupon.plan(&analytic, web_options(), Some(TestFault::IgnoreStock));
+    let (legacy, report) = coupon.plan(&analytic, web_options(), Some(TestFault::IgnoreStock));
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+    audit::audit(&legacy, &scene, &coupon.assembly, &stock).unwrap();
+
+    let chord = TestLink {
+        from: Point3::new(-1., 0., 0.20),
+        to: Point3::new(1., 0., 0.20),
+    };
+    let (mutant, report) = coupon.plan(
+        &analytic,
+        web_options(),
+        Some(TestFault::IgnoreLinkStock(chord)),
+    );
     assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
     let failure = audit::audit(&mutant, &scene, &coupon.assembly, &stock).unwrap_err();
     assert_eq!(failure.item, 0);
@@ -1200,7 +1211,19 @@ fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit()
     .unwrap();
 
     let margin = options.stock.margin;
-    let (mutant, report) = coupon.plan(&stock, options, Some(TestFault::IgnoreStockMargin));
+    let (legacy, report) = coupon.plan(&stock, options.clone(), Some(TestFault::IgnoreStockMargin));
+    assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
+    audit::audit_with_margin(&legacy, &scene, &coupon.assembly, &stock, margin).unwrap();
+
+    let chord = TestLink {
+        from: Point3::new(-1., 0., 0.13),
+        to: Point3::new(1., 0., 0.13),
+    };
+    let (mutant, report) = coupon.plan(
+        &stock,
+        options,
+        Some(TestFault::IgnoreLinkStockMargin(chord)),
+    );
     assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
     let failure =
         audit::audit_with_margin(&mutant, &scene, &coupon.assembly, &stock, margin).unwrap_err();

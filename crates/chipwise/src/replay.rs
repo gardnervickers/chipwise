@@ -11,6 +11,10 @@
 //! it is ready as soon as the toolpaths are. It makes no claim about the
 //! program; the replay's findings are shown on it when they arrive.
 //!
+//! See `docs/continuous-replay.md` for the nominal motion model,
+//! [Replay::continuous_stock] for assembly interference and [StockAt]
+//! for inspections before a move, through a move or at program end.
+//!
 //! Work that does not depend on other work runs at once on the host's
 //! thread pool: a setup's posting or lowering beside the setups before it,
 //! and a program's clearance checks, stock sweep and controller timing
@@ -54,6 +58,11 @@ use chipwise_verify::{
 };
 
 mod checks;
+mod continuous;
+pub use chipwise_verify::continuous::{StockAudit, StockIssue, StockOutcome, verify_stock_motion};
+pub(crate) use continuous::Lineage;
+pub use continuous::{DecodedCursor, PlannedCursor, StockAt};
+pub use inspection::continuous::*;
 mod decoded;
 mod fixtures;
 mod inspection;
@@ -158,13 +167,14 @@ pub const SUPERSEDED: &str = "Simulation revision was superseded";
 /// before the stock is swept, then [Replay::stock_findings], then
 /// [Replay::blank_note].
 pub struct Replay {
-    /// The stock as the program leaves it, in the setup work frame.
+    /// Sampled stock as the program leaves it, in the setup work frame.
+    /// For independent assembly clearance use [Self::continuous_stock].
     pub stock: Arc<Simulation>,
     pub tolerance: f64,
     /// Failures to lower or post, the decoder's errors, and contacts with
     /// the fixtures and the machine's own bodies.
     pub program_findings: Vec<Finding>,
-    /// Contacts, gouges and material left, from the stock sweep.
+    /// Sampled contacts, gouges, material left and continuous stock findings.
     pub stock_findings: Vec<Finding>,
     /// A later setup replayed from the blank, not from the stock the setup
     /// before it left.
@@ -177,11 +187,12 @@ pub struct Replay {
     pub lowering: Option<Lowering>,
     pub transferred: bool,
     pub stock_coverage: StockCoverage,
+    audit: StockAudit,
     /// Jerk-limited seconds confirmed with the posted program's blend
     /// options. Unavailable when the post or controller model is unavailable.
     pub machine_total: Option<f64>,
     pub machine_ops: BTreeMap<String, f64>,
-    pub motion: MotionProgram,
+    pub motion: Arc<MotionProgram>,
     pub machine: Box<dyn Kinematics>,
     pub tools: Vec<Tool>,
     /// The operation behind each replay index. A toolpath that could not be
@@ -227,11 +238,15 @@ pub type StockHandover = (
 
 /// Whether stock includes every posted program through the setup that left it.
 #[derive(Clone)]
-pub struct StockCoverage(Option<String>);
+pub struct StockCoverage {
+    complete: bool,
+    owner: std::sync::Weak<Simulation>,
+    source: Arc<continuous::MotionSource>,
+}
 
 impl StockCoverage {
     pub fn is_complete(&self) -> bool {
-        self.0.is_some()
+        self.complete
     }
 }
 
@@ -265,6 +280,7 @@ pub struct ReplayMemo {
     tiles: tiles::Tiles,
     verdicts: tiles::Verdicts,
     findings: checks::Findings,
+    audits: continuous::Audits,
     pub(crate) lowerings: crate::program::LoweringTraces,
     pub(crate) postings: crate::post::PostingTraces,
     /// Whether an operation's moves were swept clear for blending.
@@ -300,6 +316,7 @@ impl ReplayMemo {
             ("decoded", self.decoded.stats()),
             ("decoded_stretch", self.decoded.stretch_stats()),
             ("clearance_findings", self.findings.stats()),
+            ("continuous_stock", self.audits.stats()),
             ("playback_stock", self.played.stats()),
             ("replay_stock", self.judged.stats()),
             ("stock_tiles", self.tiles.stats()),
@@ -330,6 +347,13 @@ impl Replay {
     }
 
     pub fn build(input: ReplayInput<'_>) -> Result<Self, ReplayError> {
+        Self::build_in(input, None)
+    }
+
+    pub(crate) fn build_in(
+        input: ReplayInput<'_>,
+        lineage: Option<&mut Lineage<'_>>,
+    ) -> Result<Self, ReplayError> {
         let ReplayInput {
             setup: setup_id,
             part,
@@ -359,10 +383,14 @@ impl Replay {
         );
         let transfer = handover.as_ref().and_then(|handover| {
             let (stock, transform) = &handover.stock;
-            StockTransfer::new(&**stock, *transform).map(|transfer| (transfer, &handover.coverage))
+            StockTransfer::new(&**stock, *transform).map(|transfer| {
+                let coverage = &handover.coverage;
+                let consistent = continuous::same_owner((**stock).as_ref(), &coverage.owner);
+                (transfer, coverage, *transform, consistent)
+            })
         });
         program
-            .and_then(|program| program.replay(transfer, memo, canceled, timing))
+            .and_then(|program| program.replay(transfer, memo, canceled, timing, lineage))
             .map_err(|error| error.settled(setup_id, canceled))
     }
 }
@@ -391,6 +419,8 @@ struct ReplayProgram<'a> {
     lowered: Arc<LoweredSetup>,
     motion: MotionProgram,
     program_identity: Option<String>,
+    posted_text: Option<[u8; 32]>,
+    labels: Option<[u8; 32]>,
     lowering: Option<Lowering>,
     decoded_inputs: Option<[u8; 32]>,
     decoded_stretches: Vec<chipwise_sim::motion::MotionStretch>,
@@ -452,10 +482,13 @@ impl<'a> ReplayProgram<'a> {
         let mut failures = Vec::new();
         let mut left_out = Vec::new();
         let mut planned_axes = Vec::new();
+        let mut posted_text = None;
         let mut decoded_inputs = None;
         let mut decoded_stretches = Vec::new();
         let (lowered, motion, program_identity, lowering) = match replay {
             Ok(((posted, program_key), lowering)) => {
+                use sha2::{Digest, Sha256};
+                posted_text = Some(Sha256::digest(posted.text.as_bytes()).into());
                 let lowered = Arc::clone(&lowering.setup);
                 let decoded = decoded::DecodedProgram::for_replay(
                     &posted,
@@ -559,6 +592,8 @@ impl<'a> ReplayProgram<'a> {
             lowered,
             motion,
             program_identity,
+            posted_text,
+            labels: chipwise_cam::traces::input_key(operation_names),
             lowering,
             decoded_inputs,
             decoded_stretches,
@@ -574,10 +609,16 @@ impl<'a> ReplayProgram<'a> {
     /// at once, then judge the stock.
     fn replay(
         self,
-        transfer: Option<(StockTransfer<'_>, &StockCoverage)>,
+        transfer: Option<(
+            StockTransfer<'_>,
+            &StockCoverage,
+            chipwise_kinematics::Transform,
+            bool,
+        )>,
         memo: Option<&ReplayMemo>,
         canceled: &AtomicBool,
         timing: &(dyn Fn(&str, Instant) + Sync),
+        lineage: Option<&mut Lineage<'_>>,
     ) -> Result<Replay, ReplayError> {
         let Self {
             setup_id,
@@ -592,6 +633,8 @@ impl<'a> ReplayProgram<'a> {
             lowered,
             motion,
             program_identity,
+            posted_text,
+            labels,
             lowering,
             decoded_inputs,
             decoded_stretches,
@@ -609,17 +652,16 @@ impl<'a> ReplayProgram<'a> {
         };
         let previous = previous_program(planned, setup_id);
         let transferred = transfer.is_some();
-        let (transfer, incoming_complete) = match transfer {
-            Some((transfer, coverage)) => (
+        let (transfer, prior, incoming_complete) = match transfer {
+            Some((transfer, coverage, map, consistent)) => (
                 Some(transfer),
-                previous.is_some_and(|entry| coverage.0.as_deref() == Some(entry.setup.as_str())),
+                consistent.then_some((&coverage.source, map)),
+                consistent && coverage.complete,
             ),
-            None => (None, previous.is_none()),
+            None => (None, None, previous.is_none()),
         };
         let program_complete =
             program_completed(program_identity.as_deref(), program_findings.iter());
-        let stock_coverage =
-            StockCoverage((incoming_complete && program_complete).then(|| setup_id.to_owned()));
         // The sweep binds the program's tools to its own table; the checks
         // read the program as decoded.
         let mut swept = motion.clone();
@@ -711,8 +753,35 @@ impl<'a> ReplayProgram<'a> {
             }
         }
         let (tools, stock) = sweep?;
-        let motion = swept;
+        let motion = Arc::new(swept);
+        let started = Instant::now();
+        let source = continuous::Stage {
+            part,
+            planned,
+            program,
+            frame,
+            lowered: &lowered,
+            motion: &motion,
+            tools: &tools,
+            published: lowering.as_ref().and_then(|l| l.evidence.published),
+            posted: posted_text,
+            labels,
+            identity: program_identity.as_deref(),
+            complete: program_complete && program.omitted.values().all(Vec::is_empty),
+            prior,
+        }
+        .source(canceled, lineage)?;
+        let (audit, pending) = source.check(memo.map(|memo| &memo.audits), canceled)?;
+        let stock_coverage = StockCoverage {
+            complete: incoming_complete
+                && program_complete
+                && (!transferred || source.transferred()),
+            owner: Arc::downgrade(&stock),
+            source,
+        };
         let mut stock_findings = stock_findings(&stock, &context);
+        audit.extend_findings(&motion.moves, &context, &mut stock_findings);
+        timing("simulation continuous stock", started);
         // Threads are judged once: on the stock the job's last program
         // leaves, when every setup before it handed its stock on.
         let last = planned
@@ -753,6 +822,12 @@ impl<'a> ReplayProgram<'a> {
             }
         }
         let machine_total = controller.map(|times| times.total_s);
+        if canceled.load(Ordering::Relaxed) {
+            return Err(ReplayError::Canceled);
+        }
+        if let Some(entry) = pending {
+            entry.publish(&audit, canceled)?;
+        }
         Ok(Replay {
             stock,
             tolerance,
@@ -763,6 +838,7 @@ impl<'a> ReplayProgram<'a> {
             lowering,
             transferred,
             stock_coverage,
+            audit,
             machine_total,
             machine_ops,
             motion,
@@ -782,18 +858,20 @@ impl<'a> ReplayProgram<'a> {
 /// the stock the setup starts from. A toolpath that cannot be lowered is
 /// left out, as in [Replay].
 pub struct Playback {
-    /// The stock as the toolpaths leave it, in the setup work frame.
+    /// Sampled stock as the toolpaths leave it, in the setup work frame.
+    /// For an ordered continuous prefix use [Self::stock_at].
     /// Its removal clock is the move index plus fraction along the move.
     /// Use motion.moves.len() as the volume extent, even after a feed edit.
     pub stock: Arc<Unjudged>,
     /// All inputs to the stock, excluding the clock the view plays it on.
     pub volume_key: Option<[u8; 32]>,
-    pub motion: MotionProgram,
+    pub motion: Arc<MotionProgram>,
     pub machine: Box<dyn Kinematics>,
     pub tools: Vec<Tool>,
     /// The operation behind each playback index.
     pub ops: Vec<String>,
     pub transferred: bool,
+    source: Option<Arc<continuous::MotionSource>>,
     inspection: Option<inspection::Source>,
     inspection_deflection_mm: Option<f64>,
     inspection_complete: bool,
@@ -905,7 +983,29 @@ impl Playback {
         }
         .play(&mut motion, memo)?;
         timing("playback stock sweep", started);
+        let motion = Arc::new(motion);
+        let prior = handover
+            .as_ref()
+            .filter(|_| transferred)
+            .and_then(|(play, map)| Some((play.bound_source().ok()?, *map)));
+        let source = continuous::Stage {
+            part,
+            planned,
+            program,
+            frame,
+            lowered,
+            motion: &motion,
+            tools: &tools,
+            published: None,
+            posted: None,
+            labels: None,
+            identity: None,
+            complete: inspection_complete && program.omitted.values().all(Vec::is_empty),
+            prior,
+        }
+        .source(canceled, None)?;
         Ok(Self {
+            source: Some(source),
             inspection_complete,
             inspection_deflection_mm: part.mesh["deflection_mm"]
                 .as_f64()
@@ -1214,10 +1314,26 @@ fn work_motion<'a>(
         max_tip_feed_ratio: 1.0,
         winding_turns_by_axis: chipwise_sim::motion::unwound(rotaries()),
     };
+    let mut active_wear = false;
     program.moves = moves
         .flat_map(|(motion, start, duration)| {
             program.record_winding(rotaries(), &motion.from, &motion.to);
-            lowered::timed_source_moves(lowering, motion, start, duration)
+            let mut compensated = active_wear;
+            if let Some(tag) = &motion.tag {
+                compensated |= tag.compensation != chipwise_toolpath::CompensationSide::Off;
+                if let Some(change) = tag.wear {
+                    compensated = true;
+                    active_wear = change != chipwise_toolpath::CompensationChange::Off;
+                }
+            }
+            lowered::timed_source_moves(lowering, motion, start, duration).map(
+                move |mut movement| {
+                    movement.controller_compensated = compensated;
+                    movement.chip_clearance =
+                        motion.tag.as_ref().is_some_and(|tag| tag.chip_clearance);
+                    movement
+                },
+            )
         })
         .map(|mut movement| {
             let work = |joints: &mut chipwise_kinematics::Joints| {
@@ -1336,8 +1452,30 @@ fn lower_for_view(
                     ),
                     _,
                 ) if !preview => preview = true,
+                // Keep the refusal and show nominal motion only. Replay must
+                // inspect the same obstruction, e.g. a rapid crossing stock
+                // which an omitted predecessor would have cleared.
+                (ChainError::Stock(error), _)
+                    if !preview
+                        && matches!(
+                            error.link_refusal,
+                            Some(chipwise_camcore::pipeline::LinkRefusal::StockMotion { .. })
+                        ) =>
+                {
+                    preview = true
+                }
                 (ChainError::Lowering(_), Some(index)) if index < program.toolpaths.len() => {
-                    let path = program.to_mut().toolpaths.remove(index);
+                    let subset = program.to_mut();
+                    let path = subset.toolpaths.remove(index);
+                    // A recorded handoff downstream of an omission includes
+                    // material removal no longer present in the program.
+                    subset.incoming_stock.remove(&path.op.0);
+                    for later in &subset.toolpaths[index..] {
+                        subset.incoming_stock.remove(&later.op.0);
+                    }
+                    // Even if a previous refusal led to nominal playback,
+                    // attempt the changed subset with checks enabled first.
+                    preview = false;
                     left_out.push((path.op.0, cause));
                     if program.toolpaths.is_empty() {
                         return Err(ReplayError::NothingToReplay { findings });

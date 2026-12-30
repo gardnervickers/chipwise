@@ -149,6 +149,18 @@ impl LoweringError {
         if let Self::MachineCollision { collision, .. } = self {
             finding.machine_part = Some(collision.first.clone());
         }
+        if let Self::InvalidToolpath { error, .. } = self {
+            finding.at = error.location.map(|point| At {
+                frame: Frame::Part,
+                xyz: point.to_array(),
+            });
+            finding.source = error.span.zip(error.item).and_then(|(span, index)| {
+                Some(Span {
+                    span: span.try_into().ok()?,
+                    index: index.try_into().ok()?,
+                })
+            });
+        }
         if let Some(at) = self.location() {
             finding.op = Some(at.op_id.0.clone());
             finding.at = Some(At {

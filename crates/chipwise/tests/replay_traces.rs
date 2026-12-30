@@ -2,7 +2,9 @@
 
 use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl,
-    replay::{Playback, PlaybackInput, Replay, ReplayInput, ReplayMemo},
+    replay::{
+        DecodedCursor, PlannedCursor, Playback, PlaybackInput, Replay, ReplayInput, ReplayMemo,
+    },
 };
 use chipwise_cam::{Planned, ValidatedPaths, ValidatedToolpath};
 use chipwise_toolpath::Toolpath;
@@ -69,15 +71,67 @@ fn check_facing() {
             },
         })
     };
+    let play = Playback::build(PlaybackInput {
+        setup: "top",
+        part,
+        planned,
+        previous: None,
+        memo: Some(&memo),
+        canceled: &canceled,
+        timing: &|_, _| {},
+    })
+    .unwrap();
+    let playback = play.stock_at(PlannedCursor::End).unwrap();
+    let mut budget = chipwise_dexel::stock::proof::Budget::new(32 << 20, 32 << 20, &|| false);
+    assert!(playback.prefix(&mut budget).unwrap().is_complete());
+    assert!(!playback.is_decoded());
+    assert!(play.stock_at(PlannedCursor::Through(0, f64::NAN)).is_err());
+    assert_eq!(
+        PlannedCursor::from_playback_clock(0., 1).unwrap(),
+        PlannedCursor::Through(0, 0.)
+    );
+    assert_eq!(
+        PlannedCursor::from_playback_clock(1., 1).unwrap(),
+        PlannedCursor::End
+    );
+    let mut original = None;
     for name in ["Face coupon", "Face coupon", "Face renamed", "Face coupon"] {
         let names = BTreeMap::from([(FACE.to_owned(), name.to_owned())]);
         let fresh = run(planned, &names, None).unwrap();
-        let warm = run(planned, &names, Some(&memo)).unwrap();
+        let mut warm = run(planned, &names, Some(&memo)).unwrap();
         assert!(
             fresh.program.is_some(),
             "the coupon must replay the posted program"
         );
         assert!(!fresh.motion.moves.is_empty());
+        let clock = warm.stock_at(DecodedCursor::End).unwrap();
+        assert!(clock.is_decoded());
+        assert!(clock.prefix(&mut budget).unwrap().is_complete());
+        assert_eq!(
+            clock.key(),
+            fresh.stock_at(DecodedCursor::End).unwrap().key()
+        );
+        assert_ne!(clock.key(), playback.key());
+        let key = *original.get_or_insert(clock.key());
+        assert_eq!(key == clock.key(), name == "Face coupon");
+        assert_ne!(
+            warm.stock_at(DecodedCursor::Before(0)).unwrap().key(),
+            warm.stock_at(DecodedCursor::Through(0, 0.)).unwrap().key()
+        );
+        assert!(
+            warm.stock_at(DecodedCursor::Before(warm.motion.moves.len()))
+                .is_err()
+        );
+        assert!(warm.stock_at(DecodedCursor::Through(0, 1.00001)).is_err());
+        assert_eq!(
+            warm.continuous_stock().issues,
+            fresh.continuous_stock().issues
+        );
+        assert!(
+            warm.continuous_stock().is_clear(),
+            "{:?}",
+            warm.continuous_stock()
+        );
         assert!(
             evidence(&fresh) == evidence(&warm),
             "fresh and traced replay differ"
@@ -86,9 +140,21 @@ fn check_facing() {
             fresh.stock.volume(16, fresh.motion.total).bytes,
             warm.stock.volume(16, warm.motion.total).bytes
         );
+        let original = warm.tools[0].number;
+        warm.tools[0].number += 1;
+        assert!(warm.stock_at(DecodedCursor::End).is_err());
+        warm.tools[0].number = original;
+        assert!(warm.stock_at(DecodedCursor::End).is_ok());
+        std::sync::Arc::make_mut(&mut warm.motion).moves[0].t1 += 1.;
+        assert!(warm.stock_at(DecodedCursor::End).is_err());
     }
     let stats = memo.trace_stats();
     if memo.is_enabled() {
+        assert_eq!(stats["continuous_stock"].hits, 2, "repeat and undo");
+        assert_eq!(
+            stats["continuous_stock"].key_misses, 2,
+            "original and renamed NC"
+        );
         assert!(stats["decoded"].hits >= 2, "{stats:?}");
         assert!(stats["clearance_findings"].hits >= 2, "{stats:?}");
         assert!(stats["stock_tiles"].hits >= 2, "{stats:?}");
@@ -124,6 +190,10 @@ fn check_facing() {
     );
     let edited_stats = memo.trace_stats();
     if memo.is_enabled() {
+        assert_eq!(
+            edited_stats["continuous_stock"].key_misses,
+            stats["continuous_stock"].key_misses + 1
+        );
         assert_eq!(edited_stats["decoded"].hits, stats["decoded"].hits + 1);
         // The program's findings and its one operation's are both checked.
         assert_eq!(
@@ -145,6 +215,40 @@ fn check_facing() {
         run(&edited, &names, Some(&memo)),
         Err(chipwise::replay::ReplayError::Canceled)
     ));
+    // Force cancellation just after the last geometric check. The aborted
+    // replay must not warm the independent audit, including on a retry
+    // with identical NC and motion.
+    canceled.store(false, std::sync::atomic::Ordering::Relaxed);
+    let retry = ReplayMemo::default();
+    let interrupted = Replay::build(ReplayInput {
+        setup: "top",
+        part,
+        planned: &edited,
+        operation_names: &names,
+        previous: None,
+        memo: Some(&retry),
+        canceled: &canceled,
+        timing: &|stage, _| {
+            if stage == "simulation continuous stock" {
+                canceled.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+    });
+    assert!(matches!(
+        interrupted,
+        Err(chipwise::replay::ReplayError::Canceled)
+    ));
+    canceled.store(false, std::sync::atomic::Ordering::Relaxed);
+    let retried = run(&edited, &names, Some(&retry)).unwrap();
+    assert!(evidence(&retried) == evidence(&fresh));
+    assert_eq!(
+        retried.continuous_stock().issues,
+        fresh.continuous_stock().issues
+    );
+    if retry.is_enabled() {
+        let stats = retry.trace_stats()["continuous_stock"];
+        assert_eq!((stats.hits, stats.key_misses), (0, 2));
+    }
 }
 
 fn evidence(replay: &Replay) -> Vec<u8> {
@@ -220,7 +324,13 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
     let edited = engine.plan(&document, &PlanControl::default()).unwrap();
     let old = initial.toolpaths(&setup);
     let new = edited.toolpaths(&setup);
-    assert_eq!((old.len(), new.len()), (2, 2));
+    assert_eq!(
+        (old.len(), new.len()),
+        (2, 2),
+        "initial {:?}, edited {:?}",
+        initial.planned().export.blocking_reasons,
+        edited.planned().export.blocking_reasons
+    );
     assert!(old[0] == new[0], "facing changed");
     assert!(
         old[1] != new[1],
@@ -281,6 +391,17 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         hash.update(&replay.stock.volume(16, replay.motion.total).bytes);
         let hash = format!("{:x}", hash.finalize());
         if trace {
+            let audit = replay.continuous_stock();
+            eprintln!(
+                "coupon_stock {label} checked={} contacts={} unresolved={} retraces={} work={} bytes={} first={:?}",
+                audit.checked,
+                audit.contacts,
+                audit.unresolved,
+                audit.retraces,
+                audit.stats.work,
+                audit.stats.peak_bytes,
+                audit.issues.first()
+            );
             eprintln!(
                 "coupon_run {label} {:.3} {hash} {:?} blocks={} {:?}",
                 elapsed.as_secs_f64() * 1000.,
@@ -377,6 +498,15 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
 // still sweep middle's stock, but cannot judge threads for the whole job.
 #[test]
 fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
+    check_transfer(false);
+}
+
+#[test]
+fn a_quarter_turn_carries_the_predecessors_cut_before_the_first_move() {
+    check_transfer(true);
+}
+
+fn check_transfer(turned: bool) {
     use chipwise::replay::Handover;
     use std::sync::{Arc, atomic::Ordering};
 
@@ -388,6 +518,9 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
     for (id, offset, operation_id) in setups {
         let mut setup = job.setups[0].clone();
         setup.id = id.into();
+        if turned && id == "middle" {
+            setup.axes.x.direction = [0., 1., 0.];
+        }
         setup.work_offset = offset.into();
         job.setups.push(setup);
         let mut operation = job.operations[0].clone();
@@ -423,7 +556,12 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
         paths.insert(id.to_owned(), published(path));
     }
     let planned = plan.planned().with_toolpaths(paths);
-    let run = |planned: &Planned, setup: &str, prior: Option<(&str, Arc<Replay>)>| {
+    let memo = ReplayMemo::default();
+    let build = |planned: &Planned,
+                 setup: &str,
+                 prior: Option<(&str, Arc<Replay>)>,
+                 names: &BTreeMap<String, String>,
+                 traced: bool| {
         let frame = chipwise::frame::setup_frame(planned, Some(setup)).unwrap();
         let previous = || -> Option<Handover> {
             let (id, replay) = prior.as_ref()?;
@@ -438,9 +576,9 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
             setup,
             part: document.part().inner(),
             planned,
-            operation_names: &BTreeMap::new(),
+            operation_names: names,
             previous: Some(&previous),
-            memo: None,
+            memo: traced.then_some(&memo),
             canceled: &AtomicBool::new(false),
             timing: &|stage, _| {
                 if stage == "simulation threads" {
@@ -451,9 +589,22 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
         .unwrap();
         (Arc::new(replay), checked.load(Ordering::Relaxed))
     };
+    let run =
+        |plan: &Planned, setup: &str, prior| build(plan, setup, prior, &BTreeMap::new(), true);
 
     let (middle, _) = run(&planned, "middle", None);
     assert!(middle.blank_note.is_some());
+    let mut budget = chipwise_dexel::stock::proof::Budget::new(1 << 20, 32 << 20, &|| false);
+    let prefix = |r: &Replay, budget: &mut chipwise_dexel::stock::proof::Budget<'_>| {
+        r.stock_at(DecodedCursor::End).unwrap().prefix(budget)
+    };
+    assert!(matches!(
+        prefix(&middle, &mut budget),
+        Err(chipwise_dexel::stock::proof::Stop::Unknown(
+            chipwise_dexel::stock::proof::Reason::History
+        ))
+    ));
+    assert!(!middle.continuous_stock().is_clear());
     assert!(middle.can_transfer_stock());
     let (last, checked) = run(&planned, "last", Some(("middle", middle)));
     assert!(last.transferred);
@@ -468,13 +619,67 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
 
     let (top, _) = run(&planned, "top", None);
     assert!(top.stock_coverage.is_complete());
+    let mut sibling = planned.with_toolpaths(
+        planned
+            .programs
+            .iter()
+            .map(|p| (p.setup.clone(), p.toolpaths.clone()))
+            .collect(),
+    );
+    sibling.programs[0].work_offset = "G57".to_owned();
+    let (mixed, checked) = run(&sibling, "middle", Some(("top", Arc::clone(&top))));
+    assert!(!checked && !mixed.stock_coverage.is_complete());
+    assert!(prefix(&mixed, &mut budget).is_err());
+    assert!(!mixed.continuous_stock().is_clear());
     let (skipped, checked) = run(&planned, "last", Some(("top", Arc::clone(&top))));
     assert!(skipped.transferred);
     assert!(!checked && !skipped.stock_coverage.is_complete());
 
     let (middle, _) = run(&planned, "middle", Some(("top", top)));
+    if turned {
+        use chipwise_dexel::stock::proof::{Bounds, Class};
+        // Same downstream program. A different first setup NC header
+        // still names a different source, even with identical cuts.
+        let names = BTreeMap::from([(FACE.to_owned(), "Renamed top pass".to_owned())]);
+        let (renamed, _) = build(&planned, "top", None, &names, true);
+        let stats = memo.trace_stats()["continuous_stock"];
+        let (other, _) = run(&planned, "middle", Some(("top", Arc::clone(&renamed))));
+        let (fresh, _) = build(
+            &planned,
+            "middle",
+            Some(("top", renamed)),
+            &BTreeMap::new(),
+            false,
+        );
+        let id = |replay: &Replay| replay.stock_at(DecodedCursor::End).unwrap().key();
+        assert_eq!(middle.program, other.program);
+        assert_ne!(id(&middle), id(&other));
+        assert_eq!(id(&other), id(&fresh));
+        assert_eq!(
+            other.continuous_stock().issues,
+            fresh.continuous_stock().issues
+        );
+        if memo.is_enabled() {
+            assert_eq!(
+                memo.trace_stats()["continuous_stock"].key_misses,
+                stats.key_misses + 1
+            );
+        }
+        let before = middle
+            .stock_at(DecodedCursor::Before(0))
+            .unwrap()
+            .prefix(&mut budget)
+            .unwrap();
+        // The cube occupies [0,25.4]^3, with a millimetre of stock above
+        // the face. This setup has X along +Y, Y along -X, unchanged Z.
+        let mut at = |point| before.classify(Bounds::point(point), &mut budget).unwrap();
+        assert_eq!(at([9.125, -8.375, 20.]), Class::Solid);
+        assert_eq!(at([9.125, -8.375, 26.3]), Class::Air);
+        assert_eq!(at([8.375, 9.125, 20.]), Class::Air);
+    }
     let (last, checked) = run(&planned, "last", Some(("middle", middle)));
     assert!(last.transferred && checked);
+    assert!(prefix(&last, &mut budget).unwrap().is_complete());
     assert!(last.stock_coverage.is_complete());
 
     let last_paths = planned
@@ -493,4 +698,99 @@ fn a_later_stock_transfer_does_not_repair_a_replay_gap() {
     let (preview, checked) = run(&single, "last", None);
     assert!(preview.program.is_none() && !preview.motion.moves.is_empty());
     assert!(!checked && !preview.stock_coverage.is_complete());
+    assert!(preview.stock_at(DecodedCursor::End).is_err());
+}
+
+#[test]
+fn the_emitted_rapid_has_its_own_clearance_after_rounding() {
+    use chipwise::replay::verify_stock_motion;
+    use chipwise_dexel::stock::{StockShape, seed};
+    use chipwise_sim::motion::{JointMove, MoveKind};
+
+    // A shifted zero puts the face heights between output-grid points.
+    let mut job = facing_job();
+    job.setups[0].origin.custom = Some([0., 0., -0.00003]);
+    let engine = Engine::new(EngineOptions::default());
+    let document = Document::new(Part::from_step(CUBE).unwrap(), job);
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    let part = document.part().inner();
+    let planned = plan.planned();
+    let canceled = AtomicBool::new(false);
+    let playback = Playback::build(PlaybackInput {
+        setup: "top",
+        part,
+        planned,
+        previous: None,
+        memo: None,
+        canceled: &canceled,
+        timing: &|_, _| {},
+    })
+    .unwrap();
+    let replay = Replay::build(ReplayInput {
+        setup: "top",
+        part,
+        planned,
+        previous: None,
+        memo: None,
+        operation_names: &BTreeMap::new(),
+        canceled: &canceled,
+        timing: &|_, _| {},
+    })
+    .unwrap();
+    assert!(replay.program.is_some());
+    // Match an actual lowered positioning block to its posted readback
+    // using its canonical origin and both endpoints, not the move index.
+    let low = |m: &JointMove| m.from[2].min(m.to[2]);
+    let (a, b) = replay
+        .motion
+        .moves
+        .iter()
+        .find_map(|b| {
+            if b.kind != MoveKind::Rapid || b.source.is_none() || b.line == 0 {
+                return None;
+            }
+            playback
+                .motion
+                .moves
+                .iter()
+                .find(|a| {
+                    a.kind == MoveKind::Rapid
+                        && a.source == b.source
+                        && a.op == b.op
+                        && a.from
+                            .into_iter()
+                            .chain(a.to)
+                            .zip(b.from.into_iter().chain(b.to))
+                            .all(|(x, y)| (x - y).abs() < 0.001)
+                        && low(a) - low(b) > 0.00001
+                })
+                .map(|a| (a, b))
+        })
+        .expect("a rounded down rapid in the face program");
+    // These are vertical spindle moves in XYZ. Interpose an independently
+    // specified flat obstacle halfway between the two lowest tip heights.
+    let z = low(a).midpoint(low(b));
+    let obstacle = seed::shape(StockShape::Box {
+        min: [-100., -100., z - 1.],
+        max: [100., 100., z],
+    })
+    .unwrap();
+    let lowered = verify_stock_motion(
+        obstacle.clone(),
+        playback.machine.as_ref(),
+        &[*a],
+        &playback.tools,
+        &canceled,
+    )
+    .unwrap();
+    assert!(lowered.is_clear(), "{a:?} {lowered:?}");
+    let posted = verify_stock_motion(
+        obstacle,
+        replay.machine.as_ref(),
+        &[*b],
+        &replay.tools,
+        &canceled,
+    )
+    .unwrap();
+    assert_eq!(posted.contacts, 1, "{b:?} {posted:?}");
 }

@@ -154,6 +154,7 @@ impl NativeAdapter {
                 match gaps {
                     Some(GapReport::Generated {
                         gaps,
+                        omitted,
                         used,
                         floor_note,
                         opening,
@@ -174,7 +175,7 @@ impl NativeAdapter {
                         if recipe.goal.traversal != Traversal::LevelFirst {
                             planned = planned.with_roughing_order(used);
                         }
-                        planned.with_adaptive_gaps(gaps)
+                        planned.with_adaptive_gaps(gaps).with_omissions(omitted)
                     }
                     _ => planned,
                 }
@@ -186,6 +187,7 @@ impl NativeAdapter {
 enum GapReport {
     Generated {
         gaps: Vec<AdaptiveGap>,
+        omitted: Vec<chipwise_camcore::pipeline::OmittedCut>,
         used: TraversalUse,
         floor_note: Option<String>,
         opening: Option<adaptive::StartUse>,
@@ -503,6 +505,9 @@ impl LivePattern<'_> {
             }),
             outside_only: self.recipe.goal.outside_only,
             ramp_angle: self.recipe.goal.ramp_angle,
+            post_error: ctx
+                .tolerance
+                .share(chipwise_geom::tolerance::ToleranceStage::Post),
             entry_error: {
                 use chipwise_geom::tolerance::ToleranceStage;
                 ctx.tolerance.share(ToleranceStage::Tessellation)
@@ -590,6 +595,11 @@ impl LivePattern<'_> {
             withheld,
             ..
         } = progress;
+        if pass_count == 0
+            && let Some(error) = prepared.blocked.drain(..).next()
+        {
+            return Err(error.into());
+        }
         // A significant unreachable target still contains stock, even
         // when the operator asked to rough the whole part.
         if pass_count == 0
@@ -633,7 +643,7 @@ impl LivePattern<'_> {
         {
             if let Some(path) = drive::retract(tail, heights) {
                 prepared
-                    .offer(
+                    .attempt(
                         judge,
                         tail,
                         &path,
@@ -643,14 +653,27 @@ impl LivePattern<'_> {
                         model,
                         None,
                     )
-                    .map_err(|_| "Prepared terminal retract has no clear axial column")?;
+                    .map_err(|failure| match failure.stock {
+                        Some(error) => PreparationError::Planning(error),
+                        None => "Prepared terminal retract has no clear axial column".into(),
+                    })?;
             }
         }
         work.report(&ctx.op.0);
         let floor_note = self
             .recipe
             .floor_clearance_note(&prepared.stream, ctx.cutter.profile().max_radius());
+        let omitted = prepared
+            .blocked
+            .iter()
+            .map(|error| {
+                let mut omitted = chipwise_camcore::pipeline::OmittedCut::piece(error);
+                omitted.finding.source = None;
+                omitted
+            })
+            .collect();
         *self.gaps.lock().expect("prepared gap collection") = Some(GapReport::Generated {
+            omitted,
             gaps: prepared.gaps,
             used,
             floor_note,
@@ -1404,6 +1427,7 @@ impl LivePattern<'_> {
         work.elapsed[3] += started.elapsed();
         let LevelPlan {
             passes,
+            lead_ins,
             entries,
             proposed,
             gaps,
@@ -1420,6 +1444,7 @@ impl LivePattern<'_> {
                 index,
                 &level,
                 passes,
+                &lead_ins,
                 entries,
                 proposed,
                 heights,
@@ -1497,6 +1522,7 @@ impl LivePattern<'_> {
                     .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
             );
             prepared.add_gaps(&self.recipe.goal.frame, gaps.chain(uncut));
+            prepared.blocked.extend(driven.blocked);
             if driven.passes > 0 {
                 if matches!(
                     scheduled.source,
@@ -1521,6 +1547,7 @@ impl LivePattern<'_> {
         index: usize,
         level: &Level,
         passes: Vec<Vec<Point>>,
+        lead_ins: &[Vec<Point>],
         entries: Vec<HelixEntry>,
         proposed: Vec<Option<Vec<Point>>>,
         heights: drive::Heights<'_>,
@@ -1534,6 +1561,7 @@ impl LivePattern<'_> {
         let frame = inputs::landing_frame(ctx, level.depth)?;
         drive::level(
             level,
+            lead_ins,
             judge,
             || ctx.cancellation.is_cancelled(),
             |judge, from, to| {
@@ -1577,7 +1605,7 @@ impl LivePattern<'_> {
             first_accepted,
             &mut |judge, from, path, pass| {
                 self.recipe.check_landing(ctx, judge, level, from, path)?;
-                prepared.offer(
+                prepared.attempt(
                     judge,
                     from,
                     path,

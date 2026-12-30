@@ -11,7 +11,7 @@ use chipwise_geom::TriMesh;
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_kinematics::lower::{Carried, OperationLowering, OperationStore};
 use chipwise_kinematics::{Joints, LoweringError, MachineModel, Setup};
-use chipwise_stockview::StockSnapshot;
+use chipwise_stockview::{StockSnapshot, StockView};
 use chipwise_toolpath::Toolpath;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, atomic::Ordering};
@@ -40,8 +40,8 @@ impl MotionInputs<'_> {
             part: &self.env.part,
             fixtures: self.fixtures,
             allowance: self.allowance,
-            blank: self.env.blank,
-            blank_tolerance: self.env.tolerance.total(),
+            blank: self.env.stock.blank(),
+            blank_tolerance: self.env.stock.tolerance(),
         }
     }
 
@@ -61,11 +61,19 @@ impl MotionInputs<'_> {
     }
 
     fn keys(&self) -> Option<MotionKeys> {
-        // Selected stock is part of a plan-local identity even though
-        // the reusable BlendScene names analytic blanks only.
+        // Bind the material actually passed to lowering. ProgramGeometry's
+        // authored blank alone cannot identify a replaced stock view.
         let body = match self.body_stock {
-            Some(stock) => Some(stock.material_fingerprint()?),
-            None => None,
+            Some(stock) => (
+                Some(stock.material_fingerprint()?),
+                stock.continuous_stock()?.fingerprint()?,
+                None,
+            ),
+            None => (
+                None,
+                self.env.stock.continuous_stock()?.fingerprint()?,
+                Some(self.env.stock.tolerance()),
+            ),
         };
         // The machine record may reference STL files. Key the geometry
         // actually loaded, including the empty mesh list of an unseated setup.
@@ -105,6 +113,7 @@ impl MotionInputs<'_> {
         ))?;
         // An indexed toolpath clears its repositions against the material
         // it starts on, named by its content.
+        let mut published = Vec::with_capacity(self.paths.len());
         let operations = self
             .paths
             .iter()
@@ -113,15 +122,24 @@ impl MotionInputs<'_> {
                     None
                 } else {
                     match self.incoming.get(&path.op.0) {
-                        Some(stock) => Some(stock.material_fingerprint()?),
+                        Some(stock) => Some((
+                            stock.material_fingerprint()?,
+                            stock.continuous_stock()?.fingerprint()?,
+                        )),
                         None => None,
                     }
                 };
+                // Also retain the ordered path identity independent of stock.
+                // Replay can bind its canonical predecessor without serializing
+                // every path again. Lowering still binds its own material.
+                let path = input_key(path)?;
+                published.push(path);
                 input_key(&(path, material))
             })
             .collect::<Option<Vec<_>>>()?;
         let motion = input_key(&(scope, &operations))?;
         Some(MotionKeys {
+            published: input_key(&published)?,
             scope,
             operations,
             motion,
@@ -161,10 +179,9 @@ impl MotionInputs<'_> {
             setup: self.mount,
             tolerance: self.env.tolerance,
             scene: &scene,
-            stock: self.body_stock.map_or(
-                &self.env.stock as &dyn chipwise_stockview::StockView,
-                |stock| stock,
-            ),
+            stock: self
+                .body_stock
+                .map_or(&self.env.stock as &dyn StockView, |stock| stock),
             tools: &tools,
             remember: memo
                 .filter(|_| self.body_stock.is_none())
@@ -174,7 +191,30 @@ impl MotionInputs<'_> {
             cancel: canceled,
             progress: None,
         };
-        let mut output = if let Some(store) = &store {
+        let mut output = if let Some(store) = &store
+            && let Some((clearances, scene_id)) = input.remember
+            && let Some(scene_id) = scene_id.identity()
+            && store.traces.is_enabled()
+        {
+            // input.remember requires an original analytic blank. The
+            // chain also checks indexed handoffs before using a proof.
+            chipwise_chain::LowerRequest {
+                paths: input.paths,
+                machine: input.machine,
+                setup: input.setup,
+                tolerance: input.tolerance,
+                scene: input.scene,
+                stock: &self.env.stock,
+                tools: input.tools,
+            }
+            .lower_cached(
+                &control,
+                store,
+                clearances,
+                scene_id,
+                chain::clearance_policy(self.indexes, self.incoming),
+            )
+        } else if let Some(store) = &store {
             chain::lower_operations(input, &control, self.indexes, self.incoming, store)
         } else if self.preview {
             chain::lower_collision_preview(input, &control, self.indexes, self.incoming)
@@ -196,6 +236,8 @@ const LOWER_BYTES: usize = 64 * 1024 * 1024;
 /// Content keys of one setup's lowering inputs.
 #[derive(Clone)]
 pub struct MotionKeys {
+    /// Ordered path content before material and lowering state are added.
+    pub published: [u8; 32],
     scope: [u8; 32],
     operations: Vec<[u8; 32]>,
     /// The whole lowering's inputs, which name its motion.
@@ -284,6 +326,10 @@ pub struct LoweringTraces {
 }
 
 impl LoweringTraces {
+    fn is_enabled(&self) -> bool {
+        self.entries.lock().expect("lowering traces").is_enabled()
+    }
+
     pub fn stats(&self) -> crate::traces::TraceStats {
         self.entries.lock().expect("lowering traces").stats()
     }
@@ -339,12 +385,9 @@ impl Request<'_, '_> {
         cancel: Option<&AtomicBool>,
         memo: Option<MotionMemo<'_>>,
     ) -> Result<chain::LowerOutput, ChainError> {
-        // A selected mesh blank must not use an analytic-only cache.
-        self.inputs.lower(
-            cancel,
-            memo,
-            self.keys().filter(|_| self.inputs.body_stock.is_none()),
-        )
+        // Motion keys include both the sampled and continuous stock
+        // identities. The analytic-only scene memo is filtered separately.
+        self.inputs.lower(cancel, memo, self.keys())
     }
 
     pub fn select(
@@ -500,4 +543,54 @@ impl crate::Planned {
                 .copied()
         })
     }
+}
+
+#[test]
+fn motion_identity_tracks_the_supplied_analytic_source() {
+    use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceBudget};
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+
+    let blank = |height| {
+        StockBlank::Box(Aabb3 {
+            min: Point3::ZERO,
+            max: Point3::new(1., 1., height),
+        })
+    };
+    let tolerance = ToleranceBudget::finishing();
+    let mut env = ProgramGeometry {
+        part: crate::engine::environment::box_mesh(Point3::ZERO, Point3::ONE).unwrap(),
+        machine: chipwise_kinematics::profiles::named("xyz").unwrap(),
+        stock: AnalyticStock::new(blank(2.), tolerance.total()).unwrap(),
+        blank: blank(2.),
+        tolerance,
+    };
+    let key = |env: &ProgramGeometry| {
+        let inputs = MotionInputs {
+            env,
+            machine: &env.machine,
+            body_stock: None,
+            mount: &Setup::default(),
+            paths: &[],
+            fixtures: &[],
+            assemblies: &BTreeMap::new(),
+            allowance: 0.,
+            preview: false,
+            indexes: &BTreeMap::new(),
+            incoming: &BTreeMap::new(),
+            roughing_clearances: &[],
+        };
+        let scene = inputs.blend_scene();
+        assert_eq!(scene.blank, env.stock.blank());
+        assert_eq!(scene.blank_tolerance, env.stock.tolerance());
+        inputs.keys().unwrap().motion
+    };
+    let first = key(&env);
+    // Keep authored blank and tolerance unchanged. A different live
+    // provider cannot inherit the old lowering, even at a one-bit edit.
+    env.stock = AnalyticStock::new(blank(2_f64.next_up()), tolerance.total()).unwrap();
+    assert_ne!(first, key(&env));
+    env.stock = AnalyticStock::new(blank(2.), tolerance.total().next_up()).unwrap();
+    assert_ne!(first, key(&env));
+    env.stock = AnalyticStock::new(blank(2.), tolerance.total()).unwrap();
+    assert_eq!(first, key(&env));
 }

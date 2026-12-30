@@ -48,6 +48,7 @@ impl Proposals {
         // Charge the retained copies, including the ring and pass headers.
         let points = outlines(level)
             .chain(&plan.passes)
+            .chain(&plan.lead_ins)
             .chain(plan.entries.iter().map(|entry| &entry.orbit))
             .chain(plan.proposed.iter().flatten())
             .chain(plan.gaps.iter().flat_map(|gap| &gap.rings))

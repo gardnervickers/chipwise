@@ -1,5 +1,5 @@
 // All coordinates here are in the active setup. The inspector has its own
-// sampling window and never edits the stock accuracy or the planning job.
+// sampling window is separate from the job’s stock grid settings.
 export const axes = {XY:[0, 1, 2], XZ:[0, 2, 1], YZ:[1, 2, 0]} as const;
 export type Plane = keyof typeof axes;
 export interface Window {
@@ -8,12 +8,12 @@ export interface Window {
   span: number;
 }
 export interface Inspection extends Window {
+  state: string;
   job: string;
   rev: number;
   setup: string;
   mode: 'section' | 'surface';
-  surface: SurfacePick | null;
-  reach: number;
+  surface: {point: number[], face: number | null, triangle: number} | null;
 }
 export interface Section extends Window {
   job: string;
@@ -25,31 +25,6 @@ export interface Section extends Window {
 type Point2 = [number, number];
 type Point3 = [number, number, number];
 interface RegionBounds {min: Point3; max: Point3}
-export interface RegionQuery extends RegionBounds {
-  job: string;
-  rev: number;
-  setup: string;
-  clock: number;
-}
-// The region endpoint's unresolved reason codes and their inspector messages.
-export const regionUnresolvedText = {
-  history: 'Stock history is unavailable for this setup.',
-  motion: 'Tool motion or contact leaves this region uncertain.',
-  boundary: 'The check could not resolve a stock boundary. Try a smaller rectangle.',
-  budget: 'The check reached its work limit. Try a smaller rectangle.',
-};
-export type RegionReading =
-  | {status: 'clear'; reason: 'outsideBlank' | 'covered'; witness: null}
-  | {status: 'material'; reason: 'interiorPoint'; witness: Point3}
-  | {status: 'unresolved'; reason: keyof typeof regionUnresolvedText; witness: null};
-export interface SurfacePick {point: number[]; normal: number[]}
-export interface SurfaceQuery extends SurfacePick {
-  job: string;
-  rev: number;
-  setup: string;
-  reach: number;
-  clock: number;
-}
 export interface Raster {
   data: Uint8ClampedArray;
   size: number;
@@ -71,7 +46,7 @@ export function gridMm(pitch: number): string {
 export type StockThickness = number | 'thin';
 
 export function stockReadout(thickness: StockThickness | null, pitch: number | null) {
-  if (thickness === 'thin') return {text:'Thin stock detected · thickness unresolved', nearGrid:false};
+  if (thickness === 'thin') return {text:'Possible thin stock · thickness unresolved', nearGrid:false};
   if (thickness === null || !Number.isFinite(thickness) || thickness < 0) return null;
   if (thickness === 0) return {
     text:pitch === null ? 'No excess detected in the sample' : `No excess detected on the ${gridMm(pitch)} grid`,
@@ -87,7 +62,7 @@ export function stockReadout(thickness: StockThickness | null, pitch: number | n
   return {text:`${amount} mm stock estimate`, nearGrid:Math.min(thickness, rounded) <= pitch};
 }
 
-export function stockSectionError(message: string, {span, clock}: Pick<Section, 'span' | 'clock'>, surface = false): string {
+export function stockSectionError(message: string, {span, clock}: Pick<Section, 'span' | 'clock'>): string {
   // The section endpoint wraps local failures in the same envelope as full
   // playback errors. Match the section diagnostics before narrowing the scope.
   const detail = message.replace(/^Simulation unavailable: /, '');
@@ -98,12 +73,12 @@ export function stockSectionError(message: string, {span, clock}: Pick<Section, 
 
   // A move-prefix limit does not depend on the requested plane or its width.
   const changes: string[] = [];
-  if (!moveBudget && span < 100) changes.push(surface ? 'a longer reach' : 'a wider section');
-  if (localBudget) changes.push(surface ? 'a different surface point' : 'a different section position');
+  if (!moveBudget && span < 100) changes.push('a wider section');
+  if (localBudget) changes.push('a different section position');
   if (clock > 0) changes.push('an earlier playhead position');
   const last = changes.pop();
   const retry = last ? ` Try ${changes.length ? changes.join(', ') + ' or ' : ''}${last}.` : '';
-  return `${surface ? 'Surface sample' : 'Stock section'} unavailable. ${detail}.${retry}`;
+  return `Stock section unavailable. ${detail}.${retry}`;
 }
 
 // The tool center can sit entirely in the air inside a bore. Give a
@@ -175,56 +150,6 @@ export function sectionPosition(w: Window, point: Point3): Point2 {
 const same = (a: number, b: number) => Number.isFinite(a) && Math.abs(a - b) <= 4 * Number.EPSILON * Math.max(1, Math.abs(b));
 const samePoint = (reply: unknown, point: number[]) => Array.isArray(reply) &&
   reply.length === 3 && point.every((p, i) => same(reply[i], p));
-
-export function regionReading(q: RegionQuery, reply: any): RegionReading {
-  // A nearby region or playback position can have a different verdict.
-  const exactPoint = (point: unknown, expected: Point3) => Array.isArray(point) &&
-    point.length === 3 && expected.every((n,i) => point[i] === n);
-  if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||
-      reply.clock !== q.clock || !exactPoint(reply.min, q.min) || !exactPoint(reply.max, q.max)) {
-    throw new Error('Region result does not match this selection and playhead.');
-  }
-  const {status, reason, witness} = reply;
-  if (status === 'clear' && witness === null && (reason === 'outsideBlank' || reason === 'covered'))
-    return {status, reason, witness};
-  if (status === 'unresolved' && witness === null && typeof reason === 'string' &&
-      Object.hasOwn(regionUnresolvedText, reason))
-    return {status, reason:reason as keyof typeof regionUnresolvedText, witness};
-  if (status === 'material' && reason === 'interiorPoint' && Array.isArray(witness) && witness.length === 3 &&
-      witness.every((n,i) => Number.isFinite(n) && n >= q.min[i] && n <= q.max[i]))
-    return {status, reason, witness: [witness[0],witness[1],witness[2]]};
-  throw new Error('Invalid stock region result.');
-}
-
-export function surfaceReading(q: SurfaceQuery, reply: any) {
-  if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||
-      !same(reply.clock, q.clock) || !same(reply.reach, q.reach) ||
-      !samePoint(reply.point, q.point) || !samePoint(reply.normal, q.normal)) {
-    throw new Error('Surface sample does not match this playback.');
-  }
-  const mesh: number | null = reply.meshDeflectionMm;
-  if (mesh !== null && !(mesh > 0 && Number.isFinite(mesh))) throw new Error('Invalid surface mesh scale.');
-  if (reply.state === 'unresolved_surface') return {text:'Surface direction unresolved here', grid:null, step:null, mesh, nearGrid:false};
-
-  const grid = gridPitch(reply.pitchMm);
-  const step: number = reply.sampleMm;
-  if (!grid || !(step > 0 && step <= q.reach)) throw new Error('Invalid surface sample grid.');
-  const scale = Math.max(grid, step, mesh ?? 0);
-  const estimate = reply.state === 'estimated' && reply.thicknessMm > 0 && reply.thicknessMm <= q.reach
-    ? stockReadout(reply.thicknessMm, scale) : null;
-  let text: string;
-  switch (reply.state) {
-    case 'estimated':
-      if (!estimate) throw new Error('Invalid stock estimate.');
-      text = estimate.nearGrid ? 'Thin stock detected' : estimate.text;
-      break;
-    case 'none_detected': text = 'No attached excess detected'; break;
-    case 'at_limit': text = `Stock reaches the ${gridMm(q.reach)} sample limit`; break;
-    case 'target_boundary': text = 'A model boundary interrupts the sample'; break;
-    default: throw new Error('Invalid surface sample.');
-  }
-  return {text, grid, step, mesh, nearGrid:estimate?.nearGrid ?? false};
-}
 
 export function raster(q: Section, reply: any): Raster {
   if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||

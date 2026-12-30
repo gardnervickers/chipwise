@@ -45,6 +45,55 @@ actual place in the stock history. Earlier choices can still block a later
 stroke. A closed outside profile with an automatic start may try a new seam
 and recheck both leads. An explicit start keeps its attachment.
 
+### What a stock answer means
+
+A drilling cycle can cross a pillar that fits between the sampled rays. A finer
+grid can reveal it, and a small movement of the grid can hide it again. Ask
+which volume the decision covers and which motions have already occurred.
+
+| Question | Evidence required |
+| --- | --- |
+| What should playback draw? | A sampled stock model at the playhead. Its spacing describes the grid. It supplies no general bound on the size of a missed feature. |
+| Can the tool travel here? | Check the entire moving assembly against the incoming material. Check each leg of a replacement route. A cutter withdrawing inside its own cut can touch the boundary without cutting again. That permission does not extend to the shank or holder. |
+| Did the posted program clear it? | Reconstruct the stock in decoded motion order. A rounded coordinate or a different interpolation can change the answer. Planning approval cannot substitute for [checking the emitted motion](continuous-replay.md). |
+| Is the selected surface within a limit? | A material witness can disprove an upper limit. A passing result needs an upper bound over the whole selected region, including the trim. Material above a floor and material attached to it are different quantities. |
+
+Retain the original solid and the history of cutting motion through the
+requested instant. Bound remaining material from both sides. To establish
+air, subtract only what the cutter certainly removed. To establish material,
+exclude everything the cutter might have removed. Refine a disputed area
+against the original geometry. If the source, numerical bounds or work budget
+cannot settle the question, return the reason for uncertainty. Never let a
+future cut clear its own approach.
+
+Keep the motion source, setup transform, assembly and cursor with the answer.
+A measurement from another branch of an edit cannot describe the current job
+just because both revisions have the same number. Discard canceled work.
+Intentional material left for a later operation is a machining outcome.
+It does not by itself prevent posting.
+
+An [external stock model](../crates/chipwise-stockview/README.md#writing-a-stock-model)
+can keep its own grid and use `lowered_with_history` to carry the original
+solid and ordered cuts with each snapshot. An enclosure alone can prove
+that the tool stays outside. It cannot establish that a pocket is empty.
+
+An indexed withdrawal can be exactly axial in the setup even when the
+rounded part coordinates suggest a small sideways movement. For that case
+[`AxialRise`](../crates/chipwise-toolpath/src/model.rs) binds the axis and
+both stations to the command. Check the original cutter position against
+the preceding cut, bound the join and check the noncutting layers throughout.
+Lowering consumes this intent. A post that changes the motion still has to
+clear the stock along the path the machine receives.
+
+Keep the cost local without weakening the answer. The [ordered sweep
+history](../crates/chipwise-dexel/src/stock/proof/history.rs) bounds groups
+of earlier cuts so an inspection can skip unrelated branches. For one
+[known window](../crates/chipwise-dexel/src/stock/inspect/window.rs), visit
+the commands in order but retain only sweeps that can affect that window.
+For peak height the window extends all the way through the original stock.
+An open measurement session can receive another location, so it needs the
+complete history. Never publish a filtered history for another question.
+
 ### Blind caller review
 
 A shared interface should preserve the distinctions another caller needs to make its own decision. For example, Adaptive checks for stock above the stepdown up to the end of the flute. Finishing can check a narrower region up to the top of the stock. A clearance result only applies to the volume actually checked.
@@ -102,11 +151,24 @@ qualify and retain a machine solution.
 
 Use a right-handed part frame for canonical cuts. The unit tool axis runs from tip to spindle. Evaluate height and direction in the operation frame, clearance in the relevant scene and joint limits in machine coordinates. Name the frame at conversions. Planning uses millimetres, seconds, mm/min, radians for geometric angles and degrees for rotary joint coordinates. Keep geometry in double precision through planning. Use [geometric tolerances](../crates/chipwise-geom/src/tolerance.rs) to account for sampling, fitting, interpolation and output precision. A stock grid pitch describes a sample spacing.
 
+Preserve [exact coordinate permutations](../crates/chipwise-geom/tests/rigid_axes.rs)
+when a setup specifies signed coordinate axes. A quarter turn can exchange
+axes without mixing an axial displacement into a lateral one. A nearby
+angle is a different rotation. A cache that relies on how points transform
+must distinguish the representations even if their rounded matrices agree.
+
 Preserve deterministic ordering when candidates tie and when workers finish out of order. A failure should retain the operation, stage, location if known and reason. Unknown clearance remains unresolved. Keep the upstream source and license attribution on ported code.
 
 ## Reuse after editing a cut
 
 Record dependencies at the decision that reads them. A [setting read](../crates/chipwise-cam/src/engine/setting_reads.rs) may affect geometry, a predicate or just a value written into the result. Stock queries also depend on the incoming material, tool, frame and sequence. A matching picture or unchanged final volume cannot prove reuse. When evidence is incomplete, recompute. A cancelled attempt cannot publish partial evidence.
+
+If earlier cuts change, a former high transfer may still be legal while a
+shorter rejected transfer has become clear. Replay the [recorded motion
+queries](../crates/chipwise-stockview/src/motion/read_log.rs) on the new
+stock, including rejected choices and trial branches. Require matching
+answers under the same limits. Unrestricted access to the stock depends
+on the whole history. Publication still requires its own approval.
 
 The current document revision and the identity of its plan can differ. A rename can republish the old plan. Use the [published plan contract](../cam/workbench/contracts/status.js) to check availability and the current job revision to read resources. Drop old results as soon as a newer edit supersedes them. Draft geometry can be shown while planning. Only the shared verification and release logic can qualify the emitted program.
 
@@ -122,6 +184,59 @@ The current document revision and the identity of its plan can differ. A rename 
 [Authored machining choices](#authored-machining-choices) · [Stock during linking](#stock-during-linking) · [Adaptive roughing](#adaptive-roughing) · [Local inspection](#local-stock-inspection) · [Ball finishing comparisons](finishing.md) · [Validation](integration.md)
 
 ## Local stock inspection
+
+In **Simulate → Inspect stock**, pause on a move, then choose **Measure at**.
+**Planned playhead** uses the position on the timeline. **Decoded program
+end** uses the final state of the posted instructions for that setup, even if
+the timeline is partway through the job. The section image stays a planned
+grid estimate. A check uses the coordinates of the pick and the chosen source.
+
+| What you want to know | Workbench check |
+| --- | --- |
+| Is material present at this location? | Use **Point** in **Section** or **Surface**. A point exactly on a boundary can remain unresolved. |
+| Did a web survive between two passes? | In **Section**, use **Check region** and mark a rectangle through the suspected web. An empty center point alone cannot settle the rectangle. |
+| How far does material extend from this spot? | In **Surface**, use **Thickness**. A gap stops the measurement. Reaching the search distance gives a lower bound. |
+| Does any stock exceed the finish limit here? | In **Surface**, choose **Face** on a planar face. Enter the allowance and peak limit. The check looks along its outward normal and includes detached stock over the selected triangles. Holes in the face are excluded. |
+
+The last check concerns the imported triangle model. A single high point
+can establish failure before the rest of the face has been examined. A
+passing upper bound must cover the entire selected face. A tighter grid
+changes the preview but cannot remove uncertainty about the input model.
+
+### Library measurements
+
+For a quantitative answer, get a `StockAt` from the selected source. Use
+`Playback::stock_at` with a `PlannedCursor`, or `Replay::stock_at` with a
+`DecodedCursor` for the actual posted moves. `Before(i)` excludes the start
+of move i. `Through(i, u)` includes its starting pose and the geometric
+motion through parameter u. `End` includes the entire sequence. Never reuse
+an index between the two sources or treat a fraction of elapsed time as a
+geometric parameter.
+
+Use `StockRequest::point` for the selected XYZ and `StockRequest::region`
+for a closed box. Choose a [measurement lifetime](../crates/chipwise/src/replay/continuous/measurement.rs)
+based on how the client will use the answer.
+
+| Client | Call | What stays in memory |
+| --- | --- | --- |
+| One check | `StockAt::inspect_stock_at` | Only the sweeps needed for this request, discarded on return. |
+| Repeated picks on a large part | `StockInspector::inspect` | Bounds for groups of moves at one cursor. Another pick can skip groups strictly outside its own window. |
+| Many measurements on a smaller history | `StockAt::inspection` | A complete prefix shared between calls within the session budget. |
+
+Only a completed inspection walk can supply bounds for later picks.
+The index accounts for uncertainty even in a group it skips. A changed
+program, time mapping, tool, remount or cursor invalidates it. Each call
+still needs its own result and a fresh check that the caller wants it.
+If a full session exceeds the budget, a single window may still fit.
+
+Check the requested precision and achieved interval before displaying a
+number. A line has length in mm, a rectangle has area in
+mm² and a box has volume in mm³. Attached length follows the continuous
+material from the anchor to its first gap. Reaching the end of the search
+without finding a gap gives a lower bound. A peak over a trimmed floor can
+include a separate upper wall. Choose the measurement that fits the question.
+
+### Sampled section and region check
 
 An embedded client can ask [`Playback::can_inspect_stock`](../crates/chipwise/src/replay/inspection.rs)
 before opening an inspector. `inspect_stock` takes the setup plane, XYZ center,
@@ -142,12 +257,10 @@ stock and model masks. The grid is anchored to the blank with about 64 cells
 across the window. Actual XYZ pitches are returned. The sample count alone tells
 you little about resolved detail.
 
-For a stronger answer, pause **Inspect stock → Section**, choose **Check
-region** and mark a rectangle or enter its two coordinate ranges. The third
-coordinate is the current section plane. The check answers for that exact
-closed rectangle. It does not use the screen pixels, the highlighted
-operation, the target mesh or an inferred thickness. Section and Surface
-remain available as sampled estimates.
+For a stronger answer, mark a rectangle or enter its two coordinate ranges.
+The third coordinate is the current section plane. The region check answers
+for that closed rectangle, independent of screen pixels or the highlighted
+operation.
 
 [`Playback::inspect_region`](../crates/chipwise/src/replay/inspection/region.rs)
 accepts ordered lower and upper setup XYZ corners in mm, the same planned
@@ -164,26 +277,27 @@ a boundary unresolved.
 | Material | The returned setup XYZ point is strictly inside the original blank and excluded from every possible removal. It may be on the edge of the selected rectangle. This gives no thickness or volume estimate. |
 | Unresolved | The blank or a prior setup is unavailable, motion is incomplete, the conservative bounds overlap, or the work budget was exhausted. Testing a smaller region away from a surface can separate the bounds. |
 
-Use `GET /api/jobs/{id}/sim/region` with `rev`, `setup`, `clock` and
-`minX`, `minY`, `minZ`, `maxX`, `maxY`, `maxZ`. Discard results unless
-revision, setup, planned source, clock and both corners still match. The
-reply carries `status`, `reason`, and a `witness` only for material.
-Canceling the library call returns an error and publishes no evidence.
+The workbench posts explicit measurement requests to
+`/api/jobs/{id}/sim/inspect`. For a section rectangle, the query has kind
+`region` and two ordered XYZ corners in setup mm, with one coordinate
+fixed. Match the verification run, revision, setup, motion source, cursor,
+selection and request generation before publishing a result. A canceled
+request provides no evidence.
 
-The [inspection kernel](../crates/chipwise-dexel/src/stock/region.rs)
-works from the original analytic blank, completed earlier setups and only
-the active move's executed fraction, including its starting pose. A flip or
-axis swap maps each preceding stage into the selected setup frame.
+The [stock model](../crates/chipwise-dexel/src/stock/proof.rs) and
+[measurement routines](../crates/chipwise-dexel/src/stock/inspect.rs)
+work from the original solid, completed earlier setups and only the active
+move's executed fraction, including its starting pose. At a remount, map
+the question back to the previous setup with its history intact.
 Conservative tool envelopes include the errors from the motion chord,
 tool rotation, profile and remount. Cutting portions can supply interior
 proofs. Non-cutting contacts can prevent a material witness.
-A cell needs one convex cutting witness for its entire hull, or proofs
-covering both children. A contributing stroke can suggest a different
-split direction. The enlarged enclosure must still pass the same test.
-No computed result changes job stock, verification, motion or permission
-to post. See the [union experiments](research/stock-union/README.md).
+A cell is clear only when the evidence covers its entire extent. If a
+cell is split, both children must be clear. Inspection leaves the job
+stock, verification, motion and permission to post unchanged. See the
+[union experiments](research/stock-union/README.md).
 
-For **Inspect stock → Surface**, `Playback::inspect_surface` takes a point
+For a sampled estimate, `Playback::inspect_surface` takes a point
 on the target mesh, its triangle normal in setup coordinates, a reach of
 0.1–100 mm and the same clock and cancellation flag. It checks which side
 of the solid is outside and follows the attached stock up to the first
@@ -308,6 +422,21 @@ on the same scanline does not change that decision.
 A scheduled pass can enter space opened by earlier cuts. Only moves the
 linker has accepted can remove material for a later check. An approach
 cannot clear its own path, and a rejected or skipped pass earns no credit.
+
+One footprint can straddle a milled floor and a transverse bore. Where the
+operation permits a zero-gap cutter feed, parts of the footprint may rest
+on the previous swath while the others are strictly clear. The [combined
+check](../crates/chipwise-dexel/src/stock/proof/clearance/landing/mixed.rs)
+must account for the entire footprint. A strip of uncut material between
+those regions still blocks the feed. Rapid travel cannot use this rule.
+
+When direct entry fails, Adaptive can propose a short level or sloped
+cut into the original start if the entry settings allow it. Check the
+approach separately, apply the engagement and cutting constraints to
+the added stroke, and include it in the accepted history. A higher
+transfer still needs a valid descent. Check the [resulting operation
+coverage](../crates/chipwise/tests/stock_clearance_bearing.rs) as well
+as the operation count. A path can reach the program with a pass omitted.
 
 After cutting a cylindrical blank, the native stock provider retains a
 round outer bound with a reserve for sampling and rounding. A position
