@@ -944,6 +944,12 @@ pub struct Operation {
     pub setup: String,
     /// In-memory dispatch kind: the strategy that plans this operation.
     pub kind: crate::spec::OpKind,
+    /// Scope of unpinned bulk roughing. A picked floor takes precedence.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::spec::heights::RoughingDepth::is_feature"
+    )]
+    pub roughing_depth: crate::spec::heights::RoughingDepth,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<crate::authoring::CommandId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1019,6 +1025,7 @@ impl Operation {
             id: String::new(),
             setup: String::new(),
             kind,
+            roughing_depth: crate::spec::heights::RoughingDepth::for_kind(kind),
             command: None,
             method: None,
             name: String::new(),

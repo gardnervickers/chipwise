@@ -129,7 +129,10 @@ impl NativeAdapter {
             parameters: Default::default(),
         };
         let result = chain(&operation, options);
-        let gaps = pattern.gaps.into_inner().expect("prepared gap collection");
+        let mut gaps = pattern.gaps.into_inner().expect("prepared gap collection");
+        if let Some(GapReport::Generated { gaps, .. } | GapReport::NoCuts(gaps)) = &mut gaps {
+            recipe.identify_gap_bores(input.part, gaps);
+        }
         let omitted_floor = pattern
             .omitted_floor
             .into_inner()

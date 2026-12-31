@@ -181,13 +181,28 @@ pub(crate) fn assign_flat_faces(
                         selected.extend(levels().filter(|level| relative_z(level) == min));
                     }
                 }
-                let height = operation
-                    .overrides
-                    .get("height")
-                    .filter(|value| !value.is_null())
-                    .map(|value| height_range(operation.kind.as_str(), value))
-                    .transpose()
+                // The early handoff precedes chart resolution. Absolute
+                // tip limits already carry chart coordinates, whether a
+                // saved band or its equivalent Origin pins supplied them.
+                use spec::heights::{HeightSupport, Reference, Slot};
+                let pins = HeightSupport::for_spec(operation.kind.spec())
+                    .pins(operation.kind, &operation.overrides)
                     .ok()?;
+                let absolute = |slot| {
+                    pins.as_ref()?
+                        .get(slot)
+                        .filter(|pin| pin.from == Some(Reference::Origin))
+                        .map(|pin| pin.offset)
+                };
+                let range = HeightSpec {
+                    bottom: absolute(Slot::Bottom),
+                    top: absolute(Slot::Top),
+                };
+                let height = if range.bottom.is_some() || range.top.is_some() {
+                    Some(range.range().ok()?)
+                } else {
+                    None
+                };
                 let allowance = operation
                     .overrides
                     .get("bottom_allowance_mm")
@@ -588,6 +603,25 @@ pub struct HeightSpec {
 }
 
 impl HeightSpec {
+    /// Decode the same selection limits for planning and editing. Only native
+    /// Flat operations accept the two-coordinate form.
+    pub fn parse(kind: &str, value: &Value) -> Result<Self, String> {
+        let invalid = |err| format!("Invalid height: {err}");
+        let band = if kind == "flat_finish" && value.is_array() {
+            let (bottom, top) = <(f64, f64)>::deserialize(value).map_err(invalid)?;
+            Self {
+                bottom: Some(bottom),
+                top: Some(top),
+            }
+        } else if value.is_object() {
+            Self::deserialize(value).map_err(invalid)?
+        } else {
+            return Err("Supply one height object.".into());
+        };
+        band.range()?;
+        Ok(band)
+    }
+
     pub fn range(&self) -> Result<(f64, f64), String> {
         if self.bottom.is_none() && self.top.is_none() {
             return Err("Height needs a bottom or a top.".into());
@@ -604,20 +638,7 @@ impl HeightSpec {
 }
 
 pub(crate) fn height_range(kind: &str, value: &Value) -> Result<(f64, f64), String> {
-    let invalid = |err| format!("Invalid height: {err}");
-    let height = if kind == "flat_finish" && value.is_array() {
-        // Native floor jobs stored height as [bottom, top].
-        let (bottom, top) = <(f64, f64)>::deserialize(value).map_err(invalid)?;
-        HeightSpec {
-            bottom: Some(bottom),
-            top: Some(top),
-        }
-    } else if value.is_object() {
-        HeightSpec::deserialize(value).map_err(invalid)?
-    } else {
-        return Err("Supply one height object.".into());
-    };
-    height.range()
+    HeightSpec::parse(kind, value)?.range()
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
@@ -849,6 +870,36 @@ mod tests {
                 ])
             );
             assert_eq!(geometry["target_faces"], json!([1, 2, 3, 4]));
+        }
+    }
+
+    #[test]
+    fn flat_protection_follows_the_same_absolute_band_after_a_heights_edit() {
+        for (key, value) in [
+            ("height", json!([-2., -2.])),
+            (
+                "heights",
+                json!({
+                    "top":{"from":"origin","offset":-2.},
+                    "bottom":{"from":"origin","offset":-2.},
+                    "clearance":{"from":"stockTop","offset":12.}
+                }),
+            ),
+        ] {
+            let mut floor = Operation::new(spec::OpKind::FlatFinish);
+            floor.overrides.insert(key.into(), value);
+            let geometry = json!({"flat_levels":[
+                {"z":-2., "faces":[3]}, {"z":-1., "faces":[4]}, {"z":-3., "faces":[5]}
+            ]});
+            let mut entries = [
+                (floor, geometry),
+                (Operation::new(spec::OpKind::ParallelFinish), json!({})),
+            ];
+            assign_flat_faces(&mut entries, &[], 0.025);
+            assert_eq!(
+                entries[1].1["flat_finish_protection"][0]["faces"],
+                json!([3])
+            );
         }
     }
 

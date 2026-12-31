@@ -64,8 +64,8 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     const edges = guideRow.getByRole('button', {name:'Edges', exact:true});
     const draft = pane.locator('.geo .draft');
     const confirm = page.getByRole('group', {name:'Geometry selection', exact:true});
-    const before = await pressed(guideRow);
-    assert.equal(await draft.count(), 0, 'opening Geometry never starts a pick');
+    assert.equal(await draft.getByLabel('Pick mode').inputValue(), 'closed');
+    assert.deepEqual(await pressed(guideRow), ['Edges']);
     await faces.click();
     await draft.getByText('Wall', {exact:true}).waitFor();
     await draft.getByText('No faces yet').waitFor();
@@ -74,7 +74,7 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     assert.ok(await confirm.getByRole('button', {name:'Add face set'}).isDisabled());
     await page.keyboard.press('Escape');
     await draft.waitFor({state:'detached'});
-    assert.deepEqual(await pressed(guideRow), before);
+    assert.deepEqual(await pressed(guideRow), []);
     await edges.click();
     await draft.getByText('Follow contour', {exact:true}).waitFor();
     await draft.getByText('No edges yet').waitFor();

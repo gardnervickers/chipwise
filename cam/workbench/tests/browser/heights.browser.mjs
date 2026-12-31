@@ -8,12 +8,122 @@ import { withBlankJob } from './blank.mjs';
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
 
+test('Adaptive offers Model bottom, signed offsets and an unpinned reset', {
+  skip:!url && 'set CHIPWISE_WB_URL', timeout:90000,
+}, async () => {
+  await withBlankJob('../../../fixtures/coupons/pocket-hole.step', async ({page, job, jobId, edit}) => {
+    page.setDefaultTimeout(12000);
+    await edit([
+      {action:'settings', body:{stock:{mode:'offset', sides:1, top:0, bottom:0}, workholding:'none'}},
+      {action:'setupSettings', target:'top', body:{fixture:'none'}},
+      {action:'add', body:{kind:'adaptive', setup:'top', toolId:'em6', name:'Depth control',
+        targets:{whole:true}, params:{stepdown:3, leaveFloors:0.25}}},
+    ]);
+    const op = result => result.setups[0]?.ops[0];
+    const base = await jobWhen(page, url, jobId, result => op(result)?.status === 'generated');
+    const before = op(base);
+    const modelBottom = before.readouts.heights.levels.modelBottom;
+    assert.equal(before.readouts.heights.bottom.defaultFrom, 'modelBottom');
+    assert.equal(before.readouts.machiningTarget.exterior.floorZ, modelBottom);
+    await page.setViewportSize({width:680, height:740});
+    await page.reload();
+    const unnamed = await page.evaluate(() => window.__workbench.S.manifest.data.toolpathKinds
+      .flatMap(kind => (kind.schema?.heights?.heights ?? [])
+        .filter(slot => slot.supported && !slot.defaultFrom && !slot.defaultLabel)
+        .map(slot => `${kind.id}.${slot.key}`)));
+    assert.deepEqual(unnamed, [], 'each editable height has a named suggested datum');
+    await page.locator('.orow').filter({hasText:'Depth control'}).dblclick();
+    const editor = page.locator('.op-editor');
+    await editor.getByRole('tab', {name:'Passes', exact:true}).click();
+    await editor.getByText('Maximum stepdown limits the vertical spacing between cutting levels. Bottom height sets the floor.').waitFor();
+    assert.equal(await editor.locator('.adaptive-depth').count(), 0, 'default depth details stay in Heights');
+    await editor.getByRole('tab', {name:'Heights', exact:true}).click();
+    const banner = editor.locator('.adaptive-depth');
+    assert.match(await banner.textContent(), /0.25 mm floor stock/);
+    assert.ok(await banner.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    const bottom = editor.locator('.hrow').filter({has:page.locator('summary b', {hasText:'Bottom height'})});
+    const from = bottom.getByLabel('From', {exact:true});
+    await from.waitFor();
+    assert.equal(await from.inputValue(), 'modelBottom');
+    assert.match(await bottom.locator('summary').textContent(), /Default · model bottom/);
+    const offset = bottom.getByLabel('Offset', {exact:true});
+    await offset.fill('1');
+    await offset.press('Enter');
+    const preview = await previewStarted(page);
+    const isPinned = result => op(result)?.params.heights?.value?.bottom?.offset === 1 && op(result)?.status === 'generated';
+    const after = op(await jobWhen(page, url, preview.jobId, isPinned));
+    assert.equal(after.readouts.machiningTarget.exterior.requestedFloorZ, modelBottom + 1);
+    assert.equal(after.readouts.machiningTarget.exterior.tipZ, modelBottom + 1.25);
+    assert.equal(after.params.stepdown.value, before.params.stepdown.value);
+    await applyPreview(page, url, preview);
+    if (!await editor.count()) {
+      await page.locator('.orow').filter({hasText:'Depth control'}).dblclick();
+      await editor.getByRole('tab', {name:'Heights', exact:true}).click();
+    }
+    await from.selectOption('stockBottom');
+    const restoring = await previewStarted(page);
+    const stockReferenced = result => op(result)?.status === 'generated' &&
+      op(result)?.params.heights?.value?.bottom?.from === 'stockBottom';
+    const carried = op(await jobWhen(page, url, restoring.jobId, stockReferenced));
+    assert.equal(carried.params.heights.value.bottom.offset, 1);
+    await bottom.getByRole('button', {name:'Reset bottom height', exact:true}).click();
+    const isDefault = result => op(result)?.status === 'generated' && !op(result)?.params.heights?.value?.bottom;
+    const reset = op(await jobWhen(page, url, restoring.jobId, isDefault));
+    assert.equal(reset.readouts.machiningTarget.exterior.requestedFloorZ, modelBottom);
+    await page.waitForFunction(() => {
+      const field = document.querySelector('select[id$="bottom.from"]');
+      const offset = document.querySelector('input[id$="bottom.offset"]');
+      return field?.value === 'modelBottom' && offset?.value === '0';
+    });
+    await applyPreview(page, url, restoring);
+    const saved = await (await page.request.get(`${job}/file`)).json();
+    assert.equal(saved.ops[before.id].params.heights?.bottom, undefined);
+  });
+});
+
+test('clearing a saved contact limit preserves the cutting floor', {
+  skip:!url && 'set CHIPWISE_WB_URL', timeout:90000,
+}, async () => {
+  await withBlankJob('../../../fixtures/coupons/deep-pocket.step', async ({page, jobId, edit}) => {
+    page.setDefaultTimeout(12000);
+    const bottom = {from:'modelBottom', offset:1};
+    await edit([
+      {action:'settings', body:{stock:{mode:'offset', sides:0, top:0, bottom:0}, workholding:'none'}},
+      {action:'add', body:{kind:'parallel', setup:'top', toolId:'bm6', name:'Separate contact limit',
+        params:{height:{top:5, bottom:-5}, heights:{bottom}, stepover:1}}},
+    ]);
+    const op = snapshot => snapshot.setups[0]?.ops.find(row => row.name === 'Separate contact limit');
+    const band = snapshot => op(snapshot)?.readouts?.heights?.contactBand;
+    const before = await jobWhen(page, url, jobId, snapshot => band(snapshot)?.bottom === -5);
+    assert.equal(band(before).from, 'origin');
+    assert.deepEqual(op(before).params.heights.value.bottom, bottom);
+    await page.setViewportSize({width:680, height:740});
+    await page.reload();
+    await page.locator('.orow').filter({hasText:'Separate contact limit'}).dblclick();
+    const editor = page.locator('.op-editor');
+    await editor.getByRole('tab', {name:'Heights', exact:true}).click();
+    const contact = editor.getByRole('region', {name:'Contact selection', exact:true});
+    await contact.getByText('Lower contact limit from Origin', {exact:true}).waitFor();
+    assert.equal(await contact.getByText('Z -5 mm', {exact:true}).count(), 1);
+    assert.ok(await contact.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await contact.getByRole('button', {name:'Clear contact limit', exact:true}).click();
+    const preview = await previewStarted(page);
+    const cleared = await jobWhen(page, url, preview.jobId, snapshot => op(snapshot) && !band(snapshot));
+    assert.deepEqual(op(cleared).params.heights.value.bottom, bottom);
+    assert.equal(op(cleared).params.heights.value.top.offset, 5);
+    await contact.waitFor({state:'detached'});
+    await applyPreview(page, url, preview);
+  });
+});
+
 test('height labels stay beside the part without blocking camera controls', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   await withBlankJob('../../../fixtures/coupons/pocket-hole.step', async ({page, jobId, edit}) => {
     await edit([
       {action:'setupSettings', target:'top', body:{fixture:'none'}},
       {action:'add', body:{kind:'facing', setup:'top', toolId:'em6', name:'Face stock'}},
-      {action:'add', body:{kind:'adaptive', setup:'top', toolId:'em6', name:'Rough pocket'}},
+      {action:'add', body:{kind:'adaptive', setup:'top', toolId:'em6', name:'Rough pocket', params:{heights:{
+        clearance:{from:'stockTop', offset:15}, retract:{from:'stockTop', offset:5}, feed:{from:'stockTop', offset:3},
+      }}}},
     ]);
     await jobWhen(page, url, jobId, job => job.setups[0]?.ops.some(op => op.name === 'Rough pocket' && op.status === 'generated'));
     await page.reload();
@@ -126,11 +236,11 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     await tags.first().waitFor();
 
     const row = (label) => page.locator('.hrow').filter({has:page.locator('summary b', {hasText:label})});
-    // An automatic top stays collapsed and has no offset until a reference is chosen.
+    // Contour follows stock top until the operator overrides the reference.
     const top = row('Top height');
     await top.locator('summary').click();
-    assert.equal(await top.getByLabel('From', {exact:true}).inputValue(), '');
-    assert.equal(await top.getByLabel('Offset', {exact:true}).count(), 0);
+    assert.equal(await top.getByLabel('From', {exact:true}).inputValue(), 'stockTop');
+    assert.equal(Number(await top.getByLabel('Offset', {exact:true}).inputValue()), 0);
     for (const [label, from, offset] of [['Feed height','contour',5], ['Bottom height','contour',0]]) {
       const datum = row(label).getByLabel('From', {exact:true});
       await datum.waitFor();

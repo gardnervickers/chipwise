@@ -274,6 +274,9 @@ pub(crate) fn prepare(
                     to_chart.apply_point(PointIn::new(point)).into_inner()
                 });
                 target["floor_z"] = json!(axis.map_or(bottom, |axis| axis.max(bottom)));
+                if axis.is_some() {
+                    target["rotary_floor_z"] = target["floor_z"].clone();
+                }
                 if let Some(fields) = target.as_object_mut() {
                     fields.shift_remove("feature_floor_z");
                     fields.shift_remove("flat_floor_levels");

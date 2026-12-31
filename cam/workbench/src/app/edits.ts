@@ -1,5 +1,6 @@
 // Edits from the settings pane: a field's new value, and the actions on a
 // toolpath or setup (switch off, duplicate, change kind, tool direction...).
+import { compound } from '../../contracts/compound.js';
 import { geometryRole } from '../../contracts/geometry.js';
 import { limitLoops, withLimitLoops } from '../lib/loopTargets.ts';
 import { api, toolpathsOnly } from '../api.ts';
@@ -85,13 +86,15 @@ export function edit(target: Target, field: any, value: any, reset = false) {
       return;
     }
     const clear = reset || value?.source === 'calc';
-    const tool = widgetOf(field) === 'tool';
+    const widget = widgetOf(field);
+    const tool = widget === 'tool';
     const key = `${op.id}:${field.key}`;
     const pending = S.pendingFields, previous = pending.get(key);
     if (previous && !clear && !previous.clear && Object.is(previous.value, value)) return;
     const entry = {value:clear ? field.default : value, clear, tool};
     pending.set(key, entry);
-    const body = clear ? {reset:[field.key]} : tool ? {toolId:value} : {params:{[field.key]:value}};
+    const body = compound[widget] === compound.heights ? compound.heights.editBody(field.key, clear ? null : value)
+      : clear ? {reset:[field.key]} : tool ? {toolId:value} : {params:{[field.key]:value}};
     void previewEdit(`Change ${field.label}`, async (id) => {
       const result = await api.editOp(id, op.id, body);
       if (result?.notice && S.jobId === id) toast(result.notice);

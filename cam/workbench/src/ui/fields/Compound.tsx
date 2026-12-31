@@ -8,8 +8,11 @@
 import { useState } from 'preact/hooks';
 import { geometryRole } from '../../../contracts/geometry.js';
 import { geometrySpec } from '../../lib/geometryFlow.ts';
-import { CHAMFER, compound, RECT, SELECTION } from '../../../contracts/compound.js';
+import { CHAMFER, compound, compoundParts, RECT, SELECTION } from '../../../contracts/compound.js';
+import { exteriorDepth } from '../../../contracts/adaptive.js';
 import { cutDepthComparison, heightLevels, levelText, radial } from '../../../contracts/planes.js';
+import { api } from '../../api.ts';
+import { previewEdit } from '../../app/preview.ts';
 import { S, redraw } from '../../app/state.ts';
 import { opAction } from '../../app/edits.ts';
 import { startOperationPointPick } from '../../app/picking.ts';
@@ -30,7 +33,7 @@ export interface CompoundCtx {
   onEdit: (field: any, value: any, reset?: boolean) => void;
 }
 
-const RETRACTION: [string, string][] = [['', 'Automatic'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
+const RETRACTION: [string, string][] = [['', 'Follow toolpath linking'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
 const shown = (v: any) => v == null || v === '' ? '' : Number.isFinite(Number(v)) ? num(Number(v), 3) : String(v);
 const fromBounds = (b: any) => b ? {minX:b.min[0], maxX:b.max[0], minY:b.min[1], maxY:b.max[1]} : {};
 
@@ -42,17 +45,18 @@ const draftKey = (c: CompoundCtx) => `${c.op.id}:${c.field.key}`;
 
 // The parts the control shows: the draft being typed, else the value's.
 function partsOf(c: CompoundCtx, control: any) {
-  return S.drafts.get(draftKey(c))?.parts ?? control.parts?.(c.state, ctxOf(c)) ?? {};
+  return compoundParts(control, c.state, ctxOf(c), S.drafts.get(draftKey(c))) ?? {};
 }
 
 // One part changed (or an action such as clear): commit, keep a draft, or
 // hand the value back to the plan.
 function change(c: CompoundCtx, control: any, patch: Record<string, any>) {
-  const parts = {...partsOf(c, control), ...patch};
-  const result = control.read(parts, c.state, ctxOf(c));
   const key = draftKey(c);
+  const heights = control === compound.heights;
+  const parts = heights ? {...S.drafts.get(key)?.changes, ...patch} : {...partsOf(c, control), ...patch};
+  const result = control.read(parts, c.state, ctxOf(c));
   if (result.draft) {
-    S.drafts.set(key, {parts:result.draft, error:result.error, part:result.part});
+    S.drafts.set(key, {parts:result.draft, changes:heights ? parts : undefined, error:result.error, part:result.part});
     redraw();
     return;
   }
@@ -194,10 +198,8 @@ function resolved(r: any) {
   return chamfer ? `chamfer ${num(r[chamfer], 2)}` : '';
 }
 
-// Operation heights (Fusion's clearance, retract, feed, top and bottom).
-// Every row shows a real level: the one a height the user set resolved to,
-// or the one the plan used for a height left automatic. A row opens to
-// change it, or to pick its level on the part.
+// The displayed reference stays live until an override or a point pick.
+// Resolved levels and planned motion read separately from the reference.
 function Heights({c}: {c: CompoundCtx}) {
   const fields = useConfig();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -205,15 +207,16 @@ function Heights({c}: {c: CompoundCtx}) {
   const ctx = ctxOf(c);
   const block = c.kind?.schema?.heights;
   const slots = control.slots(ctx);
-  if (!block || !slots.length) return <p class="note">Heights are automatic for this toolpath.</p>;
+  if (!block || !slots.length) return <p class="note">This toolpath has no adjustable heights.</p>;
   const p = partsOf(c, control);
   const now = c.op.readouts?.heights ?? {};
-  const cutDepth = c.currentPath && !block.throughBottom ? cutDepthComparison(now) : '';
+  const depth = c.currentPath && exteriorDepth(c.op);
+  const cutDepth = c.currentPath && !depth && !block.throughBottom ? cutDepthComparison(now) : '';
   const live = S.live?.op === c.op.id && S.live.key === c.field.key;
   const hover = (key: string) => opAction(c.op, 'height-hover', {key});
   const bore = block.throughBottom === 'flatEnd';
   const exits: [string, string][] = [
-    ['', 'Automatic'],
+    ['', 'Cycle default'],
     ['stop', bore ? 'Stop at bottom' : 'Tip at bottom'],
     ['through', bore ? 'Break through' : 'Full diameter through'],
   ];
@@ -227,18 +230,33 @@ function Heights({c}: {c: CompoundCtx}) {
       </div>;
       const from = p[`${slot.key}.from`];
       const refs: [string, string][] = slot.references.map((r: any) => [r.value, r.label]);
-      if (!slot.defaultFrom) refs.unshift(['', 'Automatic']);
-      // A saved job may hold a reference no longer offered, such as an
-      // absolute Z; it still reads as what it is until changed.
+      if (!slot.defaultFrom || !from) refs.unshift(['', slot.defaultLabel ?? 'Toolpath rule']);
+      // Some old pins are meaningful saved choices even when the method
+      // no longer offers their reference for new heights.
       if (from && !refs.some(([v]) => v === from)) refs.push([from, 'Fixed Z']);
       const changeReference = (value: string) => change(c, control, control.referencePatch(p, ctx, slot.key, value));
       const point = c.state.value?.[slot.key]?.point;
       const pointId = `f-${c.op.id}-${c.field.key}-${slot.key}.point`;
       const pointInput = fields.get(pointId);
       const picking = live && S.live.slot === slot.key;
-      const isExpanded = expanded[slot.key] ?? Boolean(slot.defaultFrom);
+      const hasDefaultOffset = Boolean(slot.defaultFrom && slot.defaultOffset);
+      const isExpanded = expanded[slot.key] ?? (slot.key === 'bottom' || hasDefaultOffset);
+      const defaultName = slot.defaultLabel ?? refs.find(([value]) => value === slot.defaultFrom)?.[1] ?? 'toolpath default';
+      const adoption = slot.key === 'bottom' && now.bottom?.canReset === true;
+      const edited = Object.keys(S.drafts.get(draftKey(c))?.changes ?? {}).some(key => key.startsWith(`${slot.key}.`));
+      const reset = () => {
+        if (!adoption) changeReference('');
+        else {
+          S.drafts.delete(draftKey(c));
+          void previewEdit('Use Model bottom', id => api.editOp(id, c.op.id, {reset:['heights.bottom']}));
+        }
+      };
       const remember = (open: boolean) => setExpanded(previous => ({...previous, [slot.key]:open}));
-      const level = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
+      const level = row.z == null ? resolved(now[slot.key]) : `${row.radial ? '' : 'Z '}${levelText(row)} mm`;
+      const hasDepthComparison = slot.key === 'bottom' && (cutDepth || depth);
+      const used = !hasDepthComparison && Number.isFinite(row.usedZ) && (row.z == null || Math.abs(row.usedZ - row.z) >= .001 || row.usedHigh != null);
+      const usedLevel = used && `Planned ${row.radial ? '' : 'Z '}${levelText({z:row.usedZ, high:row.usedHigh, radial:row.radial})} mm`;
+      const limit = Number.isFinite(row.limitZ) && `${row.limitLabel ?? 'Limit'} ${row.radial ? 'R' : 'Z'} ${num(row.limitZ, 3)} mm`;
       const name = point ? (() => { const n = S.pointNames.get(`${c.op.id}:${slot.key}`); return n && n.point.every((v: number, i: number) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; })() : null;
       // A live pick can force a row open temporarily. Leaving the pick returns
       // to the operator's disclosure state.
@@ -249,18 +267,21 @@ function Heights({c}: {c: CompoundCtx}) {
         }}
         onPointerEnter={() => hover(row.key)}>
         <summary onClick={event => { if (picking) event.preventDefault(); }}>
-          <i class="sw" /><b>{slot.label}</b><span class="num">{level}</span><small>{row.source}</small>
-          {slot.key === 'bottom' && cutDepth && <small>{cutDepth}</small>}
+          <i class="sw" /><b>{slot.label}</b><span class="num hrow-level">{level}</span><small>{row.source}</small>
+          {limit && <small class="hrow-limit">{limit}</small>}
+          {usedLevel && <small class="hrow-result">{usedLevel}</small>}
+          {slot.key === 'bottom' && cutDepth && <small class="hrow-result">{cutDepth}</small>}
         </summary>
         <div class="fields">
           <PartSelect c={c} control={control} part={`${slot.key}.from`} label="From" list={refs} onSelect={changeReference} />
           {from && from !== 'disabled' && <Part c={c} control={control} part={`${slot.key}.offset`} label="Offset" placeholder={0} />}
           {CHAMFER.has(from) && <Part c={c} control={control} part={`${slot.key}.value`} label="Size" />}
+          {adoption && <p class="note">Feature floor keeps the depth used by this saved operation. Model bottom targets the full model depth.</p>}
           {from === SELECTION && <div class="fld"><span class="flabel">Picked<Required field={pointInput} /></span><p class="ro">{point ? name ?? 'A point on the part' : 'Nothing yet'}</p></div>}
           {c.editable && <div class="acts">
-            {slot.defaultFrom && (row.set || from !== slot.defaultFrom) &&
+            {(adoption || edited || row.set || from !== (slot.defaultFrom ?? '')) &&
               <button type="button" class="btn small" aria-label={`Reset ${slot.label.toLowerCase()}`}
-                onClick={() => changeReference(slot.defaultFrom)}>Reset</button>}
+                title={`Use ${adoption ? 'Model bottom' : defaultName}`} onClick={reset}>{adoption ? 'Use Model bottom' : 'Reset'}</button>}
             <button id={pointId} data-missing={pointInput?.missing || undefined} class={cx('btn small', picking && 'primary')} aria-pressed={picking}
             onClick={() => {
               if (!picking) remember(true);

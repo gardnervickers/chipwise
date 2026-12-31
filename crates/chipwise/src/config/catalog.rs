@@ -401,7 +401,7 @@ pub fn operation_schema(choice: &Value) -> Value {
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
         "targets":targets,
-        "heights":spec::heights::HeightSupport::for_client(strategy, id).describe(),
+        "heights":spec::heights::HeightSupport::for_client(strategy, id).describe_for(strategy.native_kind),
     })
 }
 

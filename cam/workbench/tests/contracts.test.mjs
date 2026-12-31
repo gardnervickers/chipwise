@@ -393,6 +393,8 @@ test('spec visibility predicates read sibling values', async () => {
   const values = {mode:'peck', depth:3, off:0, kind:'k9'};
   const at = (key) => values[key];
   assert.equal(matchesVisibility(undefined, at), true);
+  assert.equal(matchesVisibility({authored:true}, at), false);
+  assert.equal(matchesVisibility({authored:true}, at, true), true);
   assert.equal(matchesVisibility({key:'mode', equals:'peck'}, at), true);
   assert.equal(matchesVisibility({key:'mode', in:['chip', 'full']}, at), false);
   assert.equal(matchesVisibility({key:'depth', truthy:true}, at), true);

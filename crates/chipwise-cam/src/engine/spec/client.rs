@@ -69,6 +69,7 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &PATTERN,
     &PASS_ANGLE,
     &CUT_DIRECTION,
+    &FACE_SKIM_ENABLED,
     &FACE_SKIM,
     &FACE_SKIM_FEED,
     &FACE_RUN_PAST,
@@ -278,10 +279,12 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &CONTOUR_BOTH_WAYS,
     &MULTIPLE_DEPTHS,
     &STEPDOWN,
-    &FINISH_PASSES,
+    &ROUGHING_PASSES,
     &ROUGHING_STEPDOWN,
     &ROUGHING_STEPOVER,
     &ROUGHING_FEED,
+    &FINISH_PASSES_ENABLED,
+    &FINISH_PASSES,
     &FINISH_STEPOVER,
     &SPRING_PASSES,
     &STARTING_STOCK,
@@ -392,6 +395,13 @@ pub(super) const REAMING_FIELDS: &[&Setting] = &[&FLOOR_Z, &CYCLE, &DWELL, &TOOL
 // primary rows at runtime based on the available parameters.
 pub(super) const FACING: &[(&str, SettingOverride)] = &[
     (
+        "totalDepth",
+        SettingOverride {
+            label: Some("Maximum stock removal"),
+            ..STANDARD
+        },
+    ),
+    (
         "leaveFloors",
         SettingOverride {
             label: Some("Top allowance"),
@@ -485,6 +495,20 @@ const CONTOUR_BLANK_FIELD: SettingOverride = SettingOverride {
     visible_when: Some(VisibleWhen::AuthoredOr(&CONTOUR_BLANK)),
     ..SettingOverride::EMPTY
 };
+const CONTOUR_ROUGHING_SUPPORTED: VisibleWhen = VisibleWhen::Truthy {
+    key: "contourRoughing",
+};
+const CONTOUR_ROUGHING: VisibleWhen = VisibleWhen::Truthy {
+    key: ROUGHING_PASSES.client,
+};
+const CONTOUR_ROUGHING_FIELD: SettingOverride = SettingOverride {
+    visible_when: Some(VisibleWhen::All(&[
+        CONTOUR_ROUGHING,
+        CONTOUR_ROUGHING_SUPPORTED,
+        CONTOUR_BLANK,
+    ])),
+    ..SettingOverride::EMPTY
+};
 const CENTERED_TABS: VisibleWhen = VisibleWhen::All(&[
     VisibleWhen::Truthy { key: TABS.client },
     VisibleWhen::Equals {
@@ -502,20 +526,35 @@ pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
         },
     ),
     (
+        "roughingPasses",
+        SettingOverride {
+            visible_when: Some(CONTOUR_ROUGHING_SUPPORTED),
+            ..SettingOverride::EMPTY
+        },
+    ),
+    (
         "roughingStepdown",
         SettingOverride {
             tier: Some(Tier::Standard),
-            ..CONTOUR_BLANK_FIELD
+            visible_when: Some(VisibleWhen::All(&[
+                CONTOUR_ROUGHING,
+                CONTOUR_ROUGHING_SUPPORTED,
+                CONTOUR_BLANK,
+                VisibleWhen::Truthy {
+                    key: MULTIPLE_DEPTHS.client,
+                },
+            ])),
+            ..SettingOverride::EMPTY
         },
     ),
     (
         "roughingStepover",
         SettingOverride {
             tier: Some(Tier::Standard),
-            ..CONTOUR_BLANK_FIELD
+            ..CONTOUR_ROUGHING_FIELD
         },
     ),
-    ("roughingFeed", CONTOUR_BLANK_FIELD),
+    ("roughingFeed", CONTOUR_ROUGHING_FIELD),
     ("rampAngle", CONTOUR_BLANK_FIELD),
     ("holdingTabs", CONTOUR_BLANK_FIELD),
     (

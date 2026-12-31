@@ -62,7 +62,7 @@ pub struct StockReport {
 /// Apply the planar incoming-stock planner, retaining the normal contour when no roughing is needed.
 pub struct StockContour<'a> {
     profile: &'a Contour,
-    cutting: StockCutting,
+    cutting: Option<StockCutting>,
     feeds: Option<(f64, f64)>,
     ramped_entries: bool,
     lateral_leads: bool,
@@ -223,8 +223,16 @@ impl Contour {
     /// For an ordinary contour without stock roughing, use the contour directly.
     pub fn from_stock(&self, cutting: StockCutting) -> StockContour<'_> {
         StockContour {
+            cutting: Some(cutting),
+            ..self.with_stock_entries()
+        }
+    }
+
+    /// Keep the exterior stock entry policy on the commanded contour track.
+    pub fn with_stock_entries(&self) -> StockContour<'_> {
+        StockContour {
             profile: self,
-            cutting,
+            cutting: None,
             feeds: None,
             ramped_entries: false,
             lateral_leads: false,
@@ -239,7 +247,7 @@ impl Contour {
     fn prepare_with_stock(
         &self,
         ctx: &PatternCtx<'_>,
-        cutting: StockCutting,
+        cutting: Option<StockCutting>,
         ramped_entries: bool,
         lateral_leads: bool,
         ramp_angle: f64,
@@ -267,7 +275,15 @@ impl Contour {
         let levels_top = if self.compensation == Compensation::Wear {
             self.top
         } else {
-            self.stock_top(ctx, &frame)?.unwrap_or(self.top)
+            let sampled_top = self.stock_top(ctx, &frame);
+            let top = if cutting.is_some() {
+                sampled_top?
+            } else {
+                // The nominal contour still links and verifies against stock.
+                // The sample here only refines its reported engagement.
+                sampled_top.unwrap_or(None)
+            };
+            top.unwrap_or(self.top)
         };
         let starts = RampStarts {
             open: self.top + ctx.tolerance.total().max(0.5),
@@ -340,7 +356,7 @@ impl Contour {
         &self,
         ctx: &PatternCtx<'_>,
         frame: &PlaneFrame,
-        cutting: StockCutting,
+        cutting: Option<StockCutting>,
         ramped_entries: bool,
         lateral_leads: bool,
         levels_top: f64,
@@ -349,17 +365,18 @@ impl Contour {
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
             self.prepare_with_tab_sites(ctx, nominal).map(|prepared| {
+                let cut_height = self.top - self.floor;
+                let level_increment = cut_height / (cut_height / self.stepdown).ceil();
                 (
                     prepared,
                     StockReport {
-                        finish_stepdown: (self.top - self.floor)
-                            / ((self.top - self.floor) / self.stepdown).ceil(),
+                        finish_stepdown: level_increment.min(levels_top - self.floor),
                         ..StockReport::default()
                     },
                 )
             })
         };
-        let Some(stock) = ctx.stock else {
+        let (Some(stock), Some(cutting)) = (ctx.stock, cutting) else {
             return finishing_only();
         };
         if self

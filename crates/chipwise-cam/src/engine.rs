@@ -2228,3 +2228,8 @@ pub(crate) const fn wall_floor_clearance_mm() -> f64 {
 pub fn contour_is_wall_bounded(geometry: &Value) -> bool {
     contour::has_walls(geometry)
 }
+
+/// Whether the resolved contour can use radial material preparation.
+pub fn contour_supports_radial_roughing(geometry: &Value, side: &Value, tolerance: f64) -> bool {
+    contour::supports_radial_roughing(geometry, side, tolerance)
+}

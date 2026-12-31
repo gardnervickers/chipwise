@@ -60,6 +60,13 @@ impl<T: ?Sized> Param<T> {
         self.setting.label
     }
 
+    pub const fn default_number(&self) -> Option<f64> {
+        match self.setting.default {
+            Some(super::DefaultValue::Number(number)) => Some(number),
+            _ => None,
+        }
+    }
+
     pub fn get<'a>(&self, object: impl SettingSource<'a>) -> Option<&'a Value> {
         object.setting(self.key())
     }
@@ -134,6 +141,57 @@ pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
 pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);
 pub const CLEARANCE: Param<f64> = Param::new(&settings::CLEARANCE);
 pub const MULTIPLE_DEPTHS: Param<bool> = Param::new(&settings::MULTIPLE_DEPTHS);
+pub const ROUGHING_PASSES: Param<bool> = Param::new(&settings::ROUGHING_PASSES);
+pub const FINISH_PASSES_ENABLED: Param<bool> = Param::new(&settings::FINISH_PASSES_ENABLED);
+pub const FACE_SKIM_ENABLED: Param<bool> = Param::new(&settings::FACE_SKIM_ENABLED);
+
+/// A checkbox is authoritative once authored. Legacy explicit options still
+/// carry intent; defaults and tool recipes do not enable a mode.
+fn optional_mode<'a>(
+    mode: Param<bool>,
+    source: impl SettingSource<'a>,
+    inferred: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    match mode.get(source).or_else(|| mode.get_client(source)) {
+        None => Ok(inferred()),
+        Some(Value::Null) => Ok(false),
+        Some(value) => mode
+            .decode(Some(value))
+            .ok_or_else(|| format!("{} must be on or off.", mode.label())),
+    }
+}
+
+pub(crate) fn roughing_passes<'a>(source: impl SettingSource<'a>) -> Result<bool, String> {
+    optional_mode(ROUGHING_PASSES, source, || {
+        [&ROUGHING_STEPOVER, &ROUGHING_STEPDOWN, &ROUGHING_FEED]
+            .iter()
+            .any(|field| {
+                field
+                    .get(source)
+                    .or_else(|| field.get_client(source))
+                    .is_some_and(|v| !v.is_null())
+            })
+    })
+}
+
+fn explicit_increment<'a>(field: &Param<f64>, source: impl SettingSource<'a>) -> bool {
+    field
+        .get(source)
+        .or_else(|| field.get_client(source))
+        .is_some_and(|value| !value.is_null() && field.decode(Some(value)) != Some(0.0))
+}
+
+pub(crate) fn finish_passes<'a>(source: impl SettingSource<'a>) -> Result<bool, String> {
+    optional_mode(FINISH_PASSES_ENABLED, source, || {
+        explicit_increment(&FINISH_PASSES, source)
+    })
+}
+
+pub(crate) fn face_skim<'a>(source: impl SettingSource<'a>) -> Result<bool, String> {
+    optional_mode(FACE_SKIM_ENABLED, source, || {
+        explicit_increment(&FACE_SKIM, source)
+    })
+}
 
 /// Waterline already allowed a pinned shape before offering an explicit
 /// mode. Only those operations have a shape with meaning on its own.

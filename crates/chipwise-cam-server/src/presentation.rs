@@ -1097,8 +1097,67 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         }
         edited
     });
+    let display_op = edited.as_ref().unwrap_or(op);
+    let contour = op.kind == spec::targets::OUTSIDE_PROFILE;
+    let wall_contour = contour && chipwise_cam::engine::contour_is_wall_bounded(geometry);
+    let tolerance = settings["simulation"]["tolerance"]
+        .as_f64()
+        .unwrap_or(chipwise_cam::DEFAULT_FINISH_TOLERANCE_MM);
+    let side = display_op
+        .overrides
+        .get(fields::SIDE.native)
+        .unwrap_or(&Value::Null);
+    let exterior_roughing = contour
+        && !wall_contour
+        && chipwise_cam::engine::contour_supports_radial_roughing(geometry, side, tolerance);
+    let native_tabs = display_op
+        .overrides
+        .get(fields::TABS.native)
+        .filter(|tabs| tabs.is_object());
+    let tab_edit = |field: &spec::Setting| edit.and_then(|edit| edit.params.get(field.client));
+    let tabs_enabled = tab_edit(&fields::TABS)
+        .and_then(Value::as_bool)
+        .unwrap_or(native_tabs.is_some());
+    let tab_placement = tab_edit(&fields::TAB_PLACEMENT)
+        .or_else(|| native_tabs.and_then(|tabs| tabs.get(fields::TAB_PLACEMENT.native)))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            if native_tabs.is_some_and(|tabs| tabs.get(fields::TAB_SPACING.native).is_some()) {
+                "spacing"
+            } else {
+                "auto"
+            }
+        });
+    let inactive = |key: &str| {
+        if fields::HOLDING_TABS[1..]
+            .iter()
+            .any(|known| known.client == key)
+        {
+            return !tabs_enabled
+                || match key {
+                    key if key == fields::TAB_COUNT.client => {
+                        !matches!(tab_placement, "auto" | "evenly" | "auto evenly")
+                    }
+                    key if key == fields::TAB_SPACING.client => tab_placement != "spacing",
+                    key if key == fields::TAB_POSITIONS.client => {
+                        !matches!(tab_placement, "positions" | "pick" | "typed")
+                    }
+                    _ => false,
+                };
+        }
+        let Some(field) = fields::by_client(key) else {
+            return false;
+        };
+        chipwise_cam::authoring::inactive_finish_parameter(display_op, field)
+            || chipwise_cam::authoring::inactive_pass_parameter(
+                display_op,
+                field,
+                geometry["wall_stock_preparation"] == true,
+                exterior_roughing,
+            )
+    };
     let mut params = calculated_params(
-        edited.as_ref().unwrap_or(op),
+        display_op,
         input.stock,
         geometry,
         calculated,
@@ -1210,9 +1269,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         params.insert(key.to_owned(), param);
     }
 
-    if op.kind == spec::OpKind::OutsideProfile {
-        show_contour_bottom(&mut params, edited.as_ref().unwrap_or(op));
-    }
+    let contact_band = show_height_pins(&mut params, display_op);
 
     if flat_finish_stock_limits {
         let refused_field =
@@ -1297,9 +1354,14 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         param["valid"] = json!(false);
         param["message"] = json!(reason);
     }
-    let invalid = params.values().any(|value| value["valid"] == false);
+    let invalid_fields = || {
+        params
+            .iter()
+            .filter(|(field, param)| param["valid"] == false && !inactive(field))
+    };
+    let invalid = invalid_fields().next().is_some();
     if op.enabled && !working && selection_issues.is_empty() {
-        for (field, param) in params.iter().filter(|(_, param)| param["valid"] == false) {
+        for (field, param) in invalid_fields() {
             let message = param["message"]
                 .as_str()
                 .unwrap_or("Review the operation limit");
@@ -1367,7 +1429,17 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     let chip_load_unit = calculated_kind
         .and_then(spec::calculated_chip_load_unit)
         .unwrap_or(client_display.chip_load_unit);
-    let heights_readout = op.readouts.get(spec::heights::KEY).cloned();
+    let mut heights_readout = op.readouts[spec::heights::KEY].clone();
+    if working || heights_readout.is_null() || !op.enabled {
+        heights_readout = Value::Null;
+        edited
+            .as_ref()
+            .unwrap_or(op)
+            .describe_height_defaults(&Value::Null, &mut heights_readout);
+    }
+    if let Some(contact) = contact_band {
+        heights_readout["contactBand"] = contact;
+    }
     // A heights readout alone does not replace the calculated readouts.
     let only_heights = op
         .readouts
@@ -1416,7 +1488,8 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             readouts["borePasses"]["ramp"] = json!({"feedMmMin": ramp});
         }
     }
-    if let Some(mut heights) = heights_readout {
+    if !heights_readout.is_null() {
+        let mut heights = heights_readout;
         // The indexed roughing plane is the programmed limit, normally
         // the axis. The deepest cut can sit higher by the floor allowance.
         if op.kind == spec::targets::ROUGHING
@@ -1592,12 +1665,8 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         "edgeNotes":if working { Vec::new() } else { geometry::chamfer_edge_notes(geometry, op, outcome) },
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
         "profilesContour":report.profiles_contour});
-    if op.kind == spec::targets::OUTSIDE_PROFILE && geometry.is_object() {
-        let mode = if chipwise_cam::engine::contour_is_wall_bounded(geometry) {
-            "wall"
-        } else {
-            "profile"
-        };
+    if contour && geometry.is_object() {
+        let mode = if wall_contour { "wall" } else { "profile" };
         // An independent guide needs the operation side only if neither
         // the chain nor a picked wall already supplies one. Send the
         // dependency, so a pending side edit can satisfy it immediately.
@@ -1610,7 +1679,10 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
                     && region["chain_side"].is_null()
                     && !matches!(region["guide_side"].as_str(), Some("inside" | "outside"))
             });
-        view["inspectorContext"] = json!({"contourMode":mode, "needsContourSide":needs_side});
+        view["inspectorContext"] = json!({
+            "contourMode":mode, "needsContourSide":needs_side,
+            "contourRoughing":wall_contour || exterior_roughing,
+        });
     }
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
     if (rest || chipwise_cam::finish_selection::supports_kind(op.kind.as_str()))
@@ -1748,7 +1820,8 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             }));
         } else if let Some(text) = warning["text"].as_str() {
             view["warning"] = json!({"kind":"adaptive_coverage", "text":labels.text(text),
-                "xyzPart":warning["xyzPart"], "reason":warning["reason"]});
+                "xyzPart":warning["xyzPart"], "reason":warning["reason"],
+                "regions":warning["regions"], "additionalRegions":warning["additionalRegions"]});
         } else if outcome["status"] == "skipped"
             && let Some(reason) = reason
         {
@@ -2009,25 +2082,63 @@ fn show_scallop_height(view: &mut Value, evidence: &Value) {
     view["readouts"]["scallopHeight"] = evidence.clone();
 }
 
-/// Present a numeric contour floor in the same control that edits its replacement.
-fn show_contour_bottom(params: &mut Map<String, Value>, op: &Operation) {
-    let Some(floor) = op
-        .overrides
-        .get(fields::FLOOR_Z.native)
-        .and_then(Value::as_f64)
-    else {
-        return;
-    };
-    let heights = params
-        .entry(fields::HEIGHTS.client.to_owned())
-        .or_insert_with(|| parameter(json!({}), "override", ""));
-    if heights["value"]["bottom"]["from"].is_null() {
-        if !heights["value"].is_object() {
-            heights["value"] = json!({});
+/// Absolute pins from a native document share the same editor as their
+/// relative replacements. The calculated floor and travel levels are results.
+fn show_height_pins(params: &mut Map<String, Value>, op: &Operation) -> Option<Value> {
+    use spec::heights::{Band, HeightSupport};
+    let support = HeightSupport::for_spec(op.kind.spec());
+    let mut project = |slot: &str, level: f64| {
+        let heights = params
+            .entry(fields::HEIGHTS.client.to_owned())
+            .or_insert_with(|| parameter(json!({}), "override", ""));
+        if heights["value"][slot]["from"].is_null() {
+            if !heights["value"].is_object() {
+                heights["value"] = json!({});
+            }
+            heights["value"][slot] = json!({"from":"origin", "offset":level});
+            heights["source"] = json!("override");
         }
-        heights["value"]["bottom"] = json!({"from":"origin", "offset":floor});
-        heights["source"] = json!("override");
+    };
+    for (slot, alias, supported) in [
+        (
+            "bottom",
+            &fields::FLOOR_Z,
+            support.bottom && support.band != Some(Band::Flat),
+        ),
+        (
+            "clearance",
+            &fields::CLEARANCE,
+            support.clearance && !op.kind.spec().turns_during_cut,
+        ),
+    ] {
+        let Some(level) = op
+            .overrides
+            .get(alias.native)
+            .and_then(Value::as_f64)
+            .filter(|_| supported)
+        else {
+            continue;
+        };
+        project(slot, level);
     }
+    let band = support.band?;
+    let value = op
+        .overrides
+        .get(fields::HEIGHT.native)
+        .filter(|v| !v.is_null())?;
+    let limits = match chipwise_cam::finish_selection::HeightSpec::parse(op.kind.as_str(), value) {
+        Ok(limits) => limits,
+        Err(error) => return Some(json!({"error":error, "resetKey":fields::HEIGHT.client})),
+    };
+    for (slot, level) in band.pins(&limits) {
+        project(slot.as_str(), level);
+    }
+    // Contact range and cutting depth constrain different parts of a
+    // surface or rest operation. A floor does not replace a contact limit.
+    limits
+        .bottom
+        .filter(|_| band == Band::Contact)
+        .map(|z| json!({"from":"origin","bottom":z,"resetKey":"height.bottom"}))
 }
 
 fn calculated_params(
@@ -3142,7 +3253,7 @@ mod tests {
                 "",
             ),
         )]);
-        show_contour_bottom(&mut params, &op);
+        assert!(show_height_pins(&mut params, &op).is_none());
         assert_eq!(
             params["heights"]["value"],
             json!({
@@ -3151,11 +3262,59 @@ mod tests {
             })
         );
         params.get_mut("heights").unwrap()["value"]["bottom"] = json!({"from":"contour"});
-        show_contour_bottom(&mut params, &op);
+        assert!(show_height_pins(&mut params, &op).is_none());
         assert_eq!(
             params["heights"]["value"]["bottom"],
             json!({"from":"contour"})
         );
+    }
+
+    #[test]
+    fn heights_project_only_authored_selection_axes_and_expose_independent_contact() {
+        let mut op = Operation::new(OpKind::ParallelFinish);
+        op.params = json!({"height":{"value":{"top":1.,"bottom":-20.},"source":"calc"}});
+        let mut params = Map::new();
+        assert!(show_height_pins(&mut params, &op).is_none());
+        assert!(params.is_empty());
+
+        op.overrides
+            .insert(fields::HEIGHT.native.into(), json!({"bottom":-9.}));
+        let contact = show_height_pins(&mut params, &op).unwrap();
+        assert_eq!(
+            contact,
+            json!({"bottom":-9.,"from":"origin","resetKey":"height.bottom"})
+        );
+        assert!(params.is_empty());
+        op.overrides
+            .insert(fields::FLOOR_Z.native.into(), json!(-11.));
+        op.overrides
+            .insert(fields::HEIGHT.native.into(), json!({"top":0.,"bottom":-9.}));
+        assert_eq!(show_height_pins(&mut params, &op), Some(contact));
+        assert_eq!(
+            params["heights"]["value"],
+            json!({
+                "top":{"from":"origin","offset":0.},"bottom":{"from":"origin","offset":-11.}
+            })
+        );
+
+        let mut flat = Operation::new(OpKind::FlatFinish);
+        flat.overrides
+            .insert(fields::HEIGHT.native.into(), json!([-4., -4.]));
+        let mut params = Map::new();
+        assert!(show_height_pins(&mut params, &flat).is_none());
+        assert_eq!(
+            params["heights"]["value"],
+            json!({
+                "top":{"from":"origin","offset":-4.},"bottom":{"from":"origin","offset":-4.}
+            })
+        );
+        flat.overrides
+            .insert(fields::HEIGHT.native.into(), json!([-1., -4.]));
+        let mut params = Map::new();
+        let invalid = show_height_pins(&mut params, &flat).unwrap();
+        assert_eq!(invalid["resetKey"], "height");
+        assert!(invalid["error"].is_string());
+        assert!(params.is_empty());
     }
 
     #[test]

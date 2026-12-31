@@ -164,7 +164,11 @@ export function flipChainSide(chain: Chain): Chain {
 // history sees only the item added or saved.
 type ChainSettings = Pick<Chain, 'closed' | 'side' | 'offset' | 'flipSide' | 'startExtension' | 'endExtension'>;
 export interface Step {alignment?:Draft['alignment'], kind: ItemKind, faces: FaceId[], chain: Chain | null, emptyChainSettings?: ChainSettings, restorePlacement?: boolean}
+export const contourPickLabels = {closed:'Closed chain', open:'Open chain', single:'Single edge'} as const;
+export type ContourPick = keyof typeof contourPickLabels;
+
 export interface Draft {
+  contourPick?: ContourPick,
   openClosure?: string,
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
@@ -179,6 +183,12 @@ export interface Draft {
 }
 export interface Editor {draft: Draft | null, hideSaved: boolean, paused?: boolean}
 export const idleEditor: Editor = {draft:null, hideSaved:false};
+
+// A mode change can start another kind of pick while there is nothing to lose.
+export function emptyContourPick(draft: Draft | null) {
+  return Boolean(draft?.contourPick && draft.kind === 'chain' && draft.index == null && !draft.chain
+    && !draft.steps.length && !draft.redo.length && !draft.wallFloor);
+}
 
 // Where a boundary can only limit a subset of faces, a change of
 // selection can replace another input. Capture both sides of the edit.

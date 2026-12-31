@@ -310,6 +310,10 @@ fn a_profile_starts_at_the_stock_that_is_there() {
             op.overrides.insert("tool".into(), serde_json::json!("em8"));
         }
         if is_outline {
+            op.overrides
+                .insert("roughing_passes".into(), serde_json::json!(true));
+            op.overrides
+                .insert("multiple_depths".into(), serde_json::json!(true));
             profile = Some(op.id.clone());
         }
     }

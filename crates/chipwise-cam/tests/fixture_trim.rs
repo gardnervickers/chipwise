@@ -713,6 +713,9 @@ fn profile_depth_names_the_deepest_loop_kept_over_a_seated_plate() {
         op.enabled = op.kind.as_str() == "outside_profile" && op.name == "Mill outside profile";
         if op.enabled {
             id = Some(op.id.clone());
+            // Keep shallower cuts above the seated plate even if it takes the bottom loop.
+            op.overrides.insert("roughing_passes".into(), json!(true));
+            op.overrides.insert("multiple_depths".into(), json!(true));
             op.overrides.insert("breakthrough_mm".into(), json!(0.1));
         }
     }

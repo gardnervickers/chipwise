@@ -56,49 +56,44 @@ export function cutDepthComparison(readout, drill) {
 // without mutating the shared kind or pinning a computed Z to the job.
 export function heightSlots(block, readout) {
   return (block?.heights ?? []).map(slot => {
-    const from = readout?.[slot.key]?.defaultFrom;
-    return from ? {...slot, defaultFrom:from} : slot;
+    const current = readout?.[slot.key];
+    if (current?.defaultLabel) return {...slot, defaultLabel:current.defaultLabel, defaultFrom:undefined, defaultOffset:undefined};
+    if (current?.defaultFrom) return {...slot, defaultLabel:undefined, defaultFrom:current.defaultFrom,
+      defaultOffset:current.defaultOffset ?? (current.defaultFrom === slot.defaultFrom ? slot.defaultOffset : 0)};
+    return slot;
   });
 }
 
-// One row per height the kind takes: its level now and where it came from.
-// About a rotary axis the plan's other levels show too, read-only. A row
-// for the safe surface between orientations follows when there is one.
+// The authored or inherited height controls the edited plane. A used
+// level is a separate result and is never a substitute for a target.
 export function heightLevels(block, value, readout) {
   const around = radial(readout?.chart);
   const rows = heightSlots(block, readout).map((slot, i) => ({slot, color:HEIGHT_COLORS[i % HEIGHT_COLORS.length]}))
     .filter(({slot}) => slot.supported || around && readout?.used?.[slot.key])
     .map(({slot, color}) => {
-      const set = value?.[slot.key];
-      const now = readout?.[slot.key];
-      const used = readout?.used?.[slot.key];
+      const {key, label, supported} = slot;
+      const set = value?.[key];
+      const now = readout?.[key];
+      const used = readout?.used?.[key];
+      const base = {key, label, color, usedZ:used?.z, usedHigh:used?.high, limitZ:now?.limitZ, limitLabel:now?.limitLabel};
+      if (!supported) return {...base, set:false, z:used?.z ?? null, high:used?.high ?? null,
+        source:sentence(used?.how), pending:false};
       if (set) {
         const z = now?.z ?? null;
-        return {key:slot.key, label:slot.label, color, set:true, z, high:null,
+        return {...base, set:true, z, high:now?.high ?? null,
           source:`Set by you · ${definition(set, slot)}`, pending:z == null && !now};
       }
-      if (slot.defaultFrom) {
-        const z = now?.z ?? used?.z ?? null;
-        const source = definition({from:slot.defaultFrom, offset:slot.defaultOffset}, slot);
-        return {key:slot.key, label:slot.label, color, set:false, z, high:now?.high ?? (now?.z == null ? used?.high : null),
-          source:`Default · ${source}`, pending:z == null};
-      }
-      if (Number.isFinite(now?.z) && now.how) {
-        return {key:slot.key, label:slot.label, color, set:false, z:now.z, high:now.high ?? null,
-          source:`Auto · ${now.how}`, pending:false};
-      }
-      const limit = slot.key === 'bottom' ? readout?.levels?.bottomLimit : null;
-      if (Number.isFinite(limit)) {
-        return {key:slot.key, label:slot.label, color, set:false, z:limit, high:null,
-          source:'Auto · depth limit', pending:false};
-      }
-      return {key:slot.key, label:slot.label, color, set:false, z:used?.z ?? null, high:used?.high ?? null,
-        source:used ? `Auto · ${used.how}` : readout?.chart ? 'Auto · this toolpath makes no such move' : 'Auto · shown once planned', pending:false};
+      const limit = key === 'bottom' ? readout?.levels?.bottomLimit : null;
+      const z = now?.z ?? limit ?? null;
+      const datum = slot.defaultFrom ? definition({from:slot.defaultFrom, offset:slot.defaultOffset}, slot)
+        : slot.defaultLabel ?? now?.how ?? (Number.isFinite(limit) ? 'depth limit' : 'toolpath rule');
+      return {...base, set:false, z, high:now?.high ?? null,
+        source:`Default · ${datum}`, pending:z == null && !now};
     });
   if (around) for (const row of rows) row.radial = true;
   const between = readout?.used?.between;
   if (between) rows.push({key:'between', label:'Turn clearance', color:BETWEEN_COLOR, set:false, z:between.radius, high:null,
-    radial:true, surface:between, source:`Auto · ${between.how}`, pending:false});
+    radial:true, surface:between, source:sentence(between.how), pending:false});
   return rows;
 }
 

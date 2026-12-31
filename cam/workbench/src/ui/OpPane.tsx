@@ -4,7 +4,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { previewEdit } from '../app/preview.ts';
+import { adaptiveCoverage, exteriorDepth } from '../../contracts/adaptive.js';
 import { compound } from '../../contracts/compound.js';
+import { toWork } from '../../contracts/items.js';
 import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
 import { matchesVisibility, stateOf, widgetOf } from '../../contracts/fields.js';
 import { timingLabel, timingTitle } from '../../contracts/feedback.js';
@@ -22,12 +24,13 @@ import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { materialChosen, materialRecords, toolTypes } from '../app/shop.ts';
 import { needsLine, scopeSummary } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, refusalLocation, withPending } from '../app/edits.ts';
-import { changeKindOf, deselect } from '../app/select.ts';
+import { changeKindOf, deselect, openPanel } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, isGeometrySwitch, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
 import { geometryWorkflow, partScene, surfaceGroupRole, wrappedEndPicks } from '../app/geometry.ts';
 import { wrappedExtent } from '../lib/geometryEdit.ts';
+import { point3, pointFrame, pointText } from '../lib/partPoint.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
 import { IconButton, Input, cx } from './kit.tsx';
@@ -311,6 +314,69 @@ function RejectedCuts({op, setup}: {op:any, setup:string}) {
   </div>;
 }
 
+function AdaptiveCoverage({coverage, setup, geometryStep, holesReserved}: {
+  coverage: ReturnType<typeof adaptiveCoverage>, setup?: string, geometryStep?: string, holesReserved: boolean,
+}) {
+  const frame = S.job?.setups.find(row => row.id === setup)?.frame;
+  const workPoint = (xyz: unknown) => setup && point3(xyz) && pointFrame(frame) ? toWork(frame, xyz) : null;
+  const locate = (point: number[] | null) => point && setup && <button class="link" type="button" onClick={() => {
+    if (viewport.active !== setup) viewport.activate(setup, true);
+    viewport.dive([], [point]);
+  }}>Zoom to area</button>;
+  const area = ({bore, levels}: typeof coverage.areas[number], index: number) => {
+    const depths = levels.map(row => row.levelZMm).filter(Number.isFinite);
+    const low = Math.min(...depths);
+    const high = Math.max(...depths);
+    const depth = depths.length ? `Operation Z ${num(low, 3)}${low < high ? ` to ${num(high, 3)}` : ''} mm` : '';
+    const point = workPoint(levels.find(row => point3(row.xyzPart))?.xyzPart);
+    const site = bore ? `Ø${num(bore.diameterMm, 3)} mm hole · Operation X ${num(bore.center[0], 3)}, Y ${num(bore.center[1], 3)} mm`
+      : 'Missed area';
+    const messages = [...new Set<string>(levels.map(row => sentence(row.text)).filter(Boolean))];
+    return <li key={index}>
+      <strong>{site}</strong>
+      {depth && <div>{depth}{depths.length > 1 && ` · ${depths.length} levels`}</div>}
+      {!bore && point && <div>Setup {pointText(point)}</div>}
+      {messages.map(message => <p key={message}>{message}</p>)}
+      {locate(point)}
+    </li>;
+  };
+  return <details class="adaptive-coverage callout">
+    <summary><span><strong>{coverage.title}</strong><span>{coverage.why}</span></span></summary>
+    <div class="adaptive-coverage-content">
+      {coverage.areas.length > 0 ? <>
+        <p>These cuts were missed within the target depth, outside the floor and wall allowances.</p>
+        {coverage.holes > 0 && !holesReserved && geometryStep && <p>For separate hole operations, enable{' '}
+          <button type="button" class="link" onClick={() => openTab(geometryStep)}>Reserve holes</button> in Geometry.
+          Add drilling, boring or counterbore operations for the features you need.
+        </p>}
+        <ul>{coverage.areas.map(area)}</ul>
+        {coverage.additional > 0 && <p>{coverage.additional} additional level {coverage.additional === 1 ? 'patch' : 'patches'} omitted from this summary.</p>}
+      </> : <>
+        <p>{coverage.detail}</p>
+        {locate(workPoint(coverage.xyzPart))}
+      </>}
+    </div>
+  </details>;
+}
+
+type ContactBand = {bottom?: number, from?: string, error?: string, resetKey?: string};
+
+function ContactSelection({opId, band}: {opId: string, band?: ContactBand}) {
+  const error = band?.error?.trim();
+  const limit = band?.from === 'origin' && Number.isFinite(band.bottom);
+  if (!error && !limit) return null;
+  const resetKey = band?.resetKey;
+  const clear = error ? 'Clear invalid contact band' : 'Clear contact limit';
+  return <OperationSection icon="levels" title="Contact selection">
+    {error ? <p class="note bad" role="alert">{error}</p>
+      : <div class="kv"><span>Lower contact limit from Origin</span><span class="num">Z {num(band?.bottom, 4)} mm</span></div>}
+    {resetKey && <div class="acts">
+      <button type="button" class="btn small" disabled={updating(opId)}
+        onClick={() => void previewEdit(clear, id => api.editOp(id, opId, {reset:[resetKey]}))}>{clear}</button>
+    </div>}
+  </OperationSection>;
+}
+
 export function OpPane({op: raw}: {op: any}) {
   version.value;
   const scrollBody = useRef<HTMLDivElement>(null);
@@ -327,6 +393,8 @@ export function OpPane({op: raw}: {op: any}) {
   const current = !previous && op === raw && op.enabled !== false && !updating(op.id);
   const currentPath = current && op.status === 'generated';
   const gaps = current && inspectCutGaps(op);
+  const depth = currentPath && exteriorDepth(op);
+  const coverage = currentPath && adaptiveCoverage(op);
   if (currentPath) {
     const opening = op.readouts?.roughingStart;
     if (opening && !opening.fallbackReason && values.preparedStart) {
@@ -372,7 +440,6 @@ export function OpPane({op: raw}: {op: any}) {
   const config = operationConfig(op, groups, values);
   const geometryStep = groups.find(({step}) => step.targets)?.step.id;
   const extent = geometryStep && open !== geometryStep ? wrappedEndPicks(op, null) : undefined;
-  const coverage = currentPath && op.warning?.kind === 'adaptive_coverage' ? op.warning : null;
   const changed = changedFrom(values);
   const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
   const what = 'features';
@@ -467,12 +534,14 @@ export function OpPane({op: raw}: {op: any}) {
     } else if (step.id === operationSteps.levels) {
       const levels = rest.filter(isHeights);
       const otherFields = rest.filter(field => !isHeights(field));
-      const depth = currentPath ? depthLine(op) : '';
+      const usedDepth = currentPath ? depthLine(op) : '';
       body = <div class="op-settings">
-        {levels.length > 0 && <OperationSection icon="levels" title="Height levels" detail={depth || 'mm'} primary>
+        {levels.length > 0 && <OperationSection icon="levels" title="Height levels" detail={usedDepth || 'mm'} primary>
           {fields(levels)}
         </OperationSection>}
-        {otherFields.length > 0 && <OperationSection icon="levels" title={levels.length ? 'Additional heights' : 'Cut heights'} detail={levels.length ? undefined : depth} primary={!levels.length}>
+        <ContactSelection opId={op.id} band={op.readouts?.heights?.contactBand} />
+        {otherFields.length > 0 && <OperationSection icon="levels" title={levels.length ? 'Additional heights' : 'Cut heights'}
+          detail={levels.length ? undefined : usedDepth} primary={!levels.length}>
           {fields(otherFields)}
         </OperationSection>}
       </div>;
@@ -480,8 +549,11 @@ export function OpPane({op: raw}: {op: any}) {
       const [allowances, cut] = fieldsByFamily(rest, ['allowances']);
       const cutting = currentPath ? motionTime(op.timeBreakdown?.cutting) : '';
       const detail = cutting ? `Cutting ≈ ${cutting}` : undefined;
+      const hasBottomHeight = compound.heights.slots({kind, readouts:op.readouts}).some((slot: any) => slot.key === 'bottom');
+      const levelDrop = cut.some(field => field.help?.figure === 'levelDrop');
       body = <div class="op-settings">
         {cut.length > 0 && <OperationSection icon="cut" title="Cut parameters" detail={detail} primary>
+          {hasBottomHeight && levelDrop && <p class="note">Maximum stepdown limits the vertical spacing between cutting levels. Bottom height sets the floor.</p>}
           {fields(cut)}
         </OperationSection>}
         {allowances.length > 0 && <OperationSection icon="stock" title="Stock allowances" primary={!cut.length}>
@@ -514,6 +586,8 @@ export function OpPane({op: raw}: {op: any}) {
   const time = timed.playbackTime ?? timed.time;
   const offLabel = op.enabled === false ? 'Switch on' : 'Switch off';
   const machiningTarget = inspectTarget(raw);
+  const coverageView = coverage && <AdaptiveCoverage coverage={coverage} setup={setup} geometryStep={geometryStep}
+    holesReserved={Boolean(stateOf(values.reserveHoles).value)} />;
   return <>
     <div class="phead">
       <h2 id="operation-editor-title" title={op.name}>{op.name}</h2>
@@ -536,14 +610,26 @@ export function OpPane({op: raw}: {op: any}) {
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
     {group?.step.targets && <GeometrySelectionActions op={op} />}
-    {(extent || coverage) && <div class={cx('op-extent', coverage && 'warn')} role="status">
-      <span>{extent ? wrappedExtent(extent) : coverage.text}</span>
-      {extent && extent.missing.length > 0 && <button type="button" class="link" onClick={() => openTab(geometryStep)}>Review geometry</button>}
-      {coverage?.reason === 'no_cutting_front' && <button type="button" class="link" onClick={() => openTools(op)}>Try a smaller cutter</button>}
+    {extent && <div class="op-extent" role="status">
+      <span>{wrappedExtent(extent)}</span>
+      {extent.missing.length > 0 && <button type="button" class="link" onClick={() => openTab(geometryStep)}>Review geometry</button>}
     </div>}
+    {depth && open !== operationSteps.levels && (depth.viseLimited || depth.inherited && depth.aboveModel) &&
+      <div class={cx('op-extent adaptive-depth adaptive-depth-short', depth.viseLimited && 'warn')} role="status">
+        <strong>{depth.title}</strong>
+        {groups.some(({step}) => step.id === operationSteps.levels) &&
+          <button type="button" class="link" onClick={() => openTab(operationSteps.levels)}>Review bottom height</button>}
+      </div>}
     <div class={cx('pbody', group && !group.step.targets && 'settings-body')} ref={scrollBody}>
+      {open !== operationSteps.levels && coverageView}
       <ConfigNeeds fields={config} />
+      {depth && open === operationSteps.levels && <div class={cx('op-extent adaptive-depth', depth.viseLimited && 'warn')} role="status">
+        <div><strong>{depth.title}</strong><br />{depth.detail}</div>
+        {depth.viseLimited && setup && !S.preview &&
+          <button type="button" class="link" onClick={() => openPanel({kind:'setup', id:setup, tab:'hold'})}>Review workholding</button>}
+      </div>}
       <Config value={config}>{body}</Config>
+      {open === operationSteps.levels && coverageView}
       {incomplete.length > 0 && <div class="sec">
         <details class="callout" open={op.status === 'skipped'}>
           <summary>{op.status === 'skipped' ? 'Chamfer omitted' : op.warning?.text ?? 'Incomplete chamfer'}</summary>

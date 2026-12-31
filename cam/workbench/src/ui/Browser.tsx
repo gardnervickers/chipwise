@@ -5,13 +5,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { valueOf } from '../../contracts/document.js';
+import { adaptiveCoverage, exteriorDepth } from '../../contracts/adaptive.js';
 import { pathNotes } from '../../contracts/planes.js';
 import { elapsed, rowText } from '../../contracts/progress.js';
 import { jobSummary } from '../../contracts/jobsum.js';
 import { opIsExperimental } from '../../contracts/adder.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
-import { keptRow, planning } from '../app/plan.ts';
+import { keptRow, planning, updating } from '../app/plan.ts';
 import { clockState, lightOp, noteReorder, opConsequence, planWarning, previousTimes } from '../app/feedback.ts';
 import { signed, timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { insertionPoint, needsLine } from '../../contracts/construct.js';
@@ -166,12 +167,19 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     cq.selection && 'Selection changed', cq.moved && 'Moved'].filter(Boolean).join(' · ') : '';
   const said = changed && <span class={cx('cq', cq.cuts && 'cuts')} title={cq.cuts === 'stopped' ? shown.reason ?? undefined : undefined}>{changed}</span>;
   const extent = !off && wrappedEndPicks(withPending(op), null);
+  const currentPath = !off && !previous && !updating(op.id) && shown.status === 'generated';
+  const coverage = currentPath && adaptiveCoverage(shown);
+  const depth = currentPath && exteriorDepth(shown);
+  const shortFloor = depth && depth.inherited && depth.aboveModel && !depth.viseLimited;
   const note = !off && !previous && shown.status === 'generated' && pathNotes(shown.readouts)[0];
   let sub;
+  let adaptiveNotice: {text:string, detail?:string} | undefined;
   if (draft) sub = <small>{said}{needsLine(draftNeedsOf(op)) || 'Planning'}</small>;
   else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{said}{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
   else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : shown.errorSummary ?? `${errors} toolpath issues`}</small>;
+  else if (coverage) adaptiveNotice = {text:shortFloor ? `${coverage.title} · ${depth.title}` : coverage.title,
+    detail:coverage.detail || undefined};
   else if (extent && extent.missing.length > 0 && !shown.warning) {
     const tool = S.job!.toolLibrary?.find((tool: any) => tool.id === shown.toolId);
     const cutter = [
@@ -181,11 +189,14 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     const text = [...cutter, extent.missing.length === 2 ? '2 ends excluded' : '1 end missing'].join(' · ');
     sub = <small title={wrappedExtent(extent)}>{said}<span>{text}</span></small>;
   }
-  else if (shown.warning && !off && (shown.warning.kind !== 'adaptive_coverage' || !previous)) sub = <small title={planWarning(shown.warning.text)}>{said}{planWarning(shown.warning.text)}</small>;
+  else if (shown.warning && !off && (shown.warning.kind !== 'adaptive_coverage' || !previous && shown.status !== 'generated')) {
+    sub = <small title={planWarning(shown.warning.text)}>{said}{planWarning(shown.warning.text)}</small>;
+  }
+  else if (shortFloor) adaptiveNotice = {text:depth.title, detail:depth.detail};
   else if (note) sub = <small title={note.detail}>{said}{note.title}</small>;
   else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
-  const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,
-    !state && refused && 'warn', !state && errors && 'err', drag.over?.id === op.id && `drop-${drag.over!.after ? 'after' : 'before'}`, drag.id === op.id && 'dragging');
+  const cls = cx('orow', adaptiveNotice && 'has-adaptive-notice', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,
+    !state && (refused || coverage) && 'warn', !state && errors && 'err', drag.over?.id === op.id && `drop-${drag.over!.after ? 'after' : 'before'}`, drag.id === op.id && 'dragging');
   return <button class={cls} aria-current={current === op.id} aria-pressed={selected} draggable
     title="Double-click to edit. Drag to change the order."
     onClick={(e) => {
@@ -212,6 +223,9 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
         : <span title={!off && time ? timingTitle(shown.timing) : undefined}>{off ? 'off' : time ? <>{previous && <small class="clock-tag">was </small>}{clock(time)}{timingLabel(shown.timing) && <small class="clock-tag quiet"> {timingLabel(shown.timing)}</small>}</> : ''}</span>}
       {cq?.time && <span class="cq-d" title={[`Was ${clock(cq.time.before)}`, timingTitle(cq.time.timing)].filter(Boolean).join(' · ')}>{signed(cq.time.after - cq.time.before)}</span>}
     </span>
+    {adaptiveNotice && <small class="adaptive-row-notice" title={adaptiveNotice.detail}>
+      <span>{adaptiveNotice.text}</span>{said && <> {said}</>}
+    </small>}
   </button>;
 }
 

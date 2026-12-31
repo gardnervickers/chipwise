@@ -7,6 +7,7 @@ import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { explicitTargets, geometryWords, scopeOf, selectedScope } from '../../contracts/construct.js';
 import { compoundChips, cutChips } from '../lib/cuts.ts';
+import { emptyContourPick } from '../lib/geometryEdit.ts';
 import { addChoices, choiceState, featureModes, itemChosen, itemLabel, modeLabel, modeWidens, selectionMeaning, type GeometryRole } from '../lib/geometryFlow.ts';
 import { S, litSig, viewport } from '../app/state.ts';
 import { targetSpec } from '../app/inspect.ts';
@@ -14,7 +15,7 @@ import { edit, opAction } from '../app/edits.ts';
 import { draftOf } from '../app/construct.ts';
 import { featureById, geoOf, operationPartBounds, pickBox, pickDone, pickMode, showPicks, targetsOf, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
-import { boundaryOf, boundaryRequest, observeBoundary, acceptAlignment, canPickWallRun, chooseScope, choosePicking, chooseWallRun, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryFaceDetail, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
+import { boundaryOf, boundaryRequest, observeBoundary, acceptAlignment, canPickWallRun, chooseContourPick, chooseScope, choosePicking, chooseWallRun, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryFaceDetail, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
   geometrySources, geometryTargets, geometryWorkflow, pauseGeometry, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns, wrappedEndPicks } from '../app/geometry.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
@@ -140,7 +141,7 @@ function Selection({op, role, showMethods, setShowMethods, children}: {
     text:'Pick a level face square to the tool, or a pocket for its floor. Pick a rim to use the matching floor, or bound the area with edges. Use Face Contours to replace earlier picks with face borders.',
   } : role.purpose === 'profile' ? {
     title:'Contours', figure:'profileSelection',
-    text:'Pick upright walls to profile them. Use Edges for an open or closed chain. Use Face Contours to replace earlier picks with selected face borders.',
+    text:'Pick one edge of a closed contour. Use Pick mode for an open chain or a single edge. Wall faces and Face Contours are also available.',
   } : band ? {
     title:'Rotary band', figure:'rotarySelection',
     text:'The faces set the extent of the passes. The cutter can run over other faces within that band.' + (role.purpose === 'rotaryFinish' ? ' For selected surface contact and a closed boundary, choose Along the axis and Zig-zag.' : ''),
@@ -185,7 +186,7 @@ const SelectChoice = ({op, pressed, label}: {op: any, pressed: boolean, label: s
 function ItemChoices({op, role, disabled, section}: {op: any, role: GeometryRole, disabled?: boolean, section?: 'faces' | 'outlines'}) {
   const {draft} = geometryEditor(op);
   const targets = targetsOf(op);
-  const busy = Boolean(disabled || draft || geometrySaving(op));
+  const busy = Boolean(disabled || draft && !emptyContourPick(draft) || geometrySaving(op));
   const linked = typeof targets.chainSource === 'string';
   const projected = role.purpose === 'traceGuide' && stateOf(op.params?.depthFrom).value === 'surface';
   const allowed = addChoices(role).filter(k => !projected || k !== 'faceContours');
@@ -210,6 +211,7 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
     meaning={selectionMeaning(geometryWorkflow(op).primary, op.params)} faceDetail={(ids) => geometryFaceDetail(op, ids)}
     saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
     coplanar={coplanarPicks(op)} seats={seatPicks(op)} ends={wrappedEndPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
+    onContourPick={(mode) => chooseContourPick(op, mode)}
     onLoops={(loops) => setContourLoops(op, loops)} onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
 }
 

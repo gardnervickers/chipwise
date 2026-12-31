@@ -239,7 +239,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Final skim",
             "finalLayer",
-            "Reserve a thin last cut within the total facing depth. Its thickness cannot exceed the stepdown. Zero removes the separate skim.",
+            "Reserve this thickness for the final skim. Its thickness cannot exceed the stepdown.",
         ),
     ),
     (

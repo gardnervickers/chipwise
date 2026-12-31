@@ -24,9 +24,10 @@ export function stateOf(raw) {
 }
 
 // A spec visibility predicate over sibling values: {key, equals}, {key, in},
-// {key, truthy}, {all:[...]}, {not:predicate} or {authoredOr:predicate}.
+// {key, truthy}, {all:[...]}, {not:predicate}, {authored:true} or {authoredOr:predicate}.
 export function matchesVisibility(predicate, valueFor, authored = false) {
   if (!predicate) return true;
+  if (predicate.authored === true) return authored;
   if (predicate.not) return !matchesVisibility(predicate.not, valueFor, authored);
   if (predicate.authoredOr) return authored || matchesVisibility(predicate.authoredOr, valueFor);
   if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor, authored));
@@ -54,7 +55,8 @@ export function shownFields(fields, values, ctx) {
 }
 
 // Put a checkbox's dependent controls under it, even when a child also
-// requires a particular choice such as tab placement.
+// requires a particular choice such as tab placement. When a field has
+// several toggles, the first predicate names the one that owns the control.
 export function fieldGroups(fields) {
   const byKey = new Map(fields.map((field) => [field.key, {field, children:[]}]));
   const checkboxParent = (rule) => {
@@ -62,7 +64,7 @@ export function fieldGroups(fields) {
     const parents = terms.filter((term) => term?.truthy === true)
       .map((term) => byKey.get(term.key))
       .filter((row) => row?.field.type === 'bool');
-    return parents.length === 1 ? parents[0] : undefined;
+    return parents[0];
   };
   const roots = [];
   for (const row of byKey.values()) {

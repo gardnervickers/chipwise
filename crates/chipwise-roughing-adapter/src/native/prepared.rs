@@ -380,6 +380,7 @@ impl Schedule {
                 reason: gap.reason,
                 area_mm2: gap.area_mm2,
                 level_depth_mm: gap.depth,
+                bore: None,
                 rings: gap
                     .rings
                     .into_iter()

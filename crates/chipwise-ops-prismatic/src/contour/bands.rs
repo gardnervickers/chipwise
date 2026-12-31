@@ -122,6 +122,7 @@ pub struct BandedContour {
     finishing: Option<Finishing>,
     compensation: Compensation,
     cleanup: Vec<usize>,
+    radial_preparation: bool,
     radial_step_limits_mm: Option<Vec<f64>>,
     report: OnceLock<WallReport>,
 }
@@ -137,6 +138,7 @@ impl BandedContour {
             finishing: None,
             compensation: Compensation::Computer,
             cleanup: Vec::new(),
+            radial_preparation: true,
             radial_step_limits_mm: None,
             report: OnceLock::new(),
         }
@@ -166,6 +168,13 @@ impl BandedContour {
     /// Request the same nominal offsets with computer or wear compensation.
     pub const fn with_compensation(mut self, compensation: Compensation) -> Self {
         self.compensation = compensation;
+        self
+    }
+
+    /// Choose whether to divide the incoming radial allowance into
+    /// preparation passes. Stock checks still apply to each commanded cut.
+    pub const fn with_radial_preparation(mut self, enabled: bool) -> Self {
+        self.radial_preparation = enabled;
         self
     }
 
@@ -389,7 +398,11 @@ impl BandedContour {
                 .prepare_profile(
                     ctx,
                     ProfileMode::Band {
-                        allowance: options.radial_allowance_mm,
+                        allowance: if self.radial_preparation {
+                            options.radial_allowance_mm
+                        } else {
+                            0.0
+                        },
                         max_step: self
                             .radial_step_limits_mm
                             .as_ref()

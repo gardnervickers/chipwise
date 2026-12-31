@@ -49,10 +49,11 @@ impl NextPlanner for Planner {
                 .decode(parameter(op, param))
                 .ok_or_else(|| invalid(format!("Facing requires a finite {}.", param.key())))
         };
+        let skim = super::spec::params::face_skim(op.overrides()).map_err(invalid)?;
         let (feeds, rpm, timing_log) = super::ramp_feed::planar(
             op,
             input.machine.max_feed_mm_min,
-            parameter(op, &FACE_SKIM_FEED).is_some_and(|v| !v.is_null()),
+            skim && parameter(op, &FACE_SKIM_FEED).is_some_and(|v| !v.is_null()),
             || {
                 let feed = number(&FEED)?;
                 let plunge = number(&PLUNGE)?;
@@ -100,15 +101,21 @@ impl NextPlanner for Planner {
             };
         let non_negative = |value: f64| value >= 0.0;
         let stepdown = number(&STEPDOWN)?;
-        let finish_depth =
-            optional(&FACE_SKIM, non_negative, "zero or more")?.filter(|depth| *depth > 0.0);
+        let finish_depth = if skim {
+            optional(&FACE_SKIM, |depth| depth > 0.0, "positive")?.or(FACE_SKIM.default_number())
+        } else {
+            None
+        };
         if finish_depth.is_some_and(|depth| depth > stepdown) {
             return Err(invalid(
                 "The final skim must be no deeper than the stepdown.".into(),
             ));
         }
-        let finish_feed_mm_min = optional(&FACE_SKIM_FEED, |feed| feed > 0.0, "positive")?
-            .filter(|_| finish_depth.is_some());
+        let finish_feed_mm_min = if skim {
+            optional(&FACE_SKIM_FEED, |feed| feed > 0.0, "positive")?
+        } else {
+            None
+        };
         let stepover = number(&STEPOVER)?;
         let angle = number(&PASS_ANGLE)?.to_radians();
         let overhang =

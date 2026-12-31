@@ -14,16 +14,22 @@ const block = {heights:[
 // A flipped chart: x along model x, y along model -y, up along model -z, zero at model z -25.
 const flipped = {originModel:[0, 0, -25], rotation:[[1, 0, 0], [0, -1, 0], [0, 0, -1]], min:[-50, -40], max:[50, 40]};
 
-test('set heights show their resolved level, automatic ones what the plan used', () => {
-  const readout = {clearance:{z:20}, used:{clearance:{z:22, how:'highest rapid'}, feed:{z:2.5, high:4, how:'rapids stop between these levels'}, bottom:{z:-18, how:'deepest cut'}}};
+test('resolved heights and used motion remain separate, including a strategy rule without a target plane', () => {
+  const readout = {clearance:{z:20}, feed:{defaultLabel:'Link approaches'},
+    bottom:{defaultLabel:'Selected floors', limitZ:-20, limitLabel:'Fixture limit'},
+    used:{clearance:{z:22}, feed:{z:2.5, high:4}, bottom:{z:-18}}};
   const rows = heightLevels(block, {clearance:{from:'stockTop', offset:15}}, readout);
   assert.deepEqual(rows.map((r) => r.key), ['clearance', 'retract', 'feed', 'bottom']);
   assert.equal(rows[0].z, 20);
   assert.equal(rows[0].source, 'Set by you · 15 above stock top');
   assert.equal(rows[1].z, null);
   assert.equal(levelText(rows[1]), '—');
-  assert.equal(levelText(rows[2]), '2.5 – 4');
-  assert.equal(rows[3].source, 'Auto · deepest cut');
+  assert.equal(rows[2].z, null, 'observed feed levels do not define a target plane');
+  assert.equal(levelText({z:rows[2].usedZ, high:rows[2].usedHigh}), '2.5 – 4');
+  assert.equal(rows[3].source, 'Default · Selected floors');
+  assert.equal(rows[3].usedZ, -18);
+  assert.equal(rows[3].limitZ, -20);
+  assert.equal(rows[3].limitLabel, 'Fixture limit');
   assert.equal(rows[3].color, '#ff9d7a', 'bottom keeps its colour though top is skipped');
 });
 
@@ -66,7 +72,7 @@ test('heights of a cut that turns the part are radii, drawn as cylinders about t
 
 test('a fixed-axis cut on the rotary shows the safe cylinder it turns inside', () => {
   const between = {surface:'cylinder', radius:18.971, point:[0, 0, 0], axis:[1, 0, 0], how:'safe cylinder'};
-  const readout = {chart:flipped, levels:{stockTop:5, stockBottom:-27}, used:{clearance:{z:22, how:'highest rapid'}, between}};
+  const readout = {chart:flipped, levels:{stockTop:5, stockBottom:-27}, clearance:{z:22}, used:{between}};
   const rows = heightLevels(block, {}, readout);
   const row = rows.at(-1);
   assert.equal(row.key, 'between');
@@ -78,7 +84,7 @@ test('a fixed-axis cut on the rotary shows the safe cylinder it turns inside', (
 });
 
 test('three-axis heights draw the same plane as before', () => {
-  const rows = heightLevels(block, {}, {chart:flipped, used:{clearance:{z:22, how:'highest rapid'}}});
+  const rows = heightLevels(block, {}, {chart:flipped, clearance:{z:22}});
   assert.equal(rows.some((r) => r.key === 'between' || r.radial), false);
   assert.deepEqual(heightSurface(flipped, rows[0]).corners, planeCorners(flipped, 22));
 });

@@ -254,6 +254,9 @@ details > summary:hover { color: var(--text); }
 .orow .t b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
 .orow .t b span { overflow: hidden; text-overflow: ellipsis; }
 .orow .t small { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; gap: 5px; align-items: center; }
+.orow.has-adaptive-notice { row-gap: 1px; }
+.orow.has-adaptive-notice .n { grid-row: 1 / span 2; }
+.orow .adaptive-row-notice { grid-column: 2 / -1; color: var(--amber-ink); font-size: 11.5px; white-space: normal; overflow-wrap: anywhere; }
 .orow .num { color: var(--text-2); font-size: 11.5px; }
 .orow.off { opacity: .5; }
 .orow.off .t b span { text-decoration: line-through; text-decoration-color: var(--text-3); }
@@ -305,6 +308,17 @@ details > summary:hover { color: var(--text); }
 .op-extent { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex: none; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--text-2); }
 .op-extent .link { flex: none; }
 .op-extent.warn { color: var(--amber-ink); }
+.adaptive-depth { flex-wrap: wrap; justify-content: flex-start; gap: 3px 8px; overflow-wrap: anywhere; }
+.adaptive-depth > div { min-width: 0; }
+.adaptive-depth-short { justify-content: space-between; }
+.adaptive-coverage { display: block; margin: 8px 12px; padding: 0; overflow-wrap: anywhere; }
+.adaptive-coverage > summary { color: inherit; padding: 6px 9px; }
+.adaptive-coverage > summary::before { flex: none; }
+.adaptive-coverage > summary > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; }
+.adaptive-coverage-content { border-top: 1px solid var(--line); padding: 5px 9px 8px; }
+.adaptive-coverage-content p { margin: 4px 0; }
+.adaptive-coverage-content ul { list-style: none; margin: 0; padding: 0; }
+.adaptive-coverage-content li { margin: 6px 0; }
 .tabs > button:hover { color: var(--text); }
 .tabs > button[aria-selected="true"] { color: var(--text); }
 .tabs > button[aria-selected="true"]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 1px; background: var(--accent); }
@@ -576,9 +590,10 @@ details > summary:hover { color: var(--text); }
 .hrow .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--hc); grid-row: span 2; }
 .hrow b { font-weight: 500; }
 .hrow .num { color: var(--text); }
-.hrow small { grid-column: 2 / -1; color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hrow.set small { color: var(--accent); }
-.hrow small + small { white-space: normal; overflow-wrap: anywhere; }
+.hrow small { grid-column: 2 / -1; color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
+.hrow.set small:first-of-type { color: var(--accent); }
+.hrow .hrow-level, .hrow small.hrow-result { color: var(--text-3); }
+.hrow small.hrow-limit { color: var(--amber-ink); }
 .hrow > .fields { padding: 4px 8px 10px; }
 .stops summary { color: var(--amber-ink); }
 .ico.on, .ico[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }

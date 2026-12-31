@@ -55,6 +55,10 @@ fn s7_profile() -> (Planned, String) {
         .unwrap();
     op.overrides.insert("tool".into(), json!("em6-2fl"));
     op.overrides.insert("stickout_mm".into(), json!(22.0));
+    // Open the slot in levels, then try one full-wall finishing cut.
+    op.overrides.insert("roughing_passes".into(), json!(true));
+    op.overrides.insert("multiple_depths".into(), json!(true));
+    op.overrides.insert("stepdown_mm".into(), json!(17.0));
     op.overrides.insert(
         "tabs".into(),
         json!({"width": 3, "height": 1, "placement": "auto", "shape": "rectangle", "count": 4}),

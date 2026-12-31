@@ -8,6 +8,9 @@ pub enum AdaptiveGapReason {
     /// A reachable stock component received no opening or cutting sweep.
     #[serde(rename = "no_cutting_front")]
     NoCuttingFront,
+    /// The enclosed centre domain is too small for either ramp shape.
+    #[serde(rename = "no_ramp_room")]
+    NoRampRoom,
     #[serde(rename = "engagement_limited_slot")]
     EngagementLimitedSlot,
     #[serde(rename = "bounded_pocket_front_stalled")]
@@ -21,7 +24,8 @@ pub enum AdaptiveGapReason {
 impl AdaptiveGapReason {
     fn explanation(self) -> &'static str {
         match self {
-            Self::NoCuttingFront => "no entry or first cut found for this stock",
+            Self::NoCuttingFront => "no entry or first cut found in this region",
+            Self::NoRampRoom => "no entry here because the ramp needs more room",
             Self::EngagementLimitedSlot => {
                 "no further cut found within the radial engagement setting"
             }
@@ -40,6 +44,9 @@ pub struct AdaptiveGap {
     pub area_mm2: f64,
     pub rings: Vec<Vec<[f64; 3]>>,
     pub level_depth_mm: f64,
+    /// Recognized axial opening containing this patch, in operation coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bore: Option<crate::intent::PlanarBore>,
 }
 
 impl AdaptiveGap {
@@ -130,8 +137,13 @@ pub(super) fn width_text(mm: f64) -> String {
         .to_owned()
 }
 
-/// Report the largest significant region and the planner's cause. A residual
-/// strip's width describes remaining stock, not the opening between walls.
+// Bound the operation summary on jobs with many islands or levels.
+// OperationOutcome::adaptive_gaps retains the full planner evidence.
+const MAX_WARNING_REGIONS: usize = 128;
+
+/// Report significant regions in descending area order, with the largest
+/// one on the operation row. Each marker is in part coordinates, while
+/// each depth is in the operation chart, including on indexed work.
 pub(crate) fn stock_left_warning(
     gaps: &[AdaptiveGap],
     tool_diameter: Option<f64>,
@@ -139,15 +151,37 @@ pub(crate) fn stock_left_warning(
     // A round tool leaves a crescent in every inside corner; those are not
     // worth a line. A region the size of the tool's own footprint is.
     let least = tool_diameter.map_or(10.0, |diameter| (0.25 * diameter * diameter).max(10.0));
-    let gap = gaps
+    let mut significant: Vec<_> = gaps
         .iter()
+        .rev()
         .filter(|gap| gap.area_mm2 >= least)
-        .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))?;
-    let mut text = format!("Stock left: {}", gap.reason.explanation());
-    if let Some(width) = gap.width_mm() {
-        text.push_str(&format!(" (strip {} mm wide)", width_text(width)));
-    }
-    Some(json!({"text": text, "xyzPart": gap.location(), "reason": gap.reason}))
+        .collect();
+    significant.sort_by(|a, b| b.area_mm2.total_cmp(&a.area_mm2));
+    let additional = significant.len().saturating_sub(MAX_WARNING_REGIONS);
+    significant.truncate(MAX_WARNING_REGIONS);
+    let regions: Vec<_> = significant
+        .into_iter()
+        .map(|gap| {
+            let mut text = gap.reason.explanation().to_owned();
+            // The strip is remaining stock, not the opening between walls.
+            if let Some(width) = gap.width_mm() {
+                text.push_str(&format!(" (strip {} mm wide)", width_text(width)));
+            }
+            json!({
+                "text": text, "xyzPart": gap.location(), "reason": gap.reason,
+                "areaMm2": gap.area_mm2, "levelZMm": gap.level_depth_mm,
+                "bore": gap.bore.as_ref().map(|bore| json!({
+                    "center": bore.centre.to_array(), "diameterMm": 2. * bore.radius,
+                })),
+            })
+        })
+        .collect();
+    let first = regions.first()?;
+    Some(json!({
+        "text": format!("Stock left: {}", first["text"].as_str()?),
+        "xyzPart": first["xyzPart"], "reason": first["reason"],
+        "regions": regions, "additionalRegions": additional,
+    }))
 }
 
 /// Gaps that lie over one another at several levels, as one place: the
@@ -229,6 +263,7 @@ mod place_tests {
                 [x, y + 2., z],
             ]],
             level_depth_mm: z,
+            bore: None,
         }
     }
 
@@ -247,6 +282,38 @@ mod place_tests {
         assert_eq!(largest(&gaps), Some(&slot));
         let width = slot.width_mm().expect("a strip has a width");
         assert!((width - 3.0).abs() < 1e-9, "{width}");
+    }
+
+    #[test]
+    fn warning_keeps_each_significant_level_and_its_own_cause() {
+        let mut pocket = square(4., 6., 12., 24.);
+        pocket.reason = AdaptiveGapReason::NoCuttingFront;
+        pocket.level_depth_mm = -4.;
+        let mut low = square(4., 6., 10., 16.);
+        low.level_depth_mm = -6.;
+        let gaps = [low, square(-4., 0., 8., 9.), pocket];
+        let warning = stock_left_warning(&gaps, Some(6.)).unwrap();
+        let regions = warning["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0]["reason"], "no_cutting_front");
+        assert_eq!(regions[0]["levelZMm"], -4.);
+        assert_eq!(regions[0]["areaMm2"], 24.);
+        assert_eq!(regions[0]["xyzPart"], json!([5., 7., 12.]));
+        assert_eq!(regions[0]["xyzPart"], warning["xyzPart"]);
+        assert_eq!(regions[1]["reason"], "outside_tool_reach");
+        assert_eq!(regions[1]["levelZMm"], -6.);
+        assert_eq!(regions[1]["xyzPart"], json!([5., 7., 10.]));
+    }
+
+    #[test]
+    fn bounds_the_summary_without_losing_the_largest_site_or_count() {
+        let mut gaps = vec![square(0., 0., 5., 20.); MAX_WARNING_REGIONS + 1];
+        gaps.push(square(6., 0., 1., 30.));
+        let warning = stock_left_warning(&gaps, None).unwrap();
+        let regions = warning["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), MAX_WARNING_REGIONS);
+        assert_eq!(regions[0]["areaMm2"], 30.);
+        assert_eq!(warning["additionalRegions"], 2);
     }
 
     #[test]

@@ -710,7 +710,7 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
         json!({"id":"mill", "type":"end_mill", "diameter":2., "flute_length":5., "stickout":7.});
     let operation = json!({
         "overrides":{"floor_z_mm":-3., "bottom_allowance_mm":0.125,
-          "starting_stock_mm":0.25, "radial_allowance_mm":0.05,
+          "starting_stock_mm":0.25, "radial_allowance_mm":0.05, "roughing_passes":true,
           "cut_direction":"conventional", "spring_passes":1., "stepover_mm":0.1, "stepdown_mm":5.},
         "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
     });

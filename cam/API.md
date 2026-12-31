@@ -134,6 +134,18 @@ pocket alone has no exterior objective. Compare `tipZ` with the linked
 path in the same frame. `readouts.heights.used.bottom.z` describes the
 whole operation and can include deeper interior cuts.
 
+A generated Adaptive operation can carry a warning of kind
+`adaptive_coverage`. Its `regions` list describes up to 128 significant
+patches of stock the planner missed at scheduled levels, largest first.
+`additionalRegions` counts any further significant patches. Each item has
+a `reason`, display `text`, `areaMm2`, operation-frame `levelZMm` and an
+optional part-frame marker `xyzPart` in mm. When the planner identifies a
+single recognized bore section, `bore.center` gives its operation-frame XY
+in mm and `bore.diameterMm` its nominal diameter. `no_ramp_room` means
+the cutter can reach material at that level but lacks room for its entry
+loop. `no_cutting_front` leaves the cause of the missing initial cut open.
+The same opening can appear on several levels. Verify final stock in replay.
+
 For a retained path with known omissions, `readouts.cutOmissions` includes
 a `summary`, a section `count`, `causes` and the known `intervals`. Each
 interval identifies a zero-based source `piece`, traversal `reversed`,
@@ -301,11 +313,57 @@ Selecting `toolId` copies the current tool recipe onto the operation. A shop edi
 
 ## Editing routes
 
-Height references and offsets are authored in an operation's `params.heights`.
-Automatic heights use that strategy's defaults and are resolved in the current
-operation frame. Fixture clearance remains a setup setting. To open a job
-with saved setup heights, move those references and offsets to the affected
-operations and remove the setup's `heights` field.
+Height references and signed millimetre offsets belong to each operation's
+`params.heights`. For example, `{"bottom":{"from":"modelBottom","offset":1}}`
+stops 1 mm above the model bottom along the current operation axis, before
+floor allowance. `origin` uses the offset as a fixed coordinate in that frame.
+`selection` takes a model-frame `point`. `selectedFloor` follows the selected
+facing level or the lowest picked Adaptive floor, including a bore. Removing
+the pick refuses a pinned `selectedFloor` until the reference or pick changes.
+A rotary cutting chart measures radii instead of Z.
+
+Read each supported slot in `schema.heights.heights`. A proposed plane has
+`defaultFrom` and `defaultOffset`. A rule that varies along a path has a
+`defaultLabel` and accepts an explicit replacement from `references`.
+Use the operation's `readouts.heights[slot]` proposal when present, replacing
+the entire schema proposal. Authored values always take priority. Omit
+untouched proposals from the patch. A height can resolve to a `z` or a
+hole-relative level. `limitZ` and `limitLabel` describe a tighter limit when
+present. `readouts.heights.used` reports actual motion separately. An unset
+travel height follows the collision-checked links, including the stock around
+each hole. Fixture clearance remains a setup setting.
+
+Face stock follows Model top unless a picked face supplies the level. The
+optional `totalDepth` caps stock removal. Contour follows each selected guide
+or the tab plane. New whole-model Adaptive operations use Model bottom +0.
+An XY boundary alone does not change the bottom. A rotary bar retains its
+axis limit. The native operation stores the bulk depth basis in
+`roughing_depth` as `modelBottom` or `featureFloor`. Older operations without
+this field and generated setup recipes retain the feature and setup web
+policy. Where `bottom.canReset` is true, `{"reset":["heights.bottom"]}`
+adopts Model bottom and clears only that depth pin. Resetting the whole
+operation also adopts the new basis. Clearing `heights` alone preserves the
+bulk depth basis. Duplicating an operation preserves its basis and authored
+references, never a previously resolved coordinate.
+
+An absolute `floorZ` or `clearance` pin is shown as a height from `origin`.
+Setting that slot in `params.heights` replaces the pin. Supplying both forms
+for one slot in a single edit is an error. To replace the entire set,
+including any numeric pins that no longer appear, send `reset:["heights"]`
+and the remaining `params.heights` in the same edit.
+
+A native finish selection `height` may bound the top or bottom, or both.
+Its top is an Origin pin. Flat finish also uses its lower bound as Bottom,
+and equal bounds select one level. Flat alone also accepts a native
+`[bottom, top]` pair. For surface and rest paths the lower contact bound
+filters the selected surfaces independently of the cutter depth. Read this
+bound from `readouts.heights.contactBand.bottom`. Use the band's `resetKey`
+in a reset array to clear that bound while preserving the cut height.
+A malformed band supplies an error and a reset key for the whole band.
+Clearing travel or cutting heights preserves a separate lower contact bound.
+
+To open a job with saved setup heights, move those references and offsets to
+the affected operations and remove the setup's `heights` field.
 
 All paths in this table are relative to `/api/jobs/{id}`, except the history routes.
 
@@ -740,6 +798,24 @@ Pick explicit edge chains for an independent projected boundary.
 For a 2D Contour wall finish, **Floor clearance** (`leaveFloors`) defaults to
 zero. A positive value holds the tip above the wall's base. It is independent
 of the radial allowance.
+
+### Optional passes
+
+A new 2D Contour cuts the selected guide once at the resolved bottom.
+`multipleDepths: true` divides that depth using `stepdown`.
+`roughingPasses: true` allows additional radial preparation passes where
+the resolved contour supports them. A closed exterior profile uses
+`roughingStepover` and `roughingFeed` in this mode. Its
+`roughingStepdown` applies only when Multiple depths is enabled.
+`finishPassesEnabled: true` enables additional finishing passes using
+`finishPasses` and `finishStepover`. Tabs, leads, and spring passes
+retain their own settings.
+
+For Facing, `finishSkimEnabled: true` enables `finishSkim` and
+`finishSkimFeed`. Switching an option off preserves its authored settings
+for a later edit. Tool recipe values supply starting numbers. Previously
+authored roughing settings, a positive finish-pass count, or a positive
+skim depth still imply the associated mode until the switch is set.
 
 ### Holding tabs on 2D Contour
 

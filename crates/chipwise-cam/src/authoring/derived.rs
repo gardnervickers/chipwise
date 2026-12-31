@@ -105,7 +105,67 @@ pub fn inactive_finish_parameter(op: &Operation, field: &Setting) -> bool {
                     .and_then(Value::as_bool)
                     != Some(true)
         }
-        None => false,
+        None => {
+            matches!(field.visible_when, Some(spec::VisibleWhen::Truthy { key })
+                if key == fields::LEAD_OUT_DIFFERENT.client)
+                && op
+                    .overrides
+                    .get(fields::LEAD_OUT_DIFFERENT.native)
+                    .and_then(Value::as_bool)
+                    != Some(true)
+        }
+    }
+}
+
+/// Whether a pass setting is retained only for a later edit. Read the
+/// same switches as calculation and planning.
+pub fn inactive_pass_parameter(
+    op: &Operation,
+    field: &Setting,
+    wall_preparation: bool,
+    exterior_roughing: bool,
+) -> bool {
+    let overrides = &op.overrides;
+    let depth_mode = matches!(
+        op.kind,
+        spec::OpKind::OutsideProfile | spec::OpKind::Trace | spec::OpKind::WrappedTrace
+    ) && !wall_preparation;
+    let single_depth = depth_mode
+        && spec::params::multiple_depths(overrides.get(fields::MULTIPLE_DEPTHS.native))
+            == Ok(false);
+    match field.native {
+        key if key == fields::STEPDOWN.native => single_depth,
+        key if [
+            fields::ROUGHING_STEPDOWN.native,
+            fields::ROUGHING_STEPOVER.native,
+            fields::ROUGHING_FEED.native,
+        ]
+        .contains(&key)
+            && op.kind == spec::OpKind::OutsideProfile =>
+        {
+            !exterior_roughing
+                || spec::params::roughing_passes(overrides) == Ok(false)
+                || (key == fields::ROUGHING_STEPDOWN.native && single_depth)
+        }
+        key if [fields::FINISH_PASSES.native, fields::FINISH_STEPOVER.native].contains(&key)
+            && op.kind == spec::OpKind::OutsideProfile =>
+        {
+            spec::params::finish_passes(overrides) == Ok(false)
+        }
+        key if [fields::FACE_SKIM.native, fields::FACE_SKIM_FEED.native].contains(&key)
+            && op.kind == spec::OpKind::Facing =>
+        {
+            spec::params::face_skim(overrides) == Ok(false)
+        }
+        key if key == fields::TANGENT_END_EXTENSION.native
+            && op.kind == spec::OpKind::OutsideProfile =>
+        {
+            overrides
+                .get(fields::TANGENT_END_DIFFERENT.native)
+                .and_then(Value::as_bool)
+                != Some(true)
+        }
+        _ => false,
     }
 }
 
@@ -120,6 +180,34 @@ pub fn derived_parameters(
     mut add: impl FnMut(&'static Setting, &Value, &str),
 ) {
     let calculated = op.calculated.as_ref().unwrap_or(&Value::Null);
+    let overrides = &op.overrides;
+    if op.kind == spec::OpKind::OutsideProfile {
+        if let Ok(roughing) = spec::params::roughing_passes(overrides) {
+            add(&fields::ROUGHING_PASSES, &json!(roughing), "auto");
+        }
+        if let Ok(finishing) = spec::params::finish_passes(overrides) {
+            add(&fields::FINISH_PASSES_ENABLED, &json!(finishing), "auto");
+            if finishing {
+                add(
+                    &fields::FINISH_PASSES,
+                    &json!(spec::params::FINISH_PASSES.default_number()),
+                    "auto",
+                );
+            }
+        }
+    }
+    if op.kind == spec::OpKind::Facing
+        && let Ok(skim) = spec::params::face_skim(overrides)
+    {
+        add(&fields::FACE_SKIM_ENABLED, &json!(skim), "auto");
+        if skim {
+            add(
+                &fields::FACE_SKIM,
+                &json!(spec::params::FACE_SKIM.default_number()),
+                "auto",
+            );
+        }
+    }
     if op.kind.spec().uses_finish_links() {
         let stock = geometry
             .get(fields::STOCK_TO_LEAVE.native)

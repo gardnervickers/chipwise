@@ -323,3 +323,39 @@ fn whole_blank_roughing_reaches_the_top_of_open_steps() {
         ],
     );
 }
+
+/// The closed, round-ended slot in slots.step has a floor at Z12. A
+/// dedicated slot finish can own that face without cancelling the stop
+/// needed by whole-stock roughing. The other slot remains open at Z12.
+#[test]
+fn roughing_lands_on_a_blind_slot_floor_unless_the_depth_limit_stops_it_first() {
+    let step = include_bytes!("../../../cam/fixtures/coupons/slots.step");
+    for (floor, tip) in [(10., 12.2), (11.9998, 12.2), (13., 13.2)] {
+        let mut job = rough_job(Stock::grown([0.; 3], [0.; 3]), None);
+        for (key, value) in [
+            ("tool", json!("em4")),
+            ("stepdown_mm", json!(8.)),
+            ("fine_stepdown_mm", json!(8.)),
+            ("stepover_mm", json!(0.8)),
+            ("max_engagement_pct", json!(20.)),
+            ("radial_allowance_mm", json!(0.1)),
+            ("bottom_allowance_mm", json!(0.2)),
+            ("floor_z_mm", json!(floor)),
+        ] {
+            job.operations[0].overrides.insert(key.into(), value);
+        }
+        let doc = Document::new(Part::from_step(step).unwrap(), job);
+        let engine = Engine::new(Default::default());
+        let plan = engine.plan(&doc, &Default::default()).unwrap();
+        let verification = engine.verify(&doc, &plan, &Default::default()).unwrap();
+        let replay = &verification.setups()[0];
+        assert!(replay.posted() && replay.stock_chain_complete());
+        let stock = replay.stock();
+        assert_eq!(stock.summary.gouge_max_mm, 0.);
+        assert_eq!(stock.summary.collisions, 0);
+        for x in [-6., 0., 6.] {
+            assert!(!stock.contains([x, 10., tip + 0.2], f64::INFINITY));
+            assert!(stock.contains([x, 10., tip - 0.2], f64::INFINITY));
+        }
+    }
+}

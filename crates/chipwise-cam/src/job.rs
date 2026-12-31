@@ -1716,13 +1716,50 @@ impl CutContext<'_> {
             && !crate::engine::spec::params::multiple_depths(
                 wanted.get(setting::MULTIPLE_DEPTHS.native),
             )?;
+        let mut dormant = Vec::new();
+        if single_depth {
+            dormant.push(&setting::STEPDOWN);
+        }
+        if operation.kind == OpKind::OutsideProfile {
+            let roughing = params::roughing_passes(wanted)?;
+            let exterior = roughing
+                && !crate::engine::contour::has_walls(target)
+                && crate::engine::contour::supports_radial_roughing(
+                    target,
+                    &wanted[setting::SIDE.native],
+                    self.finish_tolerance_mm,
+                );
+            if exterior {
+                if single_depth {
+                    dormant.push(&setting::ROUGHING_STEPDOWN);
+                }
+            } else {
+                dormant.extend([
+                    &setting::ROUGHING_STEPDOWN,
+                    &setting::ROUGHING_STEPOVER,
+                    &setting::ROUGHING_FEED,
+                ]);
+            }
+            if !params::finish_passes(wanted)? {
+                dormant.extend([&setting::FINISH_PASSES, &setting::FINISH_STEPOVER]);
+            }
+        }
+        if operation.kind == OpKind::Facing && !params::face_skim(wanted)? {
+            dormant.extend([&setting::FACE_SKIM, &setting::FACE_SKIM_FEED]);
+        }
         let mut effective_inputs;
-        let wanted = if single_depth && wanted.get(setting::STEPDOWN.native).is_some() {
+        let wanted = if dormant
+            .iter()
+            .any(|field| wanted.get(field.native).is_some() || wanted.get(field.client).is_some())
+        {
             effective_inputs = wanted.clone();
-            effective_inputs
+            let effective = effective_inputs
                 .as_object_mut()
-                .expect("operation settings")
-                .remove(setting::STEPDOWN.native);
+                .expect("operation settings");
+            for field in dormant {
+                effective.remove(field.native);
+                effective.remove(field.client);
+            }
             &effective_inputs
         } else {
             wanted

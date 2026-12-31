@@ -558,17 +558,22 @@ impl ProfileProcess {
         if rpm <= 0. {
             return Err(invalid("Spindle speed must be positive".into()));
         }
-        let stock_profile = pattern
-            .boundaries
-            .iter()
-            .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed());
+        let stock_profile = exterior_track(pattern.boundaries.iter());
         let mut rough_rpm = rpm;
         let mut finish_feed = feed;
-        let cutting = if stock_profile && calculated.get("recipe").is_some() {
+        let roughing = stock_profile && params::roughing_passes(settings).map_err(invalid)?;
+        let rough_stepdown = || {
+            if full_depth {
+                Ok(pattern.stepdown)
+            } else {
+                sizing(&params::ROUGHING_STEPDOWN)
+            }
+        };
+        let cutting = if roughing && calculated.get("recipe").is_some() {
             // The initial full-width cut uses the programmed roughing pass.
             // There is no load model to rescale its rates or the finish feed.
             let rough_feed = sizing(&params::ROUGHING_FEED)?;
-            let rough_stepdown = sizing(&params::ROUGHING_STEPDOWN)?;
+            let rough_stepdown = rough_stepdown()?;
             Some(StockCutting {
                 finish_stepover: finishing
                     .map_or(sizing(&params::STEPOVER)?, |finish| finish.stepover),
@@ -578,7 +583,7 @@ impl ProfileProcess {
                 slot_stepdown: rough_stepdown,
                 slot_feed: rough_feed,
             })
-        } else if stock_profile {
+        } else if roughing {
             let modeled = |param: &Param<f64>| {
                 number(param, param.get(calculated), param.label()).map_err(invalid)
             };
@@ -603,9 +608,13 @@ impl ProfileProcess {
                 finish_stepover: finishing
                     .map_or(sizing(&params::STEPOVER)?, |finish| finish.stepover),
                 rough_stepover: sizing(&params::ROUGHING_STEPOVER)?,
-                rough_stepdown: sizing(&params::ROUGHING_STEPDOWN)?,
+                rough_stepdown: rough_stepdown()?,
                 rough_feed,
-                slot_stepdown: modeled(&params::SLOTTING_STEPDOWN)?,
+                slot_stepdown: if full_depth {
+                    pattern.stepdown
+                } else {
+                    modeled(&params::SLOTTING_STEPDOWN)?
+                },
                 slot_feed: scaled(modeled(&params::SLOTTING_FEED)?, slot_model_rpm),
             })
         } else {
@@ -636,11 +645,15 @@ impl ProfileProcess {
             .map(|tabs| &tabs.requested);
         // The feed the posted entry ramps run at, for the Ramp row.
         let ramp_used = stock_ramp.unwrap_or(path_ramp);
-        let from_stock = cutting.zip(stock_ramp).map(|(cutting, stock_ramp)| {
-            pattern
-                .from_stock(cutting)
+        let from_stock = stock_profile.then(|| {
+            let profile = match cutting {
+                Some(cutting) => pattern
+                    .from_stock(cutting)
+                    .with_feeds(finish_feed, ramp_used),
+                None => pattern.with_stock_entries(),
+            };
+            profile
                 .with_part_frame_tabs(shared_sites)
-                .with_feeds(finish_feed, stock_ramp)
                 .with_lateral_leads(lateral_leads)
                 .with_ramp_angle(ramp_angle)
         });
@@ -819,7 +832,7 @@ impl LocalWallLevels<'_> {
         } else {
             "selected wall top"
         };
-        Some(json!({"z": top, "how": source}))
+        Some(json!({"z": top, "how": source, "defaultLabel": source}))
     }
 
     fn clear_top(
@@ -1172,6 +1185,18 @@ pub(crate) fn interior_targets(
     })
 }
 
+fn exterior_track<'a>(tracks: impl IntoIterator<Item = &'a Boundary>) -> bool {
+    tracks
+        .into_iter()
+        .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed())
+}
+
+pub(crate) fn supports_radial_roughing(geometry: &Value, side: &Value, tolerance: f64) -> bool {
+    has_walls(geometry)
+        || profile_guides(geometry, side, tolerance)
+            .is_ok_and(|guides| exterior_track(guides.iter().map(|guide| &guide.boundary)))
+}
+
 fn profile_guides(
     target: &Value,
     side: &Value,
@@ -1257,15 +1282,18 @@ fn finishing<'a>(
     settings: impl SettingSource<'a>,
     calculated: impl SettingSource<'a>,
 ) -> Result<Option<Finishing>, String> {
-    let passes = count(
-        &params::FINISH_PASSES,
-        params::FINISH_PASSES
-            .get(settings)
-            .or_else(|| params::FINISH_PASSES.get_client(settings)),
-        "finish passes",
-    )?;
-    if passes == 0 {
+    if !params::finish_passes(settings)? {
         return Ok(None);
+    }
+    let passes = params::FINISH_PASSES
+        .get(settings)
+        .or_else(|| params::FINISH_PASSES.get_client(settings))
+        .map_or_else(
+            || Ok(params::FINISH_PASSES.default_number().unwrap_or(1.0) as usize),
+            |value| count(&params::FINISH_PASSES, Some(value), "finish passes"),
+        )?;
+    if passes == 0 {
+        return Err("The number of finish passes must be at least one.".into());
     }
     let mode = &params::FINISH_STEPDOWN_MODE;
     if mode.decode(mode.get(settings)) == Some("value")

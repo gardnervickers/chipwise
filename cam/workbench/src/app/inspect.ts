@@ -68,7 +68,8 @@ export function opGroups(op: any) {
     const linked = f.pickKey && !S.pendingFields.has(`${op.id}:${f.key}`) ? stateOf(op.params?.[f.pickKey]).value : null;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
     const state = stateOf(values[f.key]);
-    if (initialSettings && !authored && f.editable && !isTool(f) && state.value == null && state.source !== 'override') {
+    const showsDefaults = compound[widgetOf(f)] === compound.heights;
+    if (initialSettings && !authored && !showsDefaults && f.editable && !isTool(f) && state.value == null && state.source !== 'override') {
       values[f.key] = {...state, awaitingInitialValue:true};
     }
   }

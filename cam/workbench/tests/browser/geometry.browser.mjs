@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { applyPreview, assertBaseUntouched, expectOk, inputsOf, previewStarted, readJob, shownPreview } from './preview.mjs';
+import { applyPreview, assertBaseUntouched, expectOk, inputsOf, jobWhen, previewStarted, readJob, shownPreview } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -48,11 +48,14 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await profile.dblclick({timeout:20000});
     const tab = page.getByRole('tab', {name:/Geometry/});
     await tab.click();
+    const mode = page.getByLabel('Pick mode');
     const start = async () => {
       await page.getByRole('button', {name:'Selection', exact:true}).click();
       await page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
+      await mode.selectOption('open');
     };
-    await start();
+    await mode.waitFor();
+    assert.equal(await mode.inputValue(), 'closed');
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
       return S.features.get(viewport.active)?.some((f) => f.id.startsWith('edge-'));
@@ -83,6 +86,48 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     const shows = (count, shape) => tally.filter({hasText:new RegExp(`^${count}\\s*${shape}$`)}).waitFor();
     const take = async (edge) => { await page.mouse.move(edge.x, edge.y); await page.mouse.click(edge.x, edge.y); };
 
+    // An empty contour arms a whole loop on opening Geometry. Leaving the
+    // tab gives up the viewport, and returning leaves the empty pick usable.
+    const picking = () => page.evaluate(() => window.__workbench.viewport.activePicker);
+    assert.match(await picking(), /\/geometry$/);
+    await page.getByRole('tab', {name:/Heights/}).click();
+    assert.equal(await picking(), null);
+    await tab.click();
+    await page.mouse.move(first.x, first.y);
+    await rung.filter({hasText:'Closed chain · 4 edges'}).waitFor();
+    await page.mouse.click(first.x, first.y);
+    await shows('4 edges', 'Closed');
+    const initial = () => page.evaluate(() => {
+      const {S} = window.__workbench;
+      return S.geometryEditors.get(S.selected).editor.draft.chain;
+    });
+    const loop = await initial();
+    assert.ok(loop.edges.includes(first.id) && loop.edges.includes(far.id));
+    await draft.getByRole('button', {name:'Inside', exact:true}).click();
+    await draft.getByRole('button', {name:'Reverse chain', exact:true}).click();
+    assert.equal((await initial()).side, 'inside');
+    assert.notEqual((await initial()).reversed, loop.reversed);
+    await take(far);
+    await tally.getByText('No edges yet').waitFor();
+    await draft.getByRole('button', {name:'Undo pick'}).click();
+    await shows('4 edges', 'Closed');
+    assert.equal((await initial()).side, 'inside');
+    await confirm.getByRole('button', {name:'Cancel'}).click();
+    await draft.waitFor({state:'detached'});
+
+    await page.getByRole('button', {name:'Selection', exact:true}).click();
+    await page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
+    await mode.selectOption('single');
+    await take(first);
+    await shows('1 edge', 'Open');
+    assert.equal(await draft.getByRole('button', {name:'Auto close'}).count(), 0);
+    await take(far);
+    await shows('1 edge', 'Open');
+    assert.deepEqual((await initial()).edges, [first.id]);
+    await confirm.getByRole('button', {name:'Cancel'}).click();
+    await draft.waitFor({state:'detached'});
+
+    await start();
     await page.mouse.move(first.x, first.y);
     await rung.filter({hasText:'+1 edge'}).waitFor();
     await page.mouse.click(first.x, first.y);
@@ -173,6 +218,153 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await page.getByRole('tab', {name:/Heights/}).click();
     await tab.click();
     await page.locator('.geo').getByText(/3 edges/).first().waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
+
+test('separate closed contours survive Apply, reopen, Duplicate, and remove and re-pick', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
+  try {
+    const page = await browser.newPage({viewport:{width:1512, height:982}});
+    page.setDefaultTimeout(8000);
+    const jobs = new URL('/api/jobs', url).href;
+    const filename = 'drilled-plate.step';
+    const buffer = await readFile(new URL(`../../../fixtures/coupons/${filename}`, import.meta.url));
+    const opened = await expectOk(await page.request.post(jobs, {multipart:{
+      file:{name:filename, mimeType:'application/step', buffer},
+    }}));
+    const {jobId} = await opened.json();
+    for (let i = 0; i < 90; i++) {
+      const current = await readJob(page, url, jobId);
+      if (current.file?.modelBounds || current.file?.bounds) break;
+      assert.ok(!current.readError, current.readError);
+      await page.waitForTimeout(100);
+    }
+    await expectOk(await page.request.post(`${jobs}/${jobId}/commands`, {data:{commands:[
+      {action:'settings', body:{machine:{profileId:'generic-mill'}}},
+      {action:'setup', body:{side:'top'}},
+      {action:'add', body:{kind:'contour', setup:'top', toolId:'em6', name:'Two rims'}},
+    ]}}));
+    const ops = (job) => job.setups.flatMap((setup) => setup.ops);
+    const base = await jobWhen(page, url, jobId, job => ops(job).some(op => op.name === 'Two rims'));
+    const id = ops(base).find(op => op.name === 'Two rims').id;
+    const chains = (job, op = id) => ops(job).find(o => o.id === op)?.targets?.chains ?? [];
+    const waitChains = (job, count, op = id) => jobWhen(page, url, job, snapshot => chains(snapshot, op).length === count);
+    await page.goto(`${url}#job=${jobId}`);
+    const row = page.locator('.orow').filter({has:page.getByText('Two rims', {exact:true})});
+    const tab = page.getByRole('tab', {name:/Geometry/});
+    const reopen = async () => { await row.dblclick({timeout:20000}); await tab.click(); };
+    await reopen();
+    const pick = page.getByLabel('Pick mode');
+    assert.equal(await pick.inputValue(), 'closed');
+    await page.locator('#cube [data-v=top]').click();
+
+    // Use the two STEP wires from the highest multiply-trimmed face as
+    // independent expected edge sets. Take a visible point on each wire.
+    const rims = await (await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      const features = S.features.get(viewport.active) ?? [];
+      const face = features.filter(f => f.shape === 'plane' && f.normal?.[2] > 0.99 && f.wires?.length >= 2)
+        .sort((a, b) => b.planePoint[2] - a.planePoint[2])[0];
+      if (!face) return null;
+      const rect = viewport.canvas.getBoundingClientRect();
+      const visible = (wire) => wire.flatMap(id => {
+        const points = features.find(f => f.id === id)?.points ?? [];
+        return points.slice(1).flatMap((end, i) => {
+          const mid = end.map((x, k) => (x + points[i][k]) / 2);
+          const p = viewport.project(mid), x = rect.left + p.x, y = rect.top + p.y;
+          return !p.behind && viewport.seen(mid) && document.elementFromPoint(x, y) === viewport.canvas ? [{point:mid, id, wire}] : [];
+        });
+      })[0];
+      const a = visible(face.wires[0]), b = visible(face.wires[1]);
+      return a && b ? [a, b] : null;
+    })).jsonValue();
+    const draft = page.locator('.geo .draft');
+    const confirm = page.getByRole('group', {name:'Geometry selection', exact:true});
+    const state = () => page.evaluate(() => {
+      const {S} = window.__workbench;
+      return S.geometryEditors.get(S.selected)?.editor.draft?.chain;
+    });
+    const edges = page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true});
+    const take = async ({point, id}, refused = null) => {
+      const {x, y, marked} = await page.evaluate(point => {
+        const {viewport} = window.__workbench;
+        const rect = viewport.canvas.getBoundingClientRect();
+        const p = viewport.project(point);
+        const x = rect.left + p.x, y = rect.top + p.y;
+        return {x, y, marked:viewport.markAt(x, y)};
+      }, point);
+      await page.mouse.move(x, y);
+      // Coincident edges keep the viewport's deliberate depth selection.
+      let aim;
+      for (let i = 0; i < 6; i++) {
+        aim = await page.evaluate(() => window.__workbench.S.geoAim);
+        if (refused ? aim?.no === refused : aim?.plan?.path.includes(id)) break;
+        await page.keyboard.press('Tab');
+      }
+      if (refused) {
+        assert.equal(aim?.no, refused, JSON.stringify(aim));
+        // Findings own direct clicks at their marker. The hover still
+        // verifies that the underlying edge cannot be added again.
+        if (marked) return;
+      } else assert.ok(aim?.plan?.path.includes(id), JSON.stringify(aim));
+      await page.mouse.click(x, y);
+    };
+    const add = async (rim) => {
+      await take(rim);
+      await draft.locator('.tally-shape').getByText('Closed', {exact:true}).waitFor();
+      assert.deepEqual(new Set((await state()).edges), new Set(rim.wire));
+      await confirm.getByRole('button', {name:'Add chain'}).click();
+      await draft.waitFor({state:'detached'});
+    };
+    await take(rims[0]);
+    await draft.getByRole('button', {name:'Outside', exact:true}).click();
+    await draft.getByRole('button', {name:'Reverse chain', exact:true}).click();
+    const outside = await state();
+    await confirm.getByRole('button', {name:'Add chain'}).click();
+    await draft.waitFor({state:'detached'});
+    const preview = await previewStarted(page);
+    await waitChains(preview.jobId, 1);
+    await page.getByRole('button', {name:/^Edit .*Closed chain/}).waitFor();
+    await edges.click();
+    await take(rims[0], 'In another chain');
+    assert.equal(await state(), null);
+    assert.ok(await confirm.getByRole('button', {name:'Add chain'}).isDisabled());
+    await add(rims[1]);
+    const before = chains(await waitChains(preview.jobId, 2));
+    assert.deepEqual(new Set(before[0].edges), new Set(rims[0].wire));
+    assert.deepEqual({side:before[0].side, reversed:before[0].reversed},
+      {side:outside.side, reversed:outside.reversed});
+    assert.deepEqual(new Set(before[1].edges), new Set(rims[1].wire));
+    assert.deepEqual(chains(await applyPreview(page, url, preview)), before);
+
+    await reopen();
+    assert.equal(await draft.count(), 0, 'saved rows are never autoedited');
+    await page.getByRole('button', {name:/^Edit .*Closed chain/}).first().click();
+    assert.deepEqual(await state(), before[0]);
+    await draft.getByRole('button', {name:'Flip cutter side', exact:true}).click();
+    await confirm.getByRole('button', {name:'Cancel', exact:true}).click();
+    assert.deepEqual(chains(await readJob(page, url, jobId)), before);
+
+    await row.click({button:'right'});
+    await page.getByRole('menuitem', {name:'Duplicate', exact:true}).click();
+    const copied = await jobWhen(page, url, jobId, job => ops(job).length === 2);
+    const copy = ops(copied).find(op => op.id !== id);
+    assert.deepEqual(chains(copied, copy.id), before);
+
+    await reopen();
+    await page.getByRole('button', {name:/^Remove .*Closed chain/}).first().click();
+    const removal = await previewStarted(page);
+    assert.deepEqual(chains(await waitChains(removal.jobId, 1)), [before[1]]);
+    await edges.click();
+    await add(rims[0]);
+    assert.deepEqual(chains(await waitChains(removal.jobId, 2)).map(c => new Set(c.edges)),
+      [new Set(rims[1].wire), new Set(rims[0].wire)]);
+    assert.deepEqual(chains(await readJob(page, url, jobId)), before);
   } finally {
     await browser.close();
   }

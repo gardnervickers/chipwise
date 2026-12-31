@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chainPath, chainPreview } from '../contracts/chains.js';
-import { closingChoices, floorEdges, openWallRuns, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
+import { closingChoices, floorEdges, openWallRuns, planClosedContourPick, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
 
 // Edges between numbered vertices at the given points, optionally bent
 // through intermediate points.
@@ -65,6 +65,35 @@ const undrawable = {
   'not points':[[10,0,0],'15,1,0'],
 };
 const spoil = (edges, id, points) => edges.map(e => e.id === id ? {...e, points} : e);
+
+test('a contour pick takes one exact planar loop and excludes both open and ambiguous routes', () => {
+  const rim = square([]).slice(0, 4);
+  const diagonal = square([])[4];
+  const hole = circle(5, 5, 1, 4, 4, 0);
+  const edges = [...rim, diagonal, hole];
+  const ids = rim.map(e => e.id);
+  const plane = {shape:'plane', normal:[0,0,1], wires:[ids, [hole.id]]};
+  const axis = [0,0,1];
+  const pick = (id, faces = [plane], reserved = []) => planClosedContourPick(edges, reserved, id, faces, axis);
+
+  // A declared border wins over a branch that belongs to no level trim.
+  for (const id of ids) {
+    const result = pick(id, [plane, {...plane, wires:[ids.slice().reverse()]}]);
+    assert.deepEqual(result.plan?.path, ids);
+    assert.deepEqual(result.plan?.chain, {edges:ids, closed:true, reversed:false});
+  }
+  assert.deepEqual(pick(hole.id).plan?.path, [hole.id]);
+  assert.deepEqual(pick(ids[0], [plane], [ids[2]]), {reason:'reserved'});
+  assert.deepEqual(pick(ids[0], [plane], [hole.id]).plan?.path, ids);
+  const other = {...plane, wires:[[ids[0], ids[1], diagonal.id]]};
+  assert.deepEqual(pick(ids[0], [plane, other], [diagonal.id]), {reason:'ambiguous'});
+
+  // Without face trims, a closed degree-two component is still decisive.
+  assert.deepEqual(planClosedContourPick(rim, [], ids[0], [], axis).plan?.path, ids);
+  assert.deepEqual(pick(diagonal.id, []), {reason:'ambiguous'});
+  assert.deepEqual(planClosedContourPick(rim.slice(0, 3), [], ids[1], [], axis), {reason:'open'});
+  assert.deepEqual(planClosedContourPick(rim, [], ids[1], [plane], [1,0,0]), {reason:'open'});
+});
 
 test('the first pick is taken as picked, and a circle is a closed chain', () => {
   const edges = [...run([]), circle(7, 7, 3)];

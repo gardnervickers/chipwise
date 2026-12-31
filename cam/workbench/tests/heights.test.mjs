@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { compound } from '../contracts/compound.js';
-import { heightLevels, movedBottom } from '../contracts/planes.js';
+import { compound, compoundParts } from '../contracts/compound.js';
+import { heightLevels, heightSlots, movedBottom } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'retract', label:'Retract height'}, {value:'stockTop', label:'Stock top'}]},
@@ -21,7 +21,7 @@ test('a box snap sets a row from the named level there, keeping its offset', () 
   assert.deepEqual(control.pickFrom(control.parts(saved, ctx), saved, ctx, 'stockTop', 'clearance'), {same:true});
 });
 
-test('a height is a reference plus an offset; Automatic everywhere resets', () => {
+test('a height is a reference plus an offset; clearing its reference removes the pin', () => {
   const parts = {...control.parts({value:null}, ctx), 'clearance.from':'stockTop', 'clearance.offset':'15', retraction:'full'};
   assert.deepEqual(control.read(parts, {value:null}, ctx), {value:{clearance:{from:'stockTop', offset:15}, retraction:'full'}});
   const saved = {value:{clearance:{from:'stockTop', offset:15}}};
@@ -88,7 +88,8 @@ test('a profile-specific bottom follows its reference through edits, reset and d
     {bottom:{from:'stockCenter',offset:-0.25}});
   const edited = control.read({'bottom.from':'contour'}, blank, context);
   assert.deepEqual(edited.value, {bottom:{from:'contour'}});
-  assert.deepEqual(control.read({'bottom.from':'stockCenter'}, edited, context), {reset:true});
+  assert.deepEqual(control.read({'bottom.from':'stockCenter'}, edited, context), {value:{bottom:{from:'stockCenter'}}});
+  assert.deepEqual(control.read({'bottom.from':''}, edited, context), {reset:true});
   assert.equal(control.parts(blank, {kind:context.kind})['bottom.from'], 'contour');
 });
 
@@ -106,7 +107,8 @@ test('contour defaults follow geometry without pinning the previous cut during u
   assert.deepEqual(control.read(parts, state, context), {same:true});
   const moved = control.read({'bottom.offset':'0.15'}, state, context);
   assert.deepEqual(moved.value, {retraction:'minimum', bottom:{from:'contour',offset:0.15}});
-  assert.deepEqual(control.read({'bottom.offset':0}, moved, context), state);
+  assert.deepEqual(control.read({'bottom.offset':0}, moved, context), {value:{...state.value, bottom:{from:'contour'}}});
+  assert.deepEqual(control.read({'bottom.from':''}, moved, context), state);
   const pinned = {value:{feed:{from:'contour'}, bottom:{from:'origin',offset:-11}}};
   assert.deepEqual(control.read({'top.from':'stockTop', 'top.offset':'2'}, pinned, context).value,
     {...pinned.value, top:{from:'stockTop',offset:2}});
@@ -116,7 +118,7 @@ test('contour defaults follow geometry without pinning the previous cut during u
   const schema = context.kind.schema.heights;
   const wall = {top:{z:-6, how:'selected wall top'}, used:{top:{z:-9, how:'highest cut'}}};
   const auto = heightLevels(schema, {}, wall)[0];
-  assert.deepEqual([auto.z, auto.source], [-6, 'Auto · selected wall top']);
+  assert.deepEqual([auto.z, auto.source], [-6, 'Default · selected wall top']);
   const explicit = heightLevels(schema, stock.value, {top:{z:0}})[0];
   assert.deepEqual([explicit.z, explicit.source], [0, 'Set by you · stock top']);
   assert.deepEqual(control.read({'feed.from':'disabled'}, state, context).value,
@@ -129,4 +131,45 @@ test('switching a pinned absolute coordinate to a pick never reuses it as an inc
   const point = [1,2,-11];
   assert.deepEqual(control.pick(parts, state, ctx, point, 'bottom').value, {bottom:{from:'selection', point}});
   assert.deepEqual(control.pickFrom(parts, state, ctx, 'modelBottom', 'bottom').value, {bottom:{from:'modelBottom'}});
+});
+
+test('resolved strategy defaults replace the schema rule and offset as one datum', () => {
+  const schema = {heights:[{key:'bottom', label:'Bottom height', supported:true, defaultFrom:'contour', defaultOffset:5}]};
+  const [resolved] = heightSlots(schema, {bottom:{defaultFrom:'modelBottom', defaultOffset:-0.5}});
+  assert.equal(resolved.defaultFrom, 'modelBottom');
+  assert.equal(resolved.defaultOffset, -0.5);
+  const [none] = heightSlots(schema, {bottom:{defaultLabel:'Selected floors'}});
+  assert.equal(none.defaultLabel, 'Selected floors');
+  assert.equal(none.defaultFrom, undefined);
+  assert.equal(none.defaultOffset, undefined);
+  const [from] = heightSlots({heights:[none]}, {bottom:{defaultFrom:'modelBottom'}});
+  assert.equal(from.defaultLabel, undefined);
+  assert.equal(from.defaultOffset, 0);
+});
+
+test('a draft selection rebases untouched heights while deliberate matching pins survive', () => {
+  const schema = {heights:{heights:[
+    {key:'clearance', label:'Clearance height', supported:true, defaultFrom:'stockTop', defaultOffset:5},
+    {key:'feed', label:'Feed height', supported:true, defaultFrom:'contour', defaultOffset:5},
+    {key:'bottom', label:'Bottom height', supported:true, defaultFrom:'contour', defaultOffset:0},
+  ]}};
+  const context = {kind:{schema}, readouts:{heights:{feed:{defaultFrom:'modelBottom', defaultOffset:2}}}};
+  const saved = {value:{clearance:{from:'stockTop', offset:5}}};
+  const changes = {'bottom.from':'selection'};
+  const incomplete = control.read(changes, saved, context);
+  assert.match(incomplete.error, /Pick the point/);
+  const moved = {...context, readouts:{heights:{feed:{defaultFrom:'modelTop', defaultOffset:3}}}};
+  const parts = compoundParts(control, saved, moved, {changes});
+  assert.equal(parts['feed.from'], 'modelTop');
+  assert.equal(parts['feed.offset'], 3);
+  assert.deepEqual(control.pick(parts, saved, moved, [12, 5, -8], 'bottom').value,
+    {...saved.value, bottom:{from:'selection', point:[12, 5, -8]}});
+});
+
+test('a complete Heights edit replaces legacy aliases together with the surviving pins', () => {
+  const surviving = {clearance:{from:'stockTop', offset:5}};
+  assert.deepEqual(control.editBody('heights', surviving), {
+    reset:['heights'], params:{heights:surviving},
+  });
+  assert.deepEqual(control.editBody('heights', null), {reset:['heights']});
 });

@@ -685,7 +685,7 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             .as_str()
             .map(str::to_owned);
         use chipwise_cam::spec::settings::{
-            ALLOW_FINISH_RAMPS, FINISH_END, FINISH_START, RAMP, STOCK_TO_LEAVE,
+            ALLOW_FINISH_RAMPS, FINISH_END, FINISH_START, RAMP, RAMP_ANGLE, STOCK_TO_LEAVE,
         };
         let finish_ramps = kind["schema"]["fields"].as_array().is_some_and(|fields| {
             fields
@@ -705,6 +705,9 @@ fn with_operation_steps(mut kinds: Value) -> Value {
                 .find(|family| family.as_str() == name)
                 .unwrap_or_else(|| panic!("field family {name:?} ({key}) is not a spec family"));
             let finishing_ramp_feed = finish_ramps && key == RAMP.client;
+            if finish_ramps && key == RAMP_ANGLE.client {
+                field["family"] = json!(SettingFamily::Links.as_str());
+            }
             let step = if finishing_ramp_feed {
                 "linking"
             } else if family == SettingFamily::Holes && DEPTH_FIELDS.contains(&key) {
@@ -729,7 +732,7 @@ fn with_operation_steps(mut kinds: Value) -> Value {
                 field["fromToolRecipe"] = json!(true);
             }
             use chipwise_cam::spec::settings::{
-                BOUNDARY, BREAKTHROUGH, CONTAINMENT, HEIGHTS, LEAVE_FLOORS,
+                BOUNDARY, BREAKTHROUGH, CONTAINMENT, HEIGHTS, LEAVE_FLOORS, TOTAL_DEPTH,
             };
             if key == BOUNDARY.client || key == CONTAINMENT.client && picked_envelope {
                 field["pickList"] = json!(true);
@@ -741,6 +744,11 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             }
             if key == HEIGHTS.client || key == LEAVE_FLOORS.client {
                 field["showCutDepth"] = json!(true);
+            }
+            if key == TOTAL_DEPTH.client {
+                // The bottom reference owns depth. A saved stock-removal
+                // limit remains editable until the operator clears it.
+                field["visibleWhen"] = json!({"authored": true});
             }
             if key == chipwise_cam::spec::settings::SIDE.client {
                 field["inherits"] = json!("contourSide");
@@ -1398,18 +1406,49 @@ mod tests {
                 {"not":{"all":[{"key":"holdingTabs","truthy":true},{"key":"tabPlane","equals":"center"}]}}
             ]}})
         );
-        for key in [
-            "holdingTabs",
-            "roughingStepdown",
-            "roughingStepover",
-            "roughingFeed",
-            "rampAngle",
-        ] {
+        for key in ["holdingTabs", "rampAngle"] {
             assert_eq!(
                 field("contour", key)["visibleWhen"],
                 json!({"authoredOr":{"key":"contourMode","equals":"profile"}}),
                 "{key}"
             );
+        }
+        let roughing = json!({"key":"roughingPasses","truthy":true});
+        let supported = json!({"key":"contourRoughing","truthy":true});
+        assert_eq!(field("contour", "roughingPasses")["visibleWhen"], supported);
+        let profile = json!({"key":"contourMode","equals":"profile"});
+        for key in ["roughingStepover", "roughingFeed"] {
+            assert_eq!(
+                field("contour", key)["visibleWhen"],
+                json!({"all":[roughing, supported, profile]}),
+                "{key}"
+            );
+            assert_eq!(field("contour", key)["step"], "passes");
+        }
+        assert_eq!(
+            field("contour", "roughingStepdown")["visibleWhen"],
+            json!({"all":[roughing, supported, profile, {"key":"multipleDepths","truthy":true}]})
+        );
+        for (kind, toggle, children) in [
+            (
+                "facing",
+                "finishSkimEnabled",
+                ["finishSkim", "finishSkimFeed"],
+            ),
+            (
+                "contour",
+                "finishPassesEnabled",
+                ["finishPasses", "finishStepover"],
+            ),
+        ] {
+            assert_eq!(field(kind, toggle)["default"], false);
+            for child in children {
+                assert_eq!(field(kind, child)["step"], field(kind, toggle)["step"]);
+                assert_eq!(
+                    field(kind, child)["visibleWhen"],
+                    json!({"key":toggle,"truthy":true})
+                );
+            }
         }
         assert_eq!(
             field("flatFinish", "pattern")["choices"]

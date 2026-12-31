@@ -10,10 +10,10 @@ import '../styles/geometry.css';
 import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
 import type { selectionMeaning } from '../lib/geometryFlow.ts';
-import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
+import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, contourPickLabels, directed, draftParts, emptyContourPick, extendDraft, featureChains, linkChains,
   flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
   replacesFaces, sectorAngle, undoPick, withClosure, wrappedExtent, type SeatCompletion, type WrappedEnds,
-  type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
+  type Caps, type Chain, type ContourPick, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { Required, configField } from './Config.tsx';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
@@ -43,6 +43,7 @@ export interface GeometryEditorProps {
   chainTitle?: string,
   meaning?: ReturnType<typeof selectionMeaning>,
   faceDetail?: (ids: readonly FaceId[]) => string | null,
+  onContourPick?: (mode: ContourPick) => void,
   onEditor: (next: Editor) => void,
   onLoops: (loops: LoopFilter) => void,
   // A change to the targets; `applied` is the draft it saves, if any.
@@ -315,6 +316,13 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       </div>}
       {p.ends && <EndSelection {...p} ends={p.ends} />}
       {partial && <div class="tally-count">{partial.detail}</div>}
+      {draft.contourPick && <div class="fld">
+        <label for={`${id}-pick-mode`}>Pick mode</label>
+        <select id={`${id}-pick-mode`} class="input" value={draft.contourPick} disabled={!emptyContourPick(draft)}
+          onChange={(e) => p.onContourPick?.(e.currentTarget.value as ContourPick)}>
+          {Object.entries(contourPickLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>}
       {draft.kind === 'faceContours' && <div class="fld">
         <label for={`${id}-loops`}>Loops</label>
         <select id={`${id}-loops`} class="input" value={draft.loops ?? 'all'}
@@ -374,7 +382,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
           <button type="button" class="btn small" onClick={() => set(flipDraftSide(draft))}>
             Flip cutter side
           </button>}
-        {!draft.wallPicking && !chain.closed && caps.chains.includes('closed') && (closures.length ? closures.map(({chain:route, rim}, i) =>
+        {!draft.wallPicking && draft.contourPick !== 'single' && !chain.closed && caps.chains.includes('closed') && (closures.length ? closures.map(({chain:route, rim}, i) =>
           <button type="button" class="btn small" key={route.edges.join()}
             onClick={() => { preview(null); set(closeDraft(draft, route)); }}
             onPointerEnter={() => preview(route)} onPointerLeave={() => preview(null)} onFocus={() => preview(route)} onBlur={() => preview(null)}>

@@ -13,7 +13,7 @@ import { alongAxis, faceKey, keepFaceSets, pickAt, picksOf, withoutEntries } fro
 import { accepts, faceRefusal, withTarget } from '../../contracts/features.js';
 import { chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
-import { compound } from '../../contracts/compound.js';
+import { compound, compoundParts } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { chartToModel, dragLevel, movedBottom, heightLevels, heightSlots, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
@@ -28,9 +28,9 @@ import { S, editingOp, lensSig, litSig, redraw, tagsSig, toast, viewport } from 
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, chainPick, loopName, pauseChain } from './chains.ts';
-import { geometryAim, geometryCaps, geometryClick, geometryEditor, geometryGroups, geometryLive, leaveBoundary, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, syncBoundary, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
+import { armDefaultContour, geometryAim, geometryCaps, geometryClick, geometryEditor, geometryGroups, geometryLive, leaveBoundary, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, syncBoundary, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
 import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geometryGroups.ts';
-import type { FaceId } from '../lib/geometryEdit.ts';
+import { contourPickLabels, type FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandleGeometry, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { edit, orient, withPending } from './edits.ts';
@@ -53,7 +53,7 @@ export function targetsOf(op: any) { return S.pending.get(op.id)?.targets ?? op.
 // Picking runs while a selection box on the Geometry tab is switched on:
 // the features box (S.cutLive), the stock contours box, another pick list
 // (S.live), or the face set or chain being drawn in the tab's list. None is
-// on as the tab opens: each starts from its own box or Add.
+// on as the tab opens except the default pick of an empty 2D Contour.
 export function pickBox(op: any) {
   if (!op || S.geometryTab !== op.id) return null;
   if (activeChain(op)) return 'stock';
@@ -101,8 +101,8 @@ export function syncPicking() {
   if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }
 
-// Opening the Geometry tab lists what the toolpath has; nothing takes
-// clicks until a box is switched on or Add starts an item.
+// Opening Geometry lists what the toolpath has. An empty 2D Contour starts
+// ready for a closed chain.
 export function onPickStep(op: any) {
   const previous = S.geometryTab;
   S.geometryTab = op?.id ?? null;
@@ -113,6 +113,7 @@ export function onPickStep(op: any) {
       && S.valuePick.op !== op?.id) S.valuePick = null;
   // Leaving the Geometry tab ends any picking; a draft waits for the tab.
   if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
+  if (op && previous !== op.id) armDefaultContour(op);
   syncPicking();
 }
 
@@ -128,7 +129,8 @@ export function pickChip(): PickChip | null {
   const picked = (count: number) => count ? `${count} picked` : 'Nothing picked';
   if (box === 'geometry') {
     const draft = geometryEditor(op).draft!;
-    const what = draft.kind === 'chain' ? 'Picking edges' : draft.kind === 'faceContours' ? 'Picking face contours' : 'Picking faces';
+    const what = draft.contourPick ? contourPickLabels[draft.contourPick]
+      : draft.kind === 'chain' ? 'Picking edges' : draft.kind === 'faceContours' ? 'Picking face contours' : 'Picking faces';
     return {what, state:picked(draft.kind === 'chain' ? draft.chain?.edges.length ?? 0 : draft.faces.length), role:'area', done:false};
   }
   const t = targetsOf(op);
@@ -1037,7 +1039,7 @@ function pickPoint(op: any, live: any, point: number[], name: string | null = nu
   const model = toModel(setup?.frame, point).map((v: number) => Math.round(v * 1e4) / 1e4);
   const draft = `${op.id}:${live.field.key}`;
   const ctx = {kind:S.manifest!.kind(op.kind), readouts:op.readouts};
-  const parts = S.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
+  const parts = compoundParts(live.control, live.state, ctx, S.drafts.get(draft));
   const result = live.control.pick(parts, live.state, ctx, model, S.live?.slot);
   if (!result.value) { if (result.error) toast(result.error, true); return; }
   if (name) S.pointNames.set(`${op.id}:${S.live?.slot}`, {point:model, name});
@@ -1046,14 +1048,14 @@ function pickPoint(op: any, live: any, point: number[], name: string | null = nu
   S.heightGhost = null;
   viewport.setHighlight(selectionFaces());
   update();
-  void previewEdit(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+  void previewEdit(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, compound.heights.editBody(live.field.key, result.value)));
 }
 
 // A height set from a named reference at the picked level, keeping its offset.
 function pickFrom(op: any, live: any, from: string) {
   const draft = `${op.id}:${live.field.key}`;
   const ctx = {kind:S.manifest!.kind(op.kind), readouts:op.readouts};
-  const parts = S.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
+  const parts = compoundParts(live.control, live.state, ctx, S.drafts.get(draft));
   const result = live.control.pickFrom(parts, live.state, ctx, from, S.live?.slot);
   S.drafts.delete(draft);
   S.live = null;
@@ -1061,7 +1063,7 @@ function pickFrom(op: any, live: any, from: string) {
   update();
   if (result.same) return;
   if (!result.value) { if (result.error) toast(result.error, true); return; }
-  void previewEdit(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+  void previewEdit(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, compound.heights.editBody(live.field.key, result.value)));
 }
 
 function toggleLive(op: any, live: any, feature: any) {
@@ -1746,7 +1748,7 @@ export function dragBottom(e: PointerEvent) {
     const heights = movedBottom(value, readout.levels.stockTop, start, z, heightSlots(block, readout).find((slot: any) => slot.key === 'bottom'));
     S.drafts.delete(`${op.id}:${field.key}`);
     // The queue sends it to the job dragged on, or to the preview made of it.
-    void previewEdit('Move bottom height', (id) => api.editOp(id, op.id, {params:{[field.key]:heights}}));
+    void previewEdit('Move bottom height', (id) => api.editOp(id, op.id, compound.heights.editBody(field.key, heights)));
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', finish);
@@ -1820,8 +1822,8 @@ function heightHover(op: any, hit: any, detail: any) {
     return face ? pickName(face) : null;
   }
   const key = S.live.slot;
-  const ctx = {kind:{schema:{heights:info.block}}};
-  const parts = S.drafts.get(`${op.id}:${info.field.key}`)?.parts ?? compound.heights.parts({value:info.value}, ctx);
+  const ctx = {kind:{schema:{heights:info.block}}, readouts:{heights:info.readout}};
+  const parts = compoundParts(compound.heights, {value:info.value}, ctx, S.drafts.get(`${op.id}:${info.field.key}`));
   const patch = compound.heights.referencePatch(parts, ctx, key, aim?.ref?.value ?? 'selection');
   const offset = Number(patch[`${key}.offset`] ?? parts[`${key}.offset`]) || 0;
   const {at, what} = aim ?? snapHeight(info, hit);

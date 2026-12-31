@@ -478,6 +478,15 @@ const DISH: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/dish.step")
 /// drilled hole: what the server shows of them.
 #[tokio::test]
 async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_chip() {
+    assert_acetal_finish(false).await;
+}
+
+#[tokio::test]
+async fn an_acetal_plate_posts_one_full_depth_springless_finish_after_radial_preparation() {
+    assert_acetal_finish(true).await;
+}
+
+async fn assert_acetal_finish(radial_preparation: bool) {
     let name = "drilled-plate.step";
     let job = Job::upload_step(name, DRILLED_PLATE).await;
     job.plan(1).await;
@@ -491,11 +500,19 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         .unwrap()["id"]
         .as_str()
         .unwrap();
+    let mut params = json!({"stepover":0.3,"rpm":3000,"feed":1800});
+    if radial_preparation {
+        // Open the former stock preparation in levels, leaving one 5 mm
+        // finish step for the full wall of this plate.
+        params["roughingPasses"] = json!(true);
+        params["multipleDepths"] = json!(true);
+        params["stepdown"] = json!(5.0);
+    }
     let edited = job
         .edit(
             "PATCH",
             &format!("/ops/{id}"),
-            json!({"params":{"stepover":0.3,"rpm":3000,"feed":1800}}),
+            json!({"params":params}),
             rev(&setup),
         )
         .await;
@@ -509,7 +526,13 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     assert_eq!(profile["params"]["springPasses"]["value"], 0);
     let depth = -profile["params"]["floorZ"]["value"].as_f64().unwrap();
     assert!(depth > 0.0, "{profile}");
-    let finish = &profile["readouts"]["contourPasses"]["finishing"];
+    let passes = &profile["readouts"]["contourPasses"];
+    assert_eq!(
+        passes["roughing"].is_object() || passes["slotting"].is_object(),
+        radial_preparation,
+        "{passes}"
+    );
+    let finish = &passes["finishing"];
     let stepdown = finish["stepdownMm"].as_f64().unwrap();
     // One pass takes the whole wall that is there: facing took the stock
     // down to the model's top, and the stock's own top is within its
@@ -604,21 +627,27 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     // so half the stock separates a wall move from every other move.
     let bounds = &plan["setups"][0]["partBounds"];
     let side = |end: &str, axis: usize| bounds[end][axis].as_f64().unwrap();
-    let from_sides = |[x, y, _]: [f64; 3]| {
-        let dx = (side("min", 0) - x).max(x - side("max", 0)).max(0.0);
-        let dy = (side("min", 1) - y).max(y - side("max", 1)).max(0.0);
-        dx.hypot(dy)
+    let box_distance = |bounds: &Value, [x, y, _]: [f64; 3]| {
+        let gap = |axis: usize, point: f64| {
+            (bounds["min"][axis].as_f64().unwrap() - point)
+                .max(point - bounds["max"][axis].as_f64().unwrap())
+                .max(0.0)
+        };
+        gap(0, x).hypot(gap(1, y))
     };
+    let from_sides = |point| box_distance(bounds, point);
+    let raw_stock = &plan["setups"][0]["stockBounds"];
+    let outside_blank = |point| box_distance(raw_stock, point) > diameter / 2.0 + 1e-4;
     let on_wall = |point: [f64; 3]| {
         (point[2] + depth).abs() <= 1e-6
             && (from_sides(point) - diameter / 2.0).abs() <= radial_stock / 2.0
     };
     let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
-    let mut finish_moves = 0;
     let mut modal_finish_moves = 0;
-    // Where the finishing pass runs, and the moves that arrive on it.
     let mut finished = Vec::new();
+    let mut wall_moves = Vec::new();
     let mut arrivals = Vec::new();
+    let mut departures = Vec::new();
     for segment in &feeds {
         let line = block(segment.line);
         // Nothing feeds deeper than the finishing pass.
@@ -638,6 +667,10 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         finished.extend(touching.iter().map(|[x, y, _]| [*x, *y]));
         if !on_wall(segment.start_work) {
             arrivals.push(*segment);
+        } else if !on_wall(segment.end_work) {
+            departures.push(*segment);
+        } else {
+            wall_moves.push(*segment);
         }
         assert!(
             segment.inverse_time.is_none() && segment.feed_per_rev.is_none(),
@@ -653,23 +686,78 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
         let max_chip = feed / (segment.spindle_rpm * flutes) * factor;
         assert!(max_chip >= 0.0044 * diameter, "{line}: {max_chip:.8} mm");
-        finish_moves += 1;
         if !line.split_whitespace().any(|word| word.starts_with('F')) {
             modal_finish_moves += 1;
         }
     }
-    // The plate has four straight sides and four corner arcs, and the loop
-    // starts and ends half-way along one side, which makes that side two
-    // moves. The arc it leads in on ends on the wall, and the arc it leads
-    // out on starts there.
-    assert_eq!(
-        finish_moves,
-        9 + 2,
-        "expected one finish loop and its leads"
+    // One closed traversal of four straight sides and four rounded
+    // corners, regardless of where the post divides a side or corner.
+    let [lead_out] = departures[..] else {
+        panic!("{} departures from the wall", departures.len());
+    };
+    assert!(
+        lead_out
+            .arc
+            .as_ref()
+            .is_some_and(|arc| arc.plane == Plane::Xy)
     );
-    // The pass is reached once, on the horizontal lead-in arc, and the move
-    // just before it in the program is the vertical arc that comes down to
-    // depth off the wall where the lead-in starts, fed like the pass.
+    let first = wall_moves.first().expect("the finish loop");
+    let last = wall_moves.last().unwrap();
+    assert_eq!(
+        first.start_work, last.end_work,
+        "the finish loop must close"
+    );
+    assert_eq!(last.end_work, lead_out.start_work);
+    for pair in wall_moves.windows(2) {
+        assert_eq!(pair[0].end_work, pair[1].start_work);
+    }
+    let centre = |axis| (side("min", axis) + side("max", axis)) / 2.0;
+    let around = |[x, y, _]: [f64; 3]| [x - centre(0), y - centre(1)];
+    let advances: Vec<_> = wall_moves
+        .iter()
+        .map(|motion| {
+            let [ax, ay] = around(motion.start_work);
+            let [bx, by] = around(motion.end_work);
+            (ax * by - ay * bx).atan2(ax * bx + ay * by)
+        })
+        .collect();
+    let turn = advances.iter().sum::<f64>();
+    assert!(
+        (turn.abs() - std::f64::consts::TAU).abs() < 1e-8,
+        "{advances:?}"
+    );
+    assert!(
+        advances.iter().all(|advance| advance * turn > 0.0),
+        "{advances:?}"
+    );
+
+    let expected_length = 2.0
+        * (0..2)
+            .map(|axis| side("max", axis) - side("min", axis))
+            .sum::<f64>()
+        + std::f64::consts::PI * diameter;
+    let mut wall_length = 0.0;
+    for motion in &wall_moves {
+        let [x0, y0, _] = motion.start_work;
+        let [x1, y1, _] = motion.end_work;
+        assert!(motion.spline.is_none(), "{}", block(motion.line));
+        wall_length += if let Some(arc) = &motion.arc {
+            assert_eq!(arc.plane, Plane::Xy, "{}", block(motion.line));
+            let [cx, cy, _] = arc.center_work;
+            let radius = (x0 - cx).hypot(y0 - cy);
+            radius * arc.sweep_radians.abs()
+        } else {
+            assert!(x0 == x1 || y0 == y1, "{}", block(motion.line));
+            (x1 - x0).hypot(y1 - y0)
+        };
+    }
+    // The controller decodes rounded offsets and endpoints.
+    assert!(
+        (wall_length - expected_length).abs() < 0.01,
+        "{wall_length} vs {expected_length}"
+    );
+    // There is one horizontal lead-in. The cutter reaches its entry point
+    // off the wall before the lead begins to cut at the finishing feed.
     let [lead_in] = arrivals[..] else {
         panic!("{} arrivals on the wall", arrivals.len());
     };
@@ -686,13 +774,33 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         .iter()
         .position(|segment| std::ptr::eq(segment, lead_in))
         .unwrap();
+    assert_eq!(lead_in.end_work, first.start_work);
+    let posted_loop = &decoded.segments[at + 1..at + 1 + wall_moves.len()];
+    assert!(
+        posted_loop
+            .iter()
+            .zip(&wall_moves)
+            .all(|(actual, selected)| std::ptr::eq(actual, *selected)),
+        "the leads bracket one uninterrupted finish loop"
+    );
+    assert!(std::ptr::eq(
+        &decoded.segments[at + 1 + wall_moves.len()],
+        lead_out
+    ));
+    eprintln!(
+        "Acetal wall: {:.6} mm (nominal {:.6} mm), one turn in {} blocks:\n{}",
+        wall_length,
+        expected_length,
+        wall_moves.len(),
+        wall_moves
+            .iter()
+            .map(|motion| block(motion.line))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let entry = &decoded.segments[at - 1];
     let line = block(entry.line);
     assert!(entry.is_feed(), "{line}");
-    assert!(
-        entry.arc.as_ref().is_some_and(|arc| arc.plane != Plane::Xy),
-        "{line}: not a vertical arc"
-    );
     assert_eq!(entry.end_work, lead_in.start_work, "{line}");
     assert!(entry.start_work[2] > entry.end_work[2], "{line}");
     assert!((entry.end_work[2] + depth).abs() <= 1e-6, "{line}");
@@ -705,13 +813,118 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         entry.inverse_time.is_none() && entry.feed_per_rev.is_none(),
         "{line}: not G94"
     );
+    let axial = |from: [f64; 3], to: [f64; 3]| {
+        (from[0] - to[0]).abs() < 1e-6 && (from[1] - to[1]).abs() < 1e-6
+    };
+    if radial_preparation {
+        assert!(
+            entry.arc.is_some(),
+            "{line}: expected the checked vertical lead-in arc"
+        );
+    }
+    let approach_feed = if let Some(arc) = &entry.arc {
+        assert_ne!(arc.plane, Plane::Xy, "{line}: not a vertical arc");
+        finish_feed
+    } else {
+        // The unchanged horizontal lead can also start from a checked,
+        // straight drop into open air away from the wall.
+        assert!(
+            entry.spline.is_none() && axial(entry.start_work, entry.end_work),
+            "{line}: oblique approach from {:?} to {:?}",
+            entry.start_work,
+            entry.end_work
+        );
+        // The untouched blank encloses all incoming material. A cutter
+        // whose axial column lies outside it cannot enter stock here.
+        assert!(
+            outside_blank(entry.end_work),
+            "{line}: entry column intersects the blank"
+        );
+        profile["params"]["plunge"]["value"].as_f64().unwrap()
+    };
     let feed = entry.feed_mm_min.unwrap();
     assert!(
-        (feed - finish_feed).abs() <= 0.5,
-        "{line}: F{feed} for {finish_feed}"
+        (feed - approach_feed).abs() <= 0.5,
+        "{line}: F{feed} for {approach_feed}"
     );
-    assert_eq!(lead_in.feed_mm_min, Some(feed), "{}", block(lead_in.line));
     assert_eq!(entry.spindle_rpm, commanded_rpm, "{line}");
+    if entry.arc.is_some() {
+        assert_eq!(lead_in.feed_mm_min, Some(feed), "{}", block(lead_in.line));
+    }
+
+    let withdraw_at = at + 2 + wall_moves.len();
+    let withdrawal = &decoded.segments[withdraw_at];
+    let withdraw = block(withdrawal.line);
+    assert_eq!(withdrawal.start_work, lead_out.end_work, "{withdraw}");
+    assert!(
+        withdrawal.end_work[2] > withdrawal.start_work[2],
+        "{withdraw}"
+    );
+    assert!(
+        clear(withdrawal.start_work) && clear(withdrawal.end_work),
+        "{withdraw}: on the wall"
+    );
+    if let Some(arc) = &withdrawal.arc {
+        assert_ne!(arc.plane, Plane::Xy, "{withdraw}");
+        assert_eq!(withdrawal.feed_mm_min, lead_out.feed_mm_min, "{withdraw}");
+    } else if axial(withdrawal.start_work, withdrawal.end_work) {
+        assert!(withdrawal.spline.is_none(), "{withdraw}");
+        if !radial_preparation {
+            assert!(
+                outside_blank(withdrawal.start_work),
+                "{withdraw}: withdrawal column intersects the blank"
+            );
+        }
+    } else {
+        // At a reseamed corner the raised lead can lie in an oblique
+        // vertical plane. LinuxCNC receives chords for that quarter arc.
+        // Check the same plane, rise, radius and lead feed after decoding.
+        let chords: Vec<_> = decoded.segments[withdraw_at..]
+            .iter()
+            .take_while(|motion| {
+                motion.line <= end
+                    && motion.is_feed()
+                    && motion.arc.is_none()
+                    && motion.end_work[2] > motion.start_work[2]
+            })
+            .collect();
+        let [x0, y0, z0] = withdrawal.start_work;
+        let [x1, y1, z1] = chords.last().expect("rising lead chords").end_work;
+        let rise = z1 - z0;
+        let run = (x1 - x0).hypot(y1 - y0);
+        assert!(rise > 0.01 && (run - rise).abs() < 0.002, "{run} vs {rise}");
+        let [ux, uy] = [(x1 - x0) / run, (y1 - y0) / run];
+        let mut previous = withdrawal.start_work;
+        let mut along = 0.0;
+        for chord in &chords {
+            let line = block(chord.line);
+            assert_eq!(chord.start_work, previous, "{line}");
+            let [x, y, z] = chord.end_work;
+            let ahead = (x - x0) * ux + (y - y0) * uy;
+            let cross = (x - x0) * uy - (y - y0) * ux;
+            assert!(
+                chord.spline.is_none() && ahead > along && cross.abs() < 0.002,
+                "{line}"
+            );
+            assert!((ahead.hypot(z - z1) - rise).abs() < 0.002, "{line}");
+            assert_eq!(chord.feed_mm_min, lead_out.feed_mm_min, "{line}");
+            assert!(
+                chord.feed_per_rev.is_none() && chord.inverse_time.is_none(),
+                "{line}"
+            );
+            assert!(clear(chord.end_work), "{line}: on the wall");
+            along = ahead;
+            previous = chord.end_work;
+        }
+        eprintln!(
+            "Acetal raised withdrawal: {} chords in an oblique vertical plane, rise {rise:.4} mm",
+            chords.len()
+        );
+    }
+    eprintln!(
+        "Acetal off-wall motion: {line} from {:?} to {:?}; {withdraw} from {:?} to {:?}",
+        entry.start_work, entry.end_work, withdrawal.start_work, withdrawal.end_work
+    );
     // Most of the loop repeats no F word: its feed is the modal one.
     assert!(modal_finish_moves > 0, "{modal_finish_moves}");
     // The loop is entered and left on its leads, off the wall (#46, #162):

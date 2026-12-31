@@ -59,6 +59,7 @@ pub(crate) fn plan_from(
     };
     // Clipper output is properly nested, so its rings fill the same set
     // under the kernel's even-odd rule.
+    let clearance = chipwise_cam::spec::adaptive::link_clearance(radius);
     let input = chipwise_adaptive::Input {
         radius,
         width_of_cut: step,
@@ -67,7 +68,7 @@ pub(crate) fn plan_from(
         cell,
         min_clearing_width: None,
         // Room the kernel keeps between a proposed link and the stock.
-        link_clearance: Some(chipwise_cam::spec::adaptive::link_clearance(radius)),
+        link_clearance: Some(clearance),
     };
     // Dump the kernel's input geometry for inspection.
     if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
@@ -136,7 +137,7 @@ pub(crate) fn plan_from(
         if intersect_64(&patch, &removed, FillRule::NonZero).is_empty() {
             if area_paths(&patch) > significant {
                 gaps.push(LevelGap::new(
-                    AdaptiveGapReason::NoCuttingFront,
+                    pocket::entry_reason(&patch, &domain, radius, clearance),
                     &patch,
                     level.depth,
                 ));

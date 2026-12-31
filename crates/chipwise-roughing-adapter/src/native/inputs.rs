@@ -329,7 +329,7 @@ pub(super) fn resolve<'a>(
     let planned = planned?;
     // Protect all upward flats in the cutting chart, including the top
     // of the part under excess stock and islands inside a boundary.
-    // The picks and setup independently determine which depths to visit.
+    // Whole-model roughing also uses these flats to schedule its stops.
     let floors = chipwise_cam::plan::indexed_roughing_floors(
         input.part,
         input.operation_setup,
@@ -337,15 +337,6 @@ pub(super) fn resolve<'a>(
     )?;
     let picked_depth =
         geometry["selected_floor_z"].is_number() || !geometry["roughing_bores"].is_null();
-    let setup_depths = |key: &str| -> Result<Vec<f64>, String> {
-        let levels: Vec<PlanarFloor> = geometry
-            .get(key)
-            .map(|floors| serde_json::from_value(floors.clone()))
-            .transpose()
-            .map_err(|error| format!("Resolving roughing floors: {error}"))?
-            .unwrap_or_default();
-        Ok(levels.into_iter().map(|floor| floor.z).collect())
-    };
     let (shelf_depths, hole_depths) = if geometry["generated_rest"] == true {
         // Rest regions carry a nominal floor without a picked layer.
         // Land on its guarded level before the terminal section, where
@@ -359,14 +350,27 @@ pub(super) fn resolve<'a>(
     } else if input.operation.orientation().is_some() {
         (floors.iter().map(|floor| floor.z).collect(), Vec::new())
     } else {
-        let shelves = setup_depths("flat_floor_levels")?;
-        let mut holes = if reserve_holes {
-            Vec::new()
-        } else {
-            setup_depths("hole_floor_levels")?
-        };
-        // Hole-only depths are reached by a step-up after the lower pass.
-        holes.retain(|z| !shelves.contains(z));
+        // Schedule every protected flat, even a slot floor omitted from
+        // the setup's flat finishing operations. Only levels made up
+        // entirely of hole faces can be reserved or cut on a step-up.
+        let hole_faces: std::collections::BTreeSet<_> = geometry
+            .get("hole_floor_levels")
+            .map(Vec::<PlanarFloor>::deserialize)
+            .transpose()
+            .map_err(|error| format!("Resolving roughing hole floors: {error}"))?
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|floor| floor.faces)
+            .collect();
+        let mut shelves = Vec::new();
+        let mut holes = Vec::new();
+        for floor in &floors {
+            if floor.faces.iter().any(|face| !hole_faces.contains(face)) {
+                shelves.push(floor.z);
+            } else if !reserve_holes {
+                holes.push(floor.z);
+            }
+        }
         (shelves, holes)
     };
     // Every cavity the tool reaches is cleared, recognized holes among
@@ -515,6 +519,39 @@ pub(super) fn resolve<'a>(
 }
 
 impl Recipe<'_> {
+    /// Use the same feature recognition as Reserve holes. Neither a round
+    /// stock remnant nor a marker near an opening establishes hole identity.
+    pub(super) fn identify_gap_bores(
+        &self,
+        part: &Part,
+        gaps: &mut [chipwise_cam::engine::AdaptiveGap],
+    ) {
+        let mut bores = None;
+        let inverse = self.goal.frame.frame.inverse();
+        for gap in gaps {
+            if gap.reason != chipwise_cam::engine::AdaptiveGapReason::NoRampRoom {
+                continue;
+            }
+            let bores = bores
+                .get_or_insert_with(|| reserved_bores(part, self.cutting.part, self.goal.frame));
+            let mut matches = bores.iter().filter(|bore| {
+                (bore.bottom..bore.top).contains(&gap.level_depth_mm)
+                    && gap.rings.iter().flatten().all(|p| {
+                        let xy = inverse
+                            .apply_point(PointIn::new(Point3::from_array(*p)))
+                            .into_inner()
+                            .truncate();
+                        xy.distance(bore.centre) <= bore.radius
+                    })
+            });
+            if let Some(bore) = matches.next()
+                && matches.next().is_none()
+            {
+                gap.bore = Some(bore.clone());
+            }
+        }
+    }
+
     /// Report a guard only where a cut actually reaches it. A stop at the
     /// same height elsewhere (e.g. inside the opening of a seat) isn't one.
     pub(super) fn floor_clearance_note(

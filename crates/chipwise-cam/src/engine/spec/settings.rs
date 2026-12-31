@@ -208,7 +208,7 @@ settings! {
     STOCK_EXIT = ("stockExit", "stock_exit_mm", "Beyond stock bounds", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
     TANGENT_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
     TANGENT_END_DIFFERENT = ("tangentialEndDifferent", "tangential_end_different", "Separate end extension", None, ValueKind::Bool("Choose whether the end of the chain is extended by its own distance."), Some(Bool(false)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&OPEN_CHAIN_VISIBLE)));
-    TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::AuthoredOr(&TANGENT_END_VISIBLE)));
+    TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(TANGENT_END_VISIBLE));
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top", "surface"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top", "surface" => "Project onto faces"), family = SettingFamily::Geometry);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     // The trace depth down to a point picked on the part, kept linked (#83).
@@ -228,8 +228,9 @@ settings! {
     BAND_END_FROM = ("bandEndFrom", "band_end_from", "Band end", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);
     BAND_START = ("bandStart", "band_start_mm", "Band start offset", Mm, Signed, None, Essential);
     BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Essential);
-    FACE_SKIM = ("finishSkim", "finish_skim_mm", "Final skim", Mm, NonNegative, None, Advanced);
-    FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Final skim feed", MmPerMin, Positive, None, Advanced, family = SettingFamily::Feeds, visible_when = Some(VisibleWhen::Truthy { key: "finishSkim" }));
+    FACE_SKIM_ENABLED = ("finishSkimEnabled", "finish_skim_enabled", "Final skim", None, ValueKind::Bool("Choose whether to take a final skim."), Some(Bool(false)), Standard);
+    FACE_SKIM = ("finishSkim", "finish_skim_mm", "Skim depth", Mm, NonNegative, Some(Number(0.1)), Advanced, visible_when = Some(VisibleWhen::Truthy { key: FACE_SKIM_ENABLED.client }));
+    FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Skim feed", MmPerMin, Positive, None, Advanced, visible_when = Some(VisibleWhen::Truthy { key: FACE_SKIM_ENABLED.client }));
     FACE_RUN_PAST = ("runPast", "run_past_mm", "Pass extension", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Stock offset", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden);
@@ -251,11 +252,13 @@ settings! {
     MAX_TILT = ("maxTilt", "max_tilt_deg", "Max tilt", Deg, NonNegative, None, Standard, family = SettingFamily::Swarf);
     NEAR_RULED_TOLERANCE = ("nearRuledTolerance", "near_ruled_tolerance_mm", "Near ruled tolerance", Mm, Positive, None, Standard, family = SettingFamily::Swarf);
 
-    FINISH_PASSES = ("finishPasses", "finish_passes", "Extra finish passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Essential);
-    FINISH_STEPOVER = ("finishStepover", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Standard, visible_when = Some(VisibleWhen::Truthy { key: FINISH_PASSES.client }));
+    ROUGHING_PASSES = ("roughingPasses", "roughing_passes", "Roughing passes", None, ValueKind::Bool("Choose whether to add radial roughing passes."), Some(Bool(false)), Essential);
+    FINISH_PASSES_ENABLED = ("finishPassesEnabled", "finish_passes_enabled", "Extra finish passes", None, ValueKind::Bool("Choose whether to add extra finish passes."), Some(Bool(false)), Essential);
+    FINISH_PASSES = ("finishPasses", "finish_passes", "Number of finish passes", Passes, Whole { allows_zero: true }, Some(Number(1.0)), Standard, visible_when = Some(VisibleWhen::Truthy { key: FINISH_PASSES_ENABLED.client }));
+    FINISH_STEPOVER = ("finishStepover", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Standard, visible_when = Some(VisibleWhen::Truthy { key: FINISH_PASSES_ENABLED.client }));
     ROUGHING_STEPDOWN = ("roughingStepdown", "roughing_stepdown_mm", "Roughing stepdown limit", Mm, Positive, None, Essential);
     ROUGHING_STEPOVER = ("roughingStepover", "roughing_stepover_mm", "Roughing stepover limit", Mm, Positive, None, Essential);
-    ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
+    ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard);
     BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard, family = SettingFamily::Heights);
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
     START_POINT = ("profileStart", "start_point", "Start point", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));

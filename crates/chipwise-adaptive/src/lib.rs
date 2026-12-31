@@ -255,12 +255,21 @@ fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
         .collect()
 }
 
+/// A lower bound on the enclosing radius of a closed entry in the
+/// tool-centre domain. Racetracks may be narrower than a round entry,
+/// but must have at least the same perimeter. A convex loop inside a
+/// disc cannot be longer than its circumference. This bound omits grid
+/// margins and is for ruling out an entry, never for accepting one.
+pub fn min_entry_radius(radius: f64, link_clearance: f64) -> f64 {
+    MIN_ORBIT * radius + link_clearance
+}
+
 /// Conservative round-entry radius for the tool-centre domain at the
 /// default pitch. Includes the wall inset and one coarse cell for grid
 /// phase. A compact pocket can also qualify by exact inscribed radius.
 pub fn min_helix_room(radius: f64, link_clearance: f64) -> f64 {
     let cg = radius / 128.0 * COARSE as f64;
-    MIN_ORBIT * radius + link_clearance.max(WALL_MARGIN + cg) + cg
+    min_entry_radius(radius, link_clearance.max(WALL_MARGIN + cg)) + cg
 }
 
 /// Suggested free width (mm) for callers sizing tools or explicitly

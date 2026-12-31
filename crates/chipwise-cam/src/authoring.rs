@@ -22,7 +22,9 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK_MM;
 
 mod derived;
-pub use derived::{derived_parameters, inactive_finish_parameter, starting_parameters};
+pub use derived::{
+    derived_parameters, inactive_finish_parameter, inactive_pass_parameter, starting_parameters,
+};
 pub(crate) mod planar;
 pub use crate::engine::wrapped_pocket::selection::{WrappedEnds, wrapped_ends};
 pub use planar::{PocketFloor, pocket_floor};
@@ -707,6 +709,9 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         keep
     });
     if let Some(kind) = kind_for(command, new_method) {
+        if kind != previous_kind {
+            op.roughing_depth = spec::heights::RoughingDepth::for_kind(kind);
+        }
         op.kind = kind;
     }
     // A name that only said the old method follows the new one.

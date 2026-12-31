@@ -521,7 +521,7 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
     await page.getByRole('tab', {name:'Heights', exact:true}).click();
     const retraction = page.getByLabel('Between passes', {exact:true});
     assert.equal(await retraction.inputValue(), '');
-    assert.equal(await retraction.locator('option:checked').textContent(), 'Automatic');
+    assert.equal(await retraction.locator('option:checked').textContent(), 'Follow toolpath linking');
     const geometry = page.getByRole('tab', {name:'Geometry', exact:true});
     await geometry.click();
     const scope = page.getByRole('button', {name:'Setup model', exact:true});
@@ -1542,6 +1542,7 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     await page.getByRole('tab', {name:/Geometry/}).click();
     await page.getByRole('button', {name:'Selection', exact:true}).click();
     await page.getByRole('button', {name:'Edges', exact:true}).click();
+    await page.getByLabel('Pick mode').selectOption('open');
     const wallMode = page.getByRole('button', {name:'Open wall chain', exact:true});
     await wallMode.waitFor();
     assert.equal(await wallMode.getAttribute('aria-pressed'), 'false');
@@ -1599,6 +1600,7 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
       return [r.left+p.x, r.top+p.y];
     });
     await page.getByRole('button', {name:'Edges', exact:true}).click();
+    await page.getByLabel('Pick mode').selectOption('open');
     await wallMode.click();
     await page.mouse.click(x,y);
     const choice = page.getByRole('button', {name:'Open wall chain · 3 edges'});

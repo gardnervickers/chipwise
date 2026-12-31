@@ -1,7 +1,7 @@
 // Build the editor index from the visible route, including folded steps.
 // Compound drafts stay local until read() accepts them. Use those same
 // parts here instead of a previous planned value.
-import { compound, requiredParts } from '../../contracts/compound.js';
+import { compound, compoundParts, requiredParts } from '../../contracts/compound.js';
 import { draftNeeds } from '../../contracts/construct.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { draftNeedsOf } from '../app/construct.ts';
@@ -66,7 +66,7 @@ export function operationConfig(op: any, groups: any[], values: Record<string, a
       }
       const ctx = {kind:S.manifest!.kind(op.kind), readouts:op.readouts};
       const draft = S.drafts.get(`${op.id}:${field.key}`);
-      const parts = draft?.parts ?? control.parts?.(state, ctx);
+      const parts = compoundParts(control, state, ctx, draft);
       if (!parts) continue;
       for (const {part, label, value} of requiredParts(control, parts, state, ctx)) {
         inputs.push({...route, id:id + '-' + part, label, value, required:true});

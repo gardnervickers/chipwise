@@ -10,6 +10,7 @@ import { dialAvailable } from '../app/angle.ts';
 import { draftOf } from '../app/construct.ts';
 import '../styles/menus.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { adaptiveCoverage } from '../../contracts/adaptive.js';
 import { postStatus } from '../../contracts/menus.js';
 import { S, startSig, version } from '../app/state.ts';
 import { attach, compareModel, saveJob, showStart } from '../app/session.ts';
@@ -181,9 +182,8 @@ function CoverageReview() {
     if (op.enabled === false) continue;
     const extent = wrappedEndPicks(op, null);
     if (extent?.missing.length) scopes.push({id:op.id, name:op.name, text:wrappedExtent(extent)});
-    if (current && op.status === 'generated' && op.warning?.kind === 'adaptive_coverage') {
-      incomplete.push({id:op.id, name:op.name, text:op.warning.text});
-    }
+    const coverage = current && adaptiveCoverage(op);
+    if (coverage) incomplete.push({id:op.id, name:op.name, text:coverage.title});
   }
   if (!scopes.length && !incomplete.length) return null;
   return <div class="sec">

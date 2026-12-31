@@ -1446,8 +1446,10 @@ impl Draft {
         // A saved invalid selection keeps the operation refused, but must not
         // stop the user from renaming, disabling or otherwise editing it.
         let saved = selection_issues(op, Some(edit), part);
+        let projected = unchanged_height_projections(op, edit, body);
         if let Some(reset) = body.get("reset") {
             if reset == "all" {
+                op.roughing_depth = heights::RoughingDepth::for_kind(op.kind);
                 edit.params.clear();
                 edit.tool_id = None;
                 clear_cut(op);
@@ -1456,7 +1458,7 @@ impl Draft {
             } else {
                 for key in reset.as_array().ok_or("reset must be an array or all")? {
                     let key = client_param(string(key, "reset parameter")?);
-                    reset_op_param(op, edit, key);
+                    reset_except_projections(op, edit, key, &projected);
                 }
             }
         }
@@ -1469,15 +1471,35 @@ impl Draft {
                     "Supply only one boundary. Use reset to clear a previous setting.".into(),
                 );
             }
-            if op.kind == OpKind::OutsideProfile
-                && params.contains_key(fields::HEIGHTS.client)
-                && params
-                    .keys()
-                    .any(|key| client_param(key) == fields::FLOOR_Z.client)
+            let levels = params
+                .get(fields::HEIGHTS.client)
+                .map(|value| value.get("value").unwrap_or(value));
+            if let Some(raw) = params
+                .get(fields::HEIGHT.client)
+                .map(|raw| raw.get("value").unwrap_or(raw))
+                .filter(|v| !v.is_null())
+                && let Some(band) = heights::HeightSupport::for_spec(op.kind.spec()).band
+                && let Some(pins) =
+                    levels.or_else(|| saved_selection(op, Some(edit), fields::HEIGHTS.native))
             {
-                return Err(
-                    "Set the contour bottom once, in Heights or as a separate depth.".into(),
-                );
+                let limits = HeightSpec::parse(op.kind.as_str(), raw)?;
+                if band
+                    .pins(&limits)
+                    .any(|(slot, _)| pins[slot.as_str()]["from"].is_string())
+                {
+                    return Err("Set each height once, in Heights or in the selection band.".into());
+                }
+            }
+            if let Some(levels) = levels {
+                for (slot, alias) in HEIGHT_ALIASES {
+                    if levels.get(slot).is_some()
+                        && params.keys().any(|key| client_param(key) == alias.client)
+                    {
+                        return Err(format!(
+                            "Set {slot} once, in Heights or as a separate level."
+                        ));
+                    }
+                }
             }
             if uses_planar_pattern(op.kind)
                 && params.contains_key(fields::PATTERN.client)
@@ -1500,8 +1522,34 @@ impl Draft {
                 }
                 let setting = value.get("value").unwrap_or(value);
                 let key = measurement_key(key, setting);
-                if op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client {
-                    reset_op_param(op, edit, fields::FLOOR_Z.client);
+                let mut named;
+                let setting = if key == fields::HEIGHTS.client && !projected.is_empty() {
+                    named = setting.clone();
+                    let pins = named.as_object_mut().expect("projected height slots");
+                    for slot in &projected {
+                        pins.remove(*slot);
+                    }
+                    if pins.is_empty() {
+                        continue;
+                    }
+                    &named
+                } else {
+                    setting
+                };
+                if key == fields::HEIGHTS.client {
+                    if !params.contains_key(fields::HEIGHT.client) {
+                        clear_band_pins(
+                            op,
+                            edit,
+                            |slot| setting.get(slot.as_str()).is_some(),
+                            false,
+                        );
+                    }
+                    for (slot, alias) in HEIGHT_ALIASES {
+                        if setting.get(slot).is_some() {
+                            reset_op_param(op, edit, alias.client);
+                        }
+                    }
                 }
                 if fields::by_client(key).is_some_and(edits::holding_tab) {
                     seed_holding_tabs(op, edit);
@@ -2593,20 +2641,161 @@ fn seed_holding_tabs(op: &Operation, edit: &mut OpEdit) -> bool {
     true
 }
 
+const HEIGHT_ALIASES: [(&str, &Setting); 2] = [
+    (heights::Slot::Bottom.as_str(), &fields::FLOOR_Z),
+    (heights::Slot::Clearance.as_str(), &fields::CLEARANCE),
+];
+
+/// A compound edit echoes the displayed Origin levels. Keep the native
+/// input when that level has not moved. Never infer ownership from readouts
+/// or from a coincident, explicitly authored named pin.
+fn unchanged_height_projections(op: &Operation, edit: &OpEdit, body: &Value) -> Vec<&'static str> {
+    let mut preserved = Vec::new();
+    let Some(value) = body["params"].get(fields::HEIGHTS.client) else {
+        return preserved;
+    };
+    let levels = value.get("value").unwrap_or(value);
+    let named = saved_selection(op, Some(edit), fields::HEIGHTS.native);
+    let mut keep = |slot: &'static str, z: f64, source: &Setting| {
+        let change_source = body["reset"] == "all"
+            || body["reset"].as_array().is_some_and(|keys| {
+                keys.iter().any(|k| {
+                    k == source.client
+                        || k == source.native
+                        || k == "heights.bottom" && slot == heights::Slot::Bottom.as_str()
+                })
+            });
+        if change_source || named.is_some_and(|pins| pins[slot]["from"].is_string()) {
+            return;
+        }
+        let pin = &levels[slot];
+        if pin["from"] == heights::Reference::Origin.as_str()
+            && pin.get("offset").map_or(z == 0., |v| v.as_f64() == Some(z))
+            && pin
+                .as_object()
+                .is_some_and(|p| p.keys().all(|k| matches!(k.as_str(), "from" | "offset")))
+        {
+            preserved.push(slot);
+        }
+    };
+    for (slot, alias) in HEIGHT_ALIASES {
+        if let Some(z) = saved_selection(op, Some(edit), alias.native).and_then(Value::as_f64) {
+            keep(slot, z, alias);
+        }
+    }
+    if let Some(band) = heights::HeightSupport::for_spec(op.kind.spec()).band
+        && let Some(limits) = saved_selection(op, Some(edit), fields::HEIGHT.native)
+            .and_then(|raw| HeightSpec::parse(op.kind.as_str(), raw).ok())
+    {
+        for (slot, z) in band.pins(&limits) {
+            keep(slot.as_str(), z, &fields::HEIGHT);
+        }
+    }
+    preserved
+}
+
+/// Drop only the selection coordinates owned by the edited slots. A
+/// malformed selection stays refused until explicitly cleared as a whole.
+fn clear_band_pins(
+    op: &mut Operation,
+    edit: &mut OpEdit,
+    clear: impl Fn(heights::Slot) -> bool,
+    clear_contact: bool,
+) {
+    let Some(band) = heights::HeightSupport::for_spec(op.kind.spec()).band else {
+        return;
+    };
+    let Some(raw) = saved_selection(op, Some(edit), fields::HEIGHT.native) else {
+        return;
+    };
+    let Ok(limits) = HeightSpec::parse(op.kind.as_str(), raw) else {
+        return;
+    };
+    let drop_top = clear(heights::Slot::Top);
+    let drop_bottom = match band {
+        heights::Band::Flat => clear(heights::Slot::Bottom),
+        heights::Band::Contact => clear_contact,
+    };
+    if !(drop_top && limits.top.is_some() || drop_bottom && limits.bottom.is_some()) {
+        return;
+    }
+    let mut remaining = Map::new();
+    for (index, (slot, level, remove)) in [
+        (heights::Slot::Bottom, limits.bottom, drop_bottom),
+        (heights::Slot::Top, limits.top, drop_top),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !remove && level.is_some() {
+            let value = if raw.is_array() {
+                &raw[index]
+            } else {
+                &raw[slot.as_str()]
+            };
+            remaining.insert(slot.as_str().into(), value.clone());
+        }
+    }
+    reset_op_param(op, edit, fields::HEIGHT.client);
+    if !remaining.is_empty() {
+        edit.params
+            .insert(fields::HEIGHT.client.into(), Value::Object(remaining));
+    }
+}
+
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
+    reset_except_projections(op, edit, key, &[]);
+}
+
+fn reset_except_projections(op: &mut Operation, edit: &mut OpEdit, key: &str, projected: &[&str]) {
     if fields::by_client(key).is_some_and(edits::holding_tab) {
         seed_holding_tabs(op, edit);
     }
     if key == fields::PREPARED_START.client {
         reset_op_param(op, edit, fields::REQUIRE_PREPARED_START.client);
     }
-    let contour_bottom = op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client;
+    if key == "height.bottom" {
+        clear_band_pins(op, edit, |_| false, true);
+        return;
+    }
+    if key == fields::HEIGHTS.client || key == "heights.bottom" {
+        clear_band_pins(
+            op,
+            edit,
+            |slot| {
+                (key == fields::HEIGHTS.client || slot == heights::Slot::Bottom)
+                    && !projected.contains(&slot.as_str())
+            },
+            false,
+        );
+        if !projected.contains(&heights::Slot::Bottom.as_str()) {
+            reset_op_param(op, edit, fields::FLOOR_Z.client);
+        }
+        if key == "heights.bottom" {
+            // Clearing the last travel pin also resets the sparse heights
+            // object. Only an intentional depth reset changes the basis.
+            op.roughing_depth = heights::RoughingDepth::for_kind(op.kind);
+            for map in [&mut edit.params, &mut op.overrides] {
+                if let Some(levels) = map.get_mut(heights::KEY).and_then(Value::as_object_mut) {
+                    levels.remove("bottom");
+                    if levels.is_empty() {
+                        map.remove(heights::KEY);
+                    }
+                }
+            }
+            if let Some(params) = op.params.as_object_mut() {
+                params.remove(heights::KEY);
+            }
+            return;
+        }
+        if !projected.contains(&heights::Slot::Clearance.as_str()) {
+            reset_op_param(op, edit, fields::CLEARANCE.client);
+        }
+    }
     let companion = companion_key(key);
     let keep = |stored: &str| {
         let client = client_param(stored);
-        client != key
-            && Some(client) != companion
-            && !(contour_bottom && client == fields::FLOOR_Z.client)
+        client != key && Some(client) != companion
     };
     edit.params.retain(|stored, _| keep(stored));
     if key == fields::TOOL.client || key == fields::TOOL.native {

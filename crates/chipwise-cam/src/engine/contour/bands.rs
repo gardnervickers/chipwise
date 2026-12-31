@@ -252,6 +252,7 @@ pub(super) fn generate(
     } else {
         positive(&STEPDOWN)?
     };
+    let roughing = params::roughing_passes(operation.overrides()).map_err(error)?;
     let floor_stock = input.job().prefs().finish_allowance.values().1;
     let clearance = crate::engine::heights::clearance(operation).map_err(error)?;
     if clearance.is_some() {
@@ -301,6 +302,7 @@ pub(super) fn generate(
     };
     let pattern_with_limits = |axial: Option<&[f64]>| {
         let pattern = BandedContour::new(bands.clone(), options)
+            .with_radial_preparation(roughing)
             .with_finishing(finishing)
             .with_compensation(profile.compensation)
             .with_modeled_bores(bores.clone());
@@ -431,7 +433,8 @@ pub(super) fn generate(
                     cleanup.clear();
                     continue;
                 }
-                if !retry
+                if roughing
+                    && !retry
                     && let Err(NextPlanError::Pipeline { source, .. }) = &outcome
                     && source.kind.is_finish_stock_refusal()
                     && let Some(point) = source.location

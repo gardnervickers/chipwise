@@ -54,6 +54,51 @@ export function closingChoices(edges: readonly ChainEdge[], current: Chain, rese
   return choices;
 }
 
+// Start with a declared trimming wire through the picked edge. Face
+// seams can share an edge, so accept only one distinct wire, even when
+// another selection holds part of it. If there is no face trim, a connected
+// component entirely at the picked height can supply a loop when it has no
+// branches or ends.
+export function planClosedContourPick(edges: readonly ChainEdge[], reserved: readonly string[], target: string,
+  faces: Iterable<Face>, axis: readonly number[]): {plan: EdgePick} | {reason: 'ambiguous' | 'reserved' | 'open'} {
+  const graph = graphOf(edges);
+  const link = graph.links.get(target);
+  if (!drawn(link)) return {reason:'open'};
+  const levels = edges.find(edge => edge.id === target)!.points!.map(p => dot(p, axis));
+  const height = levels[0];
+  if (levels.some(z => Math.abs(z - height) > EPS)) return {reason:'open'};
+  const candidates = new Map<string, Chain>();
+  for (const {shape, normal, wires} of faces) {
+    if (shape !== 'plane' || !normal || !axisNormal(normal, axis) || !wires) continue;
+    for (const wire of wires) {
+      if (!wire.includes(target) || wire.some(id => !graph.links.has(id))) continue;
+      let chain: Chain;
+      try { chain = canonical(graph, wire, null); } catch { continue; }
+      if (chain.closed) candidates.set(chain.edges.join(), chain);
+    }
+  }
+  if (candidates.size > 1) return {reason:'ambiguous'};
+  let chain = candidates.values().next().value;
+  if (!chain) {
+    const points = new Map(edges.map(edge => [edge.id, edge.points]));
+    const pending = [link];
+    const component = new Set([target]);
+    for (const current of pending) {
+      for (const v of [current.a, current.b]) {
+        for (const next of graph.at.get(v) ?? []) {
+          if (component.has(next.id) || !points.get(next.id)!.every(p => Math.abs(dot(p, axis) - height) <= EPS)) continue;
+          component.add(next.id);
+          pending.push(next);
+        }
+      }
+    }
+    try { chain = canonical(graph, [...component], null); } catch { return {reason:'ambiguous'}; }
+  }
+  if (!chain?.closed || chain.edges.some(id => !drawn(graph.links.get(id)))) return {reason:'open'};
+  if (chain.edges.some(id => reserved.includes(id))) return {reason:'reserved'};
+  return {plan:{path:chain.edges, chain, remove:false}};
+}
+
 // A closed contour can move to another planar trimming wire through all
 // its waypoints. Restrict candidates to the connected neighborhood of the
 // current loop, so an edit cannot jump to a different feature.

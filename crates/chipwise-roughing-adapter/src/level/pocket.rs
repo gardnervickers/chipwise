@@ -37,6 +37,34 @@ pub(super) fn components(paths: &Paths64) -> Vec<Paths64> {
         .collect()
 }
 
+/// A local refusal is evidence about a ramp only if every legal centre
+/// that could cut this stock is trapped inside the patch. A narrow slot
+/// can otherwise be reached from nearby air, or by a long racetrack.
+pub(super) fn entry_reason(
+    patch: &Paths64,
+    domain: &Paths64,
+    radius: f64,
+    clearance: f64,
+) -> AdaptiveGapReason {
+    use chipwise_geom::{Aabb2, Point2};
+
+    let near = offset(patch, radius + 2. * SAG, EndType::Polygon);
+    let sites = intersect_64(domain, &near, FillRule::NonZero);
+    if sites.is_empty() || !difference_64(&sites, patch, FillRule::NonZero).is_empty() {
+        return AdaptiveGapReason::NoCuttingFront;
+    }
+    // A disc about the box centre contains the polygon if it contains
+    // every vertex. Only rule out entry if even this outer bound is small.
+    let points = sites.iter().flatten().map(|&p| Point2::from_array(mm(p)));
+    let middle = Aabb2::from_points(points.clone()).center();
+    let bound = points.map(|p| p.distance(middle)).fold(0., f64::max);
+    if bound + SAG < chipwise_adaptive::min_entry_radius(radius, clearance) {
+        AdaptiveGapReason::NoRampRoom
+    } else {
+        AdaptiveGapReason::NoCuttingFront
+    }
+}
+
 pub(super) fn unreachable(level: &Level, domain: &Paths64) -> Vec<LevelGap> {
     let target = rings(&level.section.removable_polylines);
     let radius = level.tool_radius;

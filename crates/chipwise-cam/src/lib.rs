@@ -1418,7 +1418,7 @@ fn apply_heights(
     setup: &Value,
     target: &Value,
 ) -> Result<Option<Value>, String> {
-    engine::spec::heights::apply_target(operation.kind, &mut operation.overrides, setup, target)
+    engine::spec::heights::apply_operation(operation, setup, target)
 }
 
 fn cutting_setup(setup: &Value) -> Value {
@@ -2086,7 +2086,24 @@ fn plan_job(
                 None
             };
             let decline = inputs.update_operation(operation, target);
-            if let Some(heights) = heights {
+            if let Some(mut heights) = heights {
+                let floor = &operation.params[spec::settings::FLOOR_Z.native];
+                if let Some(level) = floor["value"].as_f64() {
+                    let bottom = &mut heights["bottom"];
+                    if operation.kind == OpKind::Roughing && bottom["z"].is_null() {
+                        bottom["z"] = json!(level);
+                    }
+                    if bottom["z"].as_f64().is_some_and(|z| level > z + 1e-4)
+                        && (operation.kind == OpKind::Facing || floor["source"] == "auto")
+                    {
+                        bottom["limitZ"] = json!(level);
+                        bottom["limitLabel"] = json!(if operation.kind == OpKind::Facing {
+                            "Facing allowance or maximum stock removal"
+                        } else {
+                            "Vise side limit"
+                        });
+                    }
+                }
                 operation.readouts["heights"] = heights;
             }
             // Cutting data that was declined before a tool was chosen, as
@@ -3468,6 +3485,7 @@ fn normalize_geometry(
                     if op["kind"] == strategy_targets::ROUGHING && op["orientation"].is_null() {
                         let floor = op["floor_z"].as_f64().map_or(level, |z| z.max(level));
                         op["floor_z"] = json!(floor);
+                        op["rotary_floor_z"] = json!(floor);
                     }
                 }
             }
@@ -3619,6 +3637,8 @@ fn normalize_geometry(
                 enabled: !(standalone_bottom
                     && kind == strategy_targets::FLAT_FINISH
                     && facing.is_some_and(|target| job::facing_covers_finish(target, &geometry))),
+                // A generated setup retains the planned skin for its other side.
+                roughing_depth: spec::heights::RoughingDepth::FeatureFloor,
                 ..Operation::new(kind)
             });
             operation.id = template_id;

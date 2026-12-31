@@ -717,6 +717,12 @@ fn final_skim_adds_a_level_at_its_own_feed_without_moving_the_floor() {
     // A zero skim is the same as none.
     let (zero, _) = facing_cuts(&[("finish_skim_mm", json!(0.0))]);
     assert_eq!(zero, plain);
+    let (disabled, _) = facing_cuts(&[
+        ("finish_skim_enabled", json!(false)),
+        ("finish_skim_mm", json!(0.3)),
+        ("finish_skim_feed_mm_min", json!(1e9)),
+    ]);
+    assert_eq!(disabled, plain);
 }
 
 #[test]

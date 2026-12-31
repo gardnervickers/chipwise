@@ -139,6 +139,46 @@ fn reachable_holes_are_cleared_unless_reserved() {
     assert_eq!(cut, [false, false, false, false, true]);
 }
 
+/// Only the 6 mm pilot under the counterbore constrains the entry.
+/// The 4 mm cutter fits with 0.5 mm on the walls, but a ramp needs
+/// more than the remaining 0.5 mm for the centre. With 0.1 it enters.
+#[test]
+fn ramp_room_is_local_to_the_bore_section_and_changes_with_wall_leave() {
+    let engine = Engine::new(EngineOptions::default());
+    for leave in [0.5, 0.1] {
+        let job = job(&[
+            ("tool", json!("em4")),
+            ("stepover_mm", json!(0.8)),
+            ("radial_allowance_mm", json!(leave)),
+        ]);
+        let doc = Document::new(Part::from_step(BORES).unwrap(), job);
+        let plan = engine.plan(&doc, &PlanControl::default()).unwrap();
+        let outcome = &plan.planned().operation_outcomes[0];
+        assert_eq!(outcome["status"], "planned");
+        let warning = &outcome["stockLeft"];
+        if leave > 0.1 {
+            assert_eq!(warning["reason"], "no_ramp_room", "{warning}");
+            let regions = warning["regions"].as_array().unwrap();
+            assert!(!regions.is_empty());
+            for patch in regions {
+                assert_eq!(patch["bore"]["center"], json!([11., 0.]));
+                assert_eq!(patch["bore"]["diameterMm"], 6.);
+                assert!(patch["levelZMm"].as_f64().unwrap() < 8.);
+            }
+        } else {
+            assert!(warning.is_null(), "{warning}");
+        }
+        let verification = engine.verify(&doc, &plan, &SimControl::default()).unwrap();
+        let replay = &verification.setups()[0];
+        assert!(replay.posted() && replay.stock_chain_complete());
+        let stock = replay.stock();
+        assert_eq!(stock.summary.gouge_max_mm, 0.);
+        assert_eq!(stock.summary.collisions, 0);
+        assert!(!stock.contains([11., 0., 9.], f64::INFINITY));
+        assert_eq!(stock.contains([11., 0., 7.], f64::INFINITY), leave > 0.1);
+    }
+}
+
 /// A machining boundary limits the toolpath only across: the hole floors
 /// still give it their levels, and the holes inside it are cleared to
 /// their allowances.

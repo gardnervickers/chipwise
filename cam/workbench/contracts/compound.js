@@ -187,11 +187,8 @@ const tabPositions = {
 };
 
 // Operation heights (Fusion's clearance, retract, feed, top and bottom).
-// Each comes from a reference plus an offset along the toolpath's own axis.
-// Which heights and references a kind takes comes from its schema's heights
-// block. Every row shows a real level: the one a height the user set
-// resolved to, or the one the plan used for a height left automatic. A row
-// opens to change it, or to pick its level on the part.
+// Heights inherit the strategy's named datum or rule until the operator
+// writes a reference and signed offset. A reset removes only that slot.
 export const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
 export const SELECTION = 'selection';
 const RETRACTION = [['', 'Automatic'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
@@ -207,6 +204,11 @@ function resolved(r) {
 
 
 const heights = {
+  // The editor sends every remaining pin. Clear matching numeric aliases as
+  // part of the same request so an old absolute depth cannot survive Reset.
+  editBody(key, value) {
+    return value == null ? {reset:[key]} : {reset:[key], params:{[key]:value}};
+  },
   slots(ctx) { return heightSlots(ctx.kind?.schema?.heights, ctx.readouts?.heights).filter(slot => slot.supported); },
   parts(state, ctx) {
     const v = state.value ?? {};
@@ -234,7 +236,8 @@ const heights = {
         if (!Number.isFinite(offset)) return {draft:parts, error:`Enter the ${slot.label.toLowerCase()} offset in mm, or leave it empty.`};
         if (offset) one.offset = offset;
       }
-      if (from === slot.defaultFrom && (one.offset ?? 0) === (slot.defaultOffset ?? 0)) continue;
+      if (!state.value?.[slot.key] && ctx.pin !== slot.key &&
+          from === slot.defaultFrom && (one.offset ?? 0) === (slot.defaultOffset ?? 0)) continue;
       if (CHAMFER.has(from)) {
         const size = number(parts[`${slot.key}.value`]);
         if (!(size > 0)) return {draft:parts, part:`${slot.key}.value`, error:'Enter the chamfer size in mm.'};
@@ -250,7 +253,7 @@ const heights = {
     if (parts.retraction) value.retraction = parts.retraction;
     if (parts.tip) {
       if (!ctx.kind?.schema?.heights?.throughBottom) return {draft:parts, error:'This cycle does not support a hole exit setting.'};
-      if (CHAMFER.has(value.bottom?.from)) return {draft:parts, error:'Choose Automatic exit for a chamfer depth.'};
+      if (CHAMFER.has(value.bottom?.from)) return {draft:parts, error:'Use the cycle default exit for a chamfer depth.'};
       value.drillTipThroughBottom = parts.tip === 'through';
     }
     if (value.drillTipThroughBottom) {
@@ -267,13 +270,14 @@ const heights = {
     return same(value, state.value) ? {same:true} : {value};
   },
   // A coordinate relative to the origin is not an incremental offset.
-  // Switching back to the strategy reference restores its offset, too.
+  // Selecting another datum keeps a signed offset. Reset alone restores
+  // the strategy's datum and its offset.
   referencePatch(parts, ctx, key, from) {
-    const slot = this.slots(ctx).find(s => s.key === key);
     const patch = {[`${key}.from`]:from};
-    if (from === slot?.defaultFrom) patch[`${key}.offset`] = slot.defaultOffset ?? 0;
-    else if (from === 'origin' || from === 'disabled' || parts[`${key}.from`] === 'origin')
+    if (from === 'origin' || from === 'disabled' ||
+        parts[`${key}.from`] === 'disabled' || parts[`${key}.from`] === 'origin') {
       patch[`${key}.offset`] = 0;
+    }
     return patch;
   },
   // A point picked on the part (model frame). With a slot, that height now
@@ -287,7 +291,7 @@ const heights = {
   // A height that now comes from a named reference (a snap on the stock or
   // model box), keeping its offset.
   pickFrom(parts, state, ctx, from, slot) {
-    return this.read({...parts, ...this.referencePatch(parts, ctx, slot, from)}, state, ctx);
+    return this.read({...parts, ...this.referencePatch(parts, ctx, slot, from)}, state, {...ctx, pin:slot});
   },
 };
 
@@ -312,6 +316,13 @@ export function requiredParts(control, parts, state, ctx) {
     parts.rows.forEach((row, i) => ['X', 'Y'].forEach((axis, j) => add(`${i}.${j}`, `${axis} of tab ${i + 1}`, row[j])));
   }
   return rows;
+}
+
+// A height draft carries only edited inputs. Rebase other slots when the
+// current geometry or machining choice changes their suggested references.
+export function compoundParts(control, state, ctx, draft) {
+  if (control === heights) return {...heights.parts(state, ctx), ...draft?.changes};
+  return draft?.parts ?? control.parts?.(state, ctx);
 }
 
 export const compound = {boundary, height, containment, avoid, heights, tabPositions};

@@ -3464,3 +3464,233 @@ fn finish_link_settings_round_trip_duplicate_reindex_and_reset() {
         }
     }
 }
+
+#[test]
+fn named_heights_survive_save_and_copy_and_reset_only_the_chosen_slot() {
+    use heights::RoughingDepth;
+    let part = example_part();
+    let mut draft = Draft::new("part.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let pins = json!({"clearance":{"from":"stockTop","offset":9},"bottom":{"from":"modelBottom","offset":2}});
+    let body =
+        json!({"kind":"adaptive","setup":"top","targets":{"whole":true},"params":{"heights":pins}});
+    let added = draft.edit("add", None, &body, None, &part).unwrap();
+    let id = added["opId"].as_str().unwrap();
+    assert_eq!(
+        draft.engine.operations[0].roughing_depth,
+        RoughingDepth::ModelBottom
+    );
+    draft.engine.operations[0].roughing_depth = RoughingDepth::FeatureFloor;
+    let mut cleared = read_draft(json!(draft)).unwrap();
+    cleared
+        .edit("edit", Some(id), &json!({"reset":["heights"]}), None, &part)
+        .unwrap();
+    assert_eq!(
+        cleared.engine.operations[0].roughing_depth,
+        RoughingDepth::FeatureFloor
+    );
+    let mut draft = read_draft(json!(draft)).unwrap();
+    let copy = draft
+        .edit("duplicate", Some(id), &json!({}), None, &part)
+        .unwrap();
+    let copy_id = copy["opId"].as_str().unwrap();
+    draft
+        .edit(
+            "edit",
+            Some(copy_id),
+            &json!({"reset":["heights.bottom"]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let restored = read_draft(json!(draft)).unwrap().prepare(&part).unwrap();
+    let original = restored.operations.iter().find(|o| o.id == id).unwrap();
+    let duplicate = restored
+        .operations
+        .iter()
+        .find(|o| o.id == copy_id)
+        .unwrap();
+    assert_eq!(original.roughing_depth, RoughingDepth::FeatureFloor);
+    assert_eq!(duplicate.roughing_depth, RoughingDepth::ModelBottom);
+    assert_eq!(original.overrides["heights"], pins);
+    assert_eq!(
+        duplicate.overrides["heights"],
+        json!({"clearance":pins["clearance"]})
+    );
+}
+
+#[test]
+fn heights_reset_keeps_independent_contact_and_can_clear_it_separately() {
+    let part = example_part();
+    let mut draft = Draft::new("example.step", &part.sha256);
+    let mut op = Operation::new(OpKind::ParallelFinish);
+    op.id = "surface".into();
+    op.overrides
+        .insert(fields::HEIGHT.native.into(), json!({"top":-1, "bottom":-6}));
+    op.overrides
+        .insert(fields::FLOOR_Z.native.into(), json!(-8.));
+    draft.engine.operations.push(op);
+    // Clearing the contact limit on the native job retains its upper
+    // selection bound as well as the independently authored floor.
+    let mut upper = read_draft(json!(draft)).unwrap();
+    upper
+        .edit_op(None, "surface", &json!({"reset":["height.bottom"]}))
+        .unwrap();
+    let prepared = upper.prepare(&part).unwrap();
+    assert_eq!(
+        prepared.operations[0].overrides["height"],
+        json!({"top":-1})
+    );
+    assert_eq!(
+        prepared.operations[0].overrides[fields::FLOOR_Z.native],
+        -8.
+    );
+
+    // Workbench sends all displayed pins on a travel edit.
+    let pins = json!({
+        "top":{"from":"origin","offset":-1.},
+        "bottom":{"from":"origin","offset":-8.},
+        "feed":{"from":"modelTop","offset":5.}
+    });
+    draft
+        .edit_op(
+            None,
+            "surface",
+            &json!({"reset":["heights"], "params":{"heights":pins}}),
+        )
+        .unwrap();
+    let prepared = draft.prepare(&part).unwrap();
+    let saved = &prepared.operations[0].overrides;
+    assert_eq!(saved["height"], json!({"top":-1, "bottom":-6}));
+    assert_eq!(saved["heights"], json!({"feed":pins["feed"]}));
+    assert_eq!(saved[fields::FLOOR_Z.native], -8.);
+
+    // A real new reference is authored even at the same coordinate.
+    let mut conflict = read_draft(json!(draft)).unwrap();
+    let named = json!({"top":{"from":"modelTop","offset":-1.}});
+    conflict
+        .edit_op(None, "surface", &json!({"params":{"heights":named}}))
+        .unwrap();
+    let prepared = conflict.prepare(&part).unwrap();
+    assert_eq!(prepared.operations[0].overrides["heights"], named);
+    assert_eq!(
+        prepared.operations[0].overrides["height"],
+        json!({"bottom":-6})
+    );
+    let overlap = json!({"params":{"height":{"top":-2.}}});
+    assert!(
+        conflict
+            .edit_op(None, "surface", &overlap)
+            .unwrap_err()
+            .contains("Set each height once")
+    );
+
+    let mut only_contact = read_draft(json!(draft)).unwrap();
+    only_contact
+        .edit_op(None, "surface", &json!({"reset":["heights"]}))
+        .unwrap();
+    let prepared = only_contact.prepare(&part).unwrap();
+    assert!(!prepared.operations[0].overrides.contains_key("heights"));
+    assert_eq!(
+        prepared.operations[0].overrides["height"],
+        json!({"bottom":-6})
+    );
+
+    draft
+        .edit_op(None, "surface", &json!({"reset":["height.bottom"]}))
+        .unwrap();
+    let prepared = draft.prepare(&part).unwrap();
+    assert_eq!(
+        prepared.operations[0].overrides["heights"],
+        json!({"feed":pins["feed"]})
+    );
+    assert_eq!(
+        prepared.operations[0].overrides["height"],
+        json!({"top":-1})
+    );
+    assert_eq!(
+        prepared.operations[0].overrides[fields::FLOOR_Z.native],
+        -8.
+    );
+}
+
+#[test]
+fn heights_can_clear_one_flat_axis_without_discarding_a_malformed_selection() {
+    let part = example_part();
+    let mut draft = Draft::new("example.step", &part.sha256);
+    let mut op = Operation::new(OpKind::FlatFinish);
+    op.id = "floor".into();
+    op.overrides
+        .insert(fields::HEIGHT.native.into(), json!([-3., -3.]));
+    draft.engine.operations.push(op);
+    draft
+        .edit_op(None, "floor", &json!({"reset":["heights.bottom"]}))
+        .unwrap();
+    let prepared = draft.prepare(&part).unwrap();
+    assert_eq!(
+        prepared.operations[0].overrides["height"],
+        json!({"top":-3.})
+    );
+    draft
+        .edit_op(None, "floor", &json!({"reset":["heights"]}))
+        .unwrap();
+    assert!(
+        !draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .contains_key("height")
+    );
+
+    draft.engine.operations[0]
+        .overrides
+        .insert(fields::HEIGHT.native.into(), json!([3., -3.]));
+    draft
+        .edit_op(None, "floor", &json!({"reset":["heights"]}))
+        .unwrap();
+    assert_eq!(
+        draft.engine.operations[0].overrides["height"],
+        json!([3., -3.])
+    );
+    draft
+        .edit_op(None, "floor", &json!({"reset":["height"]}))
+        .unwrap();
+    assert!(
+        !draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .contains_key("height")
+    );
+}
+
+#[test]
+fn heights_echo_does_not_rewrite_a_native_flat_band_or_create_pins() {
+    let part = example_part();
+    for band in [json!([-3, 0.]), json!({"bottom":-3, "top":0})] {
+        let mut draft = Draft::new("example.step", &part.sha256);
+        let mut op = Operation::new(OpKind::FlatFinish);
+        op.id = "floor".into();
+        op.overrides
+            .insert(fields::HEIGHT.native.into(), band.clone());
+        draft.engine.operations.push(op);
+        let mut pins = json!({"top":{"from":"origin"}, "bottom":{"from":"origin","offset":-3.}});
+        let patch = |pins: &Value| json!({"reset":["heights"], "params":{"heights":pins}});
+        draft.edit_op(None, "floor", &patch(&pins)).unwrap();
+        let prepared = draft.prepare(&part).unwrap();
+        let saved = &prepared.operations[0].overrides;
+        assert_eq!(saved["height"], band);
+        assert!(!saved.contains_key("heights"));
+
+        pins["clearance"] = json!({"from":"stockTop","offset":7});
+        draft.edit_op(None, "floor", &patch(&pins)).unwrap();
+        let prepared = read_draft(json!(draft)).unwrap().prepare(&part).unwrap();
+        let saved = &prepared.operations[0].overrides;
+        assert_eq!(saved["height"], band);
+        assert_eq!(saved["heights"], json!({"clearance":pins["clearance"]}));
+
+        // Reset just the upper end. Preserve the lower integer verbatim.
+        pins.as_object_mut().unwrap().remove("top");
+        draft.edit_op(None, "floor", &patch(&pins)).unwrap();
+        let prepared = draft.prepare(&part).unwrap();
+        let saved = &prepared.operations[0].overrides;
+        assert_eq!(saved["height"], json!({"bottom":-3}));
+        assert_eq!(saved["heights"], json!({"clearance":pins["clearance"]}));
+    }
+}

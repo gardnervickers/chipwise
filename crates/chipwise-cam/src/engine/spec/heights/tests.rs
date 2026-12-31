@@ -119,7 +119,7 @@ fn references_and_offsets_resolve_along_the_operation_axis() {
 }
 
 #[test]
-fn heights_offer_picks_and_offsets_but_no_absolute_level() {
+fn heights_offer_manual_coordinates_as_well_as_picks_and_offsets() {
     let all = HeightSupport {
         holes: true,
         chamfer_depth: true,
@@ -127,8 +127,8 @@ fn heights_offer_picks_and_offsets_but_no_absolute_level() {
     };
     for slot in Slot::ALL {
         assert!(
-            !slot.references(all).contains(&Reference::Origin),
-            "{slot:?} offers an absolute level"
+            slot.references(all).contains(&Reference::Origin),
+            "{slot:?} needs to represent a saved absolute level"
         );
     }
 }
@@ -547,4 +547,150 @@ fn contour_top_authorship_protects_explicit_levels_and_references() {
     assert!(automatic_contour_top(&Map::new()).unwrap());
     let clearance = overrides(json!({"clearance":{"from":"stockTop","offset":7.0}}));
     assert!(automatic_contour_top(&clearance).unwrap());
+}
+
+#[test]
+fn named_heights_cover_every_supported_strategy_and_slot() {
+    for &kind in OpKind::ALL {
+        let support = HeightSupport::for_spec(kind.spec());
+        let schema = support.describe_for(kind);
+        if kind == OpKind::Trace {
+            // Trace follows a guide with variable signed tip depth.
+            assert_eq!(support, HeightSupport::NONE);
+            continue;
+        }
+        assert_ne!(support, HeightSupport::NONE, "{kind}");
+        for slot in Slot::ALL {
+            let row = &schema["heights"][slot.index()];
+            if !support.allows(slot) {
+                assert!(
+                    row["defaultFrom"].is_null() && row["defaultLabel"].is_null(),
+                    "{kind}: {row}"
+                );
+                continue;
+            }
+            let from = &row["defaultFrom"];
+            if let Some(label) = row["defaultLabel"].as_str() {
+                assert!(
+                    !label.is_empty() && label != "Automatic" && from.is_null(),
+                    "{kind}: {row}"
+                );
+            } else {
+                assert!(row["defaultOffset"].is_number(), "{kind}: {row}");
+                assert!(
+                    row["references"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r["value"] == *from),
+                    "{kind}: {row}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn named_heights_follow_the_floor_not_its_containment_or_the_last_plan() {
+    use crate::Operation;
+    let mut op = Operation::new(ROUGHING);
+    let plan = |op: &Operation, target: Value, setup: Value| {
+        let mut copy = op.clone();
+        let report = apply_operation(&mut copy, &setup, &target)
+            .unwrap()
+            .unwrap();
+        assert_eq!(copy.overrides.get(KEY), op.overrides.get(KEY));
+        (
+            report["bottom"].clone(),
+            copy.overrides.get(settings::FLOOR_Z.native).cloned(),
+        )
+    };
+    let whole = json!({"floor_z":-24.5, "feature_floor_z":-8.});
+    let selected = json!({"selected_floor_z":-9., "roughing_region":{}});
+    for target in [
+        whole.clone(),
+        json!({"roughing_region":{}, "chain_bounded_roughing":true}),
+    ] {
+        let (row, floor) = plan(&op, target, upright());
+        assert_eq!(row["defaultFrom"], "modelBottom");
+        assert_eq!(row["defaultOffset"], 0.);
+        assert_eq!(floor, Some(json!(-25.)));
+    }
+    let (row, floor) = plan(&op, selected.clone(), flipped());
+    assert_eq!(row["defaultFrom"], "selectedFloor");
+    assert_eq!(floor, Some(json!(-9.)));
+    op.overrides = overrides(json!({"bottom":{"from":"selectedFloor", "offset":0.3}}));
+    assert_eq!(plan(&op, selected.clone(), upright()).1, Some(json!(-8.7)));
+    assert!(
+        apply_operation(&mut op.clone(), &upright(), &whole)
+            .unwrap_err()
+            .contains("Select a machining floor")
+    );
+    op.overrides =
+        overrides(json!({"bottom":{"from":"selection", "point":[0.,0.,-20.], "offset":0.5}}));
+    for target in [selected, whole.clone()] {
+        assert_eq!(plan(&op, target, flipped()).1, Some(json!(-4.5)));
+    }
+    let old: Operation = serde_json::from_value(json!({"kind":"roughing"})).unwrap();
+    let (row, floor) = plan(&old, whole, upright());
+    assert_eq!(row["canReset"], true);
+    assert_eq!(floor, None);
+    let (row, floor) = plan(
+        &Operation::new(ROUGHING),
+        json!({"rotary_floor_z":-12.}),
+        flipped(),
+    );
+    assert!(row["defaultLabel"].as_str().unwrap().contains("Rotary"));
+    assert_eq!(floor, None);
+    let facing = Operation::new(FACING);
+    assert_eq!(
+        plan(&facing, json!({"floor_z":0.}), upright()).1,
+        Some(json!(0.))
+    );
+    assert_eq!(
+        plan(
+            &facing,
+            json!({"floor_z":-5., "stand_off_points":[[0.,0.,-5.]]}),
+            upright()
+        )
+        .1,
+        Some(json!(-5.))
+    );
+}
+
+#[test]
+fn native_selection_bands_resolve_only_the_axes_they_own() {
+    let flat = OpKind::FlatFinish;
+    for raw in [json!([-5, -5.]), json!({"bottom":-5., "top":-5})] {
+        let mut map = overrides(json!({"feed":{"from":"top", "offset":2.}}));
+        map.insert(settings::HEIGHT.native.into(), raw);
+        let before = map.clone();
+        let report = apply(flat, &mut map, &flipped()).unwrap().unwrap();
+        assert_eq!(report["top"]["z"], -5.);
+        assert_eq!(report["bottom"]["z"], -5.);
+        assert_eq!(report["feed"]["z"], -3.);
+        assert_eq!(map, before);
+        assert!(!map.contains_key(settings::FLOOR_Z.native));
+    }
+    for raw in [json!([]), json!({}), json!([3., 2.]), json!({"bottom":"5"})] {
+        let mut map = Map::from_iter([(settings::HEIGHT.native.into(), raw)]);
+        assert!(apply(flat, &mut map, &upright()).is_err());
+    }
+    for kind in [PARALLEL_FINISH, OpKind::Rest] {
+        let mut map = overrides(json!({"bottom":{"from":"modelBottom","offset":2.}}));
+        let contact = json!({"bottom":-12, "top":-2});
+        let mut native = Map::from_iter([(settings::HEIGHT.native.into(), contact.clone())]);
+        let before = native.clone();
+        let report = apply(kind, &mut native, &upright()).unwrap().unwrap();
+        assert_eq!(report["top"]["z"], -2.);
+        assert_eq!(native, before);
+        map.insert(settings::HEIGHT.native.into(), contact.clone());
+        let report = apply(kind, &mut map, &upright()).unwrap().unwrap();
+        assert_eq!(report["bottom"]["z"], -23.);
+        assert_eq!(report["top"]["z"], -2.);
+        assert_eq!(map[settings::FLOOR_Z.native], -23.);
+        assert_eq!(map[settings::HEIGHT.native], contact);
+        map.insert(settings::HEIGHT.native.into(), json!([-12., -2.]));
+        assert!(apply(kind, &mut map, &upright()).is_err());
+    }
 }

@@ -5,12 +5,12 @@
 // targets change only when it is added or saved, and a save the server
 // refuses leaves the draft as it was, with why.
 import { api } from '../api.ts';
-import { scopeOf, scopeTargets, selectedScope, selectionReset } from '../../contracts/construct.js';
+import { explicitTargets, scopeOf, scopeTargets, selectedScope, selectionReset } from '../../contracts/construct.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS, type Ladder } from '../../contracts/ladder.js';
-import { closingChoices, fitWallRun, floorEdges, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, proposeFloor, ready, redoPick, replacesGeometry, reverseDraft, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
-  type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
+import { closingChoices, fitWallRun, floorEdges, openWallRuns, planClosedContourPick, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
+import { applyDraft, asModel, capsOf, coplanarWith, emptyContourPick, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, proposeFloor, ready, redoPick, replacesGeometry, reverseDraft, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
+  type Caps, type Chain, type ContourPick, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
@@ -156,7 +156,7 @@ export function observeBoundary(request: ReturnType<typeof boundaryRequest>) {
 
 export function geometryDraftOperations() {
   return [...S.geometryEditors].flatMap(([id, {editor}]) => {
-    const op = editor.draft && S.doc?.ops.get(id);
+    const op = editor.draft && !emptyContourPick(editor.draft) && S.doc?.ops.get(id);
     return op ? [op] : [];
   });
 }
@@ -191,6 +191,28 @@ function canLimit(op: any) {
     || selectedScope(scopeOf(S.manifest, op.kind), targetsOf(op));
 }
 
+// Called on entry to Geometry before the viewport is synchronized. An empty
+// profile can take the first click, but an authored scope or pick owns its row.
+export function armDefaultContour(op: any) {
+  const {primary, chain} = geometryWorkflow(op);
+  const targets = targetsOf(op);
+  const editor = geometryEditor(op);
+  if (primary?.purpose !== 'profile' || !chain?.planarRims || !chain.chainKinds?.includes('closed')
+    || explicitTargets(targets) || targets.whole || targets.filter || editor.draft || geometrySaving(op)
+    || S.cutLive || S.live || S.valuePick || S.orientPick || activeChain(op)) return;
+  const draft = {...startDraft(geometryItems(op), 'chain'), contourPick:'closed' as const};
+  S.geometryEditors.set(op.id, {editor:{...editor, draft, paused:false}, context:geometryContext(op)});
+}
+
+export function chooseContourPick(op: any, mode: ContourPick) {
+  const editor = geometryEditor(op);
+  const draft = editor.draft;
+  if (!draft || !emptyContourPick(draft) || geometrySaving(op) || mode === draft.contourPick) return;
+  takeClicks();
+  setGeometryEditor(op, {...editor, paused:false, draft:{...draft,
+    contourPick:mode, wallPicking:false, message:undefined}});
+}
+
 export function choosePicking(op: any, kind?: ItemKind) {
   const {spec, primary, chain, guides, rotaryBoundary, wallsWithGuides} = geometryWorkflow(op);
   if (!kind) {
@@ -201,11 +223,17 @@ export function choosePicking(op: any, kind?: ItemKind) {
   const current = geometryEditor(op);
   const items = geometryItems(op);
   if (rotaryBoundary && kind === 'chain' && !canLimit(op)) return;
-  if (!allowed.includes(kind) || current.draft || geometrySaving(op)) return;
+  if (!allowed.includes(kind) || (current.draft && !emptyContourPick(current.draft)) || geometrySaving(op)) return;
   if (guides.length && kind === 'chain' && items.chains.length >= guides.length) return;
   if (guides.length && !wallsWithGuides && (kind === 'chain' ? items.faceSets.length : items.chains.length)) return;
   if (kind === 'chain' && items.link) return;
-  setGeometryEditor(op, {...current, draft:startDraft(items, kind)});
+  const draft = startDraft(items, kind);
+  if (kind === 'chain' && primary?.purpose === 'profile' && chain?.planarRims) {
+    if (current.draft?.contourPick) { resumeGeometry(op); return; }
+    draft.contourPick = 'closed';
+  }
+  if (current.draft) takeClicks();
+  setGeometryEditor(op, {...current, draft, paused:false});
 }
 
 export function chooseScope(op: any) {
@@ -603,6 +631,7 @@ export function canPickWallRun(op: any) {
   const draft = geometryEditor(op).draft;
   const caps = geometryCaps(op);
   return Boolean(draft?.kind === 'chain' && draft.index == null && !draft.fromFaceContours && !draft.chain?.closed
+    && (!draft.contourPick || draft.contourPick === 'open')
     && !geometryItems(op).link && caps.contourSide && caps.placement && caps.chains.includes('open'));
 }
 
@@ -817,7 +846,32 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
     return {stack, key:`wall${ids.join()}:${edge.id}:${path.join()}`, title:pickName(edge),
       word:wallRun ? plural(path.length, 'edge') : RUNG_WORDS.oneEdge, on:false, no, wallRun};
   }
-  const useRim = contour && chain?.closed && !detail.alt;
+  if (draft.contourPick === 'closed' || draft.contourPick === 'single') {
+    const closed = draft.contourPick === 'closed';
+    let plan: EdgePick | null = null;
+    let no: string | null = null;
+    if (chain) {
+      if (chain.edges.includes(edge.id)) plan = {path:chain.edges, chain:null, remove:true};
+      else no = closed ? 'Add this chain before picking another' : 'Add this edge before picking another';
+    } else if (reserved.includes(edge.id)) no = 'In another chain';
+    else if (!closed) {
+      plan = planEdgePick(ladder.edges, null, reserved, edge.id);
+      if (!plan) no = 'Edge unavailable';
+    } else if (!contourAxis) no = noAxis;
+    else {
+      const pick = planClosedContourPick(ladder.edges, reserved, edge.id, ladder.faceOf.values(), contourAxis);
+      if ('plan' in pick) plan = pick.plan;
+      else if (pick.reason === 'reserved') no = 'Part of this loop is in another chain';
+      else if (pick.reason === 'ambiguous') no = 'Multiple possible loops. Try another edge.';
+      else no = 'No closed chain here. Choose Open chain or Single edge.';
+    }
+    const path = plan?.path ?? [];
+    const word = plan?.remove ? closed ? 'Remove closed chain' : 'Remove edge'
+      : plan ? closed ? `Closed chain · ${plural(path.length, 'edge')}` : 'Single edge' : RUNG_WORDS.oneEdge;
+    return {stack, key:`pick-${draft.contourPick}:${ids.join()}:${edge.id}:${path.join()}:${plan?.remove}`,
+      title:pickName(edge), word, on:Boolean(plan?.remove), no, plan};
+  }
+  const useRim = contour && chain?.closed && chain.waypoints?.length && !detail.alt;
   const routes = routeEdges(op, ladder, draft, reserved);
   const plan = useRim ? (contourAxis ? planContourLoopPick(ladder.edges, chain, reserved, edge.id, ladder.faceOf.values(), contourAxis) : null)
     : planEdgePick(routes, chain, reserved, edge.id, contour);

@@ -707,9 +707,17 @@ fn the_emitted_rapid_has_its_own_clearance_after_rounding() {
     use chipwise_dexel::stock::{StockShape, seed};
     use chipwise_sim::motion::{JointMove, MoveKind};
 
-    // A shifted zero puts the face heights between output-grid points.
+    // Stop the approach rapid 0.00003 mm above a four-decimal post
+    // grid point. A shifted work zero alone does not guarantee an
+    // off-grid rapid when the facing level follows the exact model top.
     let mut job = facing_job();
-    job.setups[0].origin.custom = Some([0., 0., -0.00003]);
+    job.operations[0].overrides.insert(
+        "heights".into(),
+        json!({
+            "clearance":{"from":"stockTop","offset":12.},
+            "feed":{"from":"stockTop","offset":4.00003}
+        }),
+    );
     let engine = Engine::new(EngineOptions::default());
     let document = Document::new(Part::from_step(CUBE).unwrap(), job);
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
